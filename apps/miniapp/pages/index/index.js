@@ -36,7 +36,7 @@ Page({
         this.setData({ video: v.video });
         return;
       }
-      this.setData({ sale: (await call("/catalog")).cn });
+      await this.catalog();
       this.refresh();
     } catch {
       alertError();
@@ -51,11 +51,45 @@ Page({
   onUnload() {
     clearInterval(this.timer);
   },
+  async catalog() {
+    const c = await call("/catalog");
+    this.setData({ sale: c.cn, remaining: c.remaining, support: c.support });
+  },
+  async closeCheckout() {
+    try {
+      await call("/orders/" + this.data.order.id + "/close-checkout", {});
+      await this.refresh();
+    } catch {
+      wx.showToast({ title: "请稍后核对支付状态", icon: "none" });
+    }
+  },
+  async cancelOrder() {
+    const yes = await wx.showModal({
+      title: "申请取消订单",
+      content: "提交后将停止制作，等待人工核对并处理退款。",
+    });
+    if (!yes.confirm) return;
+    try {
+      await call("/orders/" + this.data.order.id + "/cancel", {});
+      await this.refresh();
+    } catch {
+      alertError();
+    }
+  },
   async refresh() {
     const id = wx.getStorageSync("id");
-    if (!id || this.data.viewer) return;
+    if (this.data.viewer) return;
+    if (!id) return this.catalog().catch(() => {});
     try {
       const order = await call("/orders/" + id);
+      if (order.stage === "expired") {
+        wx.removeStorageSync("id");
+        wx.removeStorageSync("key");
+        this.setData({ stage: "", order: {} });
+        await this.catalog();
+        wx.showToast({ title: "未支付订单已关闭", icon: "none" });
+        return;
+      }
       this.setData({ order, stage: order.stage });
       if (order.preview && order.preview !== this.preview) {
         this.preview = order.preview;
@@ -78,9 +112,14 @@ Page({
       .catch(alertError);
   },
   buy() {
+    if (this.data.busy) return;
+    this.setData({ busy: true });
+    const done = () => this.setData({ busy: false });
     wx.chooseAddress({
+      fail: done,
       success: (a) =>
         wx.login({
+          fail: done,
           success: async (l) => {
             try {
               const o = await call("/orders", {
@@ -97,8 +136,17 @@ Page({
               });
               wx.setStorageSync("id", o.id);
               wx.setStorageSync("key", o.key);
-              wx.requestPayment({ ...o.wx, complete: () => this.refresh() });
+              this.setData({ order: o, stage: "pending" });
+              wx.requestPayment({
+                ...o.wx,
+                complete: () => {
+                  done();
+                  this.refresh();
+                },
+              });
             } catch {
+              done();
+              this.catalog().catch(() => {});
               alertError();
             }
           },

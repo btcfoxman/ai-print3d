@@ -14,4 +14,7 @@ CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action tex
 CREATE TABLE IF NOT EXISTS media(key text primary key, oid text references orders, kind text, created timestamptz default now());
 CREATE TABLE IF NOT EXISTS reservations(email text primary key, created timestamptz default now());
 CREATE UNIQUE INDEX IF NOT EXISTS single_x2d_bed ON orders ((true)) WHERE stage IN ('printing','clear_bed');
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS checkout_binding ON orders(checkout_id);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_until timestamptz;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'disk';

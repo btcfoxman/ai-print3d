@@ -121,9 +121,9 @@ func main() {
 }
 func routes() http.Handler {
 	m := http.NewServeMux()
-	m.HandleFunc("GET /catalog", func(w http.ResponseWriter, r *http.Request) {
-		send(w, M{"us": enabled("us"), "cn": enabled("cn"), "solo": M{"usd": 4999, "cny": 8900}})
-	})
+	m.HandleFunc("GET /catalog", catalog)
+	m.HandleFunc("GET /admin/launch", catalog)
+	m.HandleFunc("POST /orders/{id}/close-checkout", closeCheckout)
 	m.HandleFunc("POST /waitlist", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Email string }
 		if !input(w, r, &b) {

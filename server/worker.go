@@ -34,6 +34,7 @@ func schedule() {
 		if e != nil {
 			log.Print("scheduler error")
 		}
+		reconcilePending()
 		time.Sleep(time.Minute)
 	}
 }

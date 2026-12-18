@@ -42,6 +42,21 @@ export default function Studio({ path }: { path: string }) {
       msg("Open the studio from My orders.");
       return;
     }
+    if (
+      section === "orders" &&
+      /^[a-f0-9]{28}$/.test(id) &&
+      /^#restore=[a-f0-9]{64}$/.test(location.hash)
+    ) {
+      const restore = location.hash.slice(9);
+      history.replaceState(null, "", path);
+      request(url, undefined, restore)
+        .then(() => {
+          localStorage.setItem("order-" + id, restore);
+          location.reload();
+        })
+        .catch(() => msg("Invalid order link."));
+      return;
+    }
     const run = () => refresh().catch((e) => msg(e.message));
     if (memory && location.hash.startsWith("#accept=")) {
       request(url + "/accept", { token: location.hash.slice(8) })
@@ -146,6 +161,48 @@ export default function Studio({ path }: { path: string }) {
           <p>
             {id} · {data.stage || (data.published ? "Published" : "Private")}
           </p>
+          {data.stage === "pending" && (
+            <>
+              <p>
+                Waiting for payment confirmation. If you paid, keep this page
+                open. Unpaid checkouts expire after 32 minutes.
+              </p>
+              <button
+                className="outline"
+                disabled={busy}
+                onClick={() => act("close-checkout")}
+              >
+                Cancel unpaid checkout
+              </button>
+            </>
+          )}
+          {data.stage === "expired" && (
+            <a className="outline" href="/products">
+              Checkout closed · Return to shop
+            </a>
+          )}
+          {!memory &&
+            !["pending", "expired", "refunded"].includes(data.stage) && (
+              <button
+                className="outline"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      location.origin + path + "#restore=" + secret(),
+                    );
+                    msg(
+                      "Private order link copied. Save it securely. Anyone with it can manage your order.",
+                    );
+                  } catch {
+                    msg(
+                      "Unable to copy. Keep this browser’s site data to retain order access.",
+                    );
+                  }
+                }}
+              >
+                Copy private order link
+              </button>
+            )}
           {data.tracking && <p>Shipment · {data.tracking}</p>}
           {image &&
             (memory ? (
@@ -232,11 +289,14 @@ export default function Studio({ path }: { path: string }) {
           {!memory && ["paid", "preview", "paused"].includes(data.stage) && (
             <button onClick={() => act("cancel")}>Request cancellation</button>
           )}
-          {!memory && data.stage !== "pending" && (
-            <a href={"/studio/" + id} className="outline">
-              Open memory studio →
-            </a>
-          )}
+          {!memory &&
+            !["pending", "expired", "refunded", "refund_review"].includes(
+              data.stage,
+            ) && (
+              <a href={"/studio/" + id} className="outline">
+                Open memory studio →
+              </a>
+            )}
           {memory && (
             <>
               <div className="row">

@@ -6,37 +6,23 @@ import (
 	"github.com/wechatpay-apiv3/wechatpay-go/core"
 	"github.com/wechatpay-apiv3/wechatpay-go/core/auth/verifiers"
 	"github.com/wechatpay-apiv3/wechatpay-go/core/notify"
-	"github.com/wechatpay-apiv3/wechatpay-go/core/option"
 	"github.com/wechatpay-apiv3/wechatpay-go/services/payments/jsapi"
 	"github.com/wechatpay-apiv3/wechatpay-go/utils"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
 
 var client = &http.Client{Timeout: 25 * time.Second}
 
-func enabled(region string) bool {
-	if env("SALES_ENABLED") != "true" || env("TOKENHUB_KEY") == "" {
-		return false
-	}
-	names := []string{"STRIPE_SECRET", "STRIPE_WEBHOOK"}
-	if region == "cn" {
-		names = []string{"WX_APPID", "WX_SECRET", "WX_MCHID", "WX_SERIAL", "WX_KEY", "WX_PUBLIC", "WX_PUBLIC_ID", "WX_V3"}
-	} else if region != "us" {
-		return false
-	}
-	for _, k := range names {
-		if env(k) == "" {
-			return false
-		}
-	}
-	return true
-}
 func checkout(w http.ResponseWriter, r *http.Request) {
-	var b struct{ Region, Code, Shipping string }
+	var b struct {
+		Region, Code, Shipping string
+		Delivery               delivery
+	}
 	if !input(w, r, &b) {
 		return
 	}
@@ -45,10 +31,17 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, key := token(14), token(32)
+	deadline := time.Now().UTC().Add(32 * time.Minute)
+	var ship any = b.Delivery
+	if b.Region == "us" && !b.Delivery.valid() {
+		fail(w, 400, "Enter a complete shipping address in the contiguous US")
+		return
+	}
 	price, currency := 4999, "usd"
 	if b.Region == "cn" {
 		price, currency = 8900, "cny"
-		if len(b.Shipping) < 10 || len(b.Shipping) > 500 {
+		ship = M{"address": b.Shipping}
+		if b.Code == "" || len(b.Shipping) < 10 || len(b.Shipping) > 500 {
 			fail(w, 400, "Shipping address required")
 			return
 		}
@@ -59,22 +52,26 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	var available bool
+	var left int
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1326)"); err == nil {
-		err = tx.QueryRow(ctx, `SELECT count(*)<2 FROM orders WHERE created>=date_trunc('day',now(),'Asia/Shanghai') AND stage NOT IN ('expired','refunded')`).Scan(&available)
+		err = tx.QueryRow(ctx, capacitySQL).Scan(&left)
 	}
-	if err != nil || !available {
+	if err != nil {
+		fail(w, 503, "Unavailable")
+		return
+	}
+	if left < 1 {
 		fail(w, 409, "Daily capacity reached")
 		return
 	}
-	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping) VALUES($1,$2,$3,$4,$5,$6)", id, hash(key), b.Region, price, currency, M{"address": b.Shipping})
+	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until) VALUES($1,$2,$3,$4,$5,$6,$7)", id, hash(key), b.Region, price, currency, ship, deadline)
 	if err != nil || tx.Commit(ctx) != nil {
 		fail(w, 503, "Unavailable")
 		return
 	}
 	result := M{"id": id, "key": key}
 	if b.Region == "us" {
-		form := url.Values{"mode": {"payment"}, "client_reference_id": {id}, "success_url": {public() + "/orders/" + id}, "cancel_url": {public() + "/products"}, "line_items[0][quantity]": {"1"}, "line_items[0][price_data][unit_amount]": {"4999"}, "line_items[0][price_data][currency]": {"usd"}, "line_items[0][price_data][product_data][name]": {"Solo • 12 cm custom sculpture"}, "shipping_address_collection[allowed_countries][]": {"US"}, "payment_method_types[]": {"card"}}
+		form := url.Values{"mode": {"payment"}, "client_reference_id": {id}, "success_url": {public() + "/orders/" + id}, "cancel_url": {public() + "/orders/" + id}, "line_items[0][quantity]": {"1"}, "line_items[0][price_data][unit_amount]": {"4999"}, "line_items[0][price_data][currency]": {"usd"}, "line_items[0][price_data][product_data][name]": {"Solo • 12 cm custom sculpture"}, "expires_at": {strconv.FormatInt(deadline.Unix(), 10)}, "payment_method_types[]": {"card"}}
 		req, _ := http.NewRequest("POST", "https://api.stripe.com/v1/checkout/sessions", strings.NewReader(form.Encode()))
 		req.SetBasicAuth(env("STRIPE_SECRET"), "")
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -82,21 +79,30 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 		resp, e := client.Do(req)
 		if e == nil {
 			defer resp.Body.Close()
-			var s struct{ URL string }
-			if json.NewDecoder(resp.Body).Decode(&s) == nil && strings.HasPrefix(s.URL, "https://checkout.stripe.com/") {
+			var s stripeCheckout
+			if resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&s) == nil && strings.HasPrefix(s.ID, "cs_") && strings.HasPrefix(s.URL, "https://checkout.stripe.com/") {
 				result["url"] = s.URL
-				send(w, result)
-				return
+				result["checkout"] = s.ID
 			}
 		}
-	} else if data := wechatPay(id, b.Code); data != nil {
+	} else if data := wechatPay(id, b.Code, deadline); data != nil {
 		result["wx"] = data
-		send(w, result)
-		return
+		result["checkout"] = id
 	}
+	if ref, ok := result["checkout"].(string); ok {
+		delete(result, "checkout")
+		tag, err := db.Exec(ctx, "UPDATE orders SET checkout_id=$2 WHERE id=$1 AND stage='pending' AND checkout_id IS NULL", id, ref)
+		if err == nil && tag.RowsAffected() == 1 {
+			signal(id)
+			send(w, result)
+			return
+		}
+	}
+	// No payment URL or signed prepay parameters were returned to the buyer.
+	expireCheckout(id, "")
 	fail(w, 502, "Payment provider unavailable")
 }
-func wechatPay(id, code string) *jsapi.PrepayWithRequestPaymentResponse {
+func wechatPay(id, code string, deadline time.Time) *jsapi.PrepayWithRequestPaymentResponse {
 	app, mch := env("WX_APPID"), env("WX_MCHID")
 	v := url.Values{"appid": {app}, "secret": {env("WX_SECRET")}, "js_code": {code}, "grant_type": {"authorization_code"}}
 	resp, e := client.Get("https://api.weixin.qq.com/sns/jscode2session?" + v.Encode())
@@ -108,20 +114,11 @@ func wechatPay(id, code string) *jsapi.PrepayWithRequestPaymentResponse {
 	if json.NewDecoder(resp.Body).Decode(&payer) != nil || payer.Openid == "" {
 		return nil
 	}
-	priv, e := utils.LoadPrivateKey(strings.ReplaceAll(env("WX_KEY"), "\\n", "\n"))
-	if e != nil {
+	svc := wechatService()
+	if svc == nil {
 		return nil
 	}
-	pub, e := utils.LoadPublicKey(strings.ReplaceAll(env("WX_PUBLIC"), "\\n", "\n"))
-	if e != nil {
-		return nil
-	}
-	c, e := core.NewClient(ctx, option.WithWechatPayPublicKeyAuthCipher(mch, env("WX_SERIAL"), priv, env("WX_PUBLIC_ID"), pub))
-	if e != nil {
-		return nil
-	}
-	svc := jsapi.JsapiApiService{Client: c}
-	data, _, e := svc.PrepayWithRequestPayment(ctx, jsapi.PrepayRequest{Appid: &app, Mchid: &mch, Description: core.String("单人雕塑定制"), OutTradeNo: &id, NotifyUrl: core.String(public() + "/api/v1/payments/webhooks/wechat"), Payer: &jsapi.Payer{Openid: &payer.Openid}, Amount: &jsapi.Amount{Total: core.Int64(8900)}})
+	data, _, e := svc.PrepayWithRequestPayment(ctx, jsapi.PrepayRequest{TimeExpire: &deadline, Appid: &app, Mchid: &mch, Description: core.String("单人雕塑定制"), OutTradeNo: &id, NotifyUrl: core.String(public() + "/api/v1/payments/webhooks/wechat"), Payer: &jsapi.Payer{Openid: &payer.Openid}, Amount: &jsapi.Amount{Total: core.Int64(8900)}})
 	if e != nil {
 		return nil
 	}
@@ -149,25 +146,17 @@ func payment(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		if ev.Type != "checkout.session.completed" && ev.Type != "checkout.session.async_payment_succeeded" {
-			w.WriteHeader(204)
-			return
+		switch ev.Type {
+		case "checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.expired":
+			var s stripeCheckout
+			if ev.Data == nil || json.Unmarshal(ev.Data.Raw, &s) != nil || !s.apply() {
+				w.WriteHeader(409)
+				return
+			}
+		default:
 		}
-		var s struct {
-			Ref      string `json:"client_reference_id"`
-			Amount   int    `json:"amount_total"`
-			Currency string
-			State    string          `json:"payment_status"`
-			Payment  string          `json:"payment_intent"`
-			Shipping json.RawMessage `json:"collected_information"`
-			Details  json.RawMessage `json:"customer_details"`
-		}
-		if json.Unmarshal(ev.Data.Raw, &s) != nil || s.State != "paid" {
-			w.WriteHeader(204)
-			return
-		}
-		ship, _ := json.Marshal(M{"shipping": s.Shipping, "customer": s.Details})
-		x = receipt{s.Ref, s.Payment, s.Currency, "us", s.Amount, ship}
+		w.WriteHeader(204)
+		return
 	case "wechat":
 		pub, e := utils.LoadPublicKey(strings.ReplaceAll(env("WX_PUBLIC"), "\\n", "\n"))
 		if e != nil {
@@ -225,7 +214,7 @@ func settle(x receipt) bool {
 	if stage != "pending" {
 		return false
 	}
-	_, e = tx.Exec(ctx, "UPDATE orders SET stage='paid',updated=now(),payment_id=$2,shipping=coalesce($3::jsonb,shipping) WHERE id=$1", x.ID, x.Payment, x.Shipping)
+	_, e = tx.Exec(ctx, "UPDATE orders SET stage='paid',updated=now(),payment_id=$2,shipping=coalesce(shipping,'{}'::jsonb)||coalesce($3::jsonb,'{}'::jsonb) WHERE id=$1", x.ID, x.Payment, x.Shipping)
 	if e != nil {
 		return false
 	}

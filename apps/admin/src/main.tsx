@@ -32,7 +32,12 @@ function Admin() {
   }
   async function refresh() {
     try {
-      set(await (await api("admin/orders")).json());
+      const [orders, launch] = await Promise.all(
+        ["admin/orders", "admin/launch"].map(async (path) =>
+          (await api(path)).json(),
+        ),
+      );
+      set({ ...orders, launch });
       sessionStorage.setItem("adminKey", key);
       say("");
     } catch (e) {
@@ -44,7 +49,9 @@ function Admin() {
     refresh();
     const s = io({ path: "/ws/" });
     s.on("updated", refresh);
+    const timer = setInterval(refresh, 60000);
     return () => {
+      clearInterval(timer);
       s.close();
     };
   }, [key]);
@@ -110,6 +117,25 @@ function Admin() {
           退出
         </button>
       </header>
+      <article>
+        <b>
+          今日剩余 {data.launch.remaining} / 2 个名额 ·{" "}
+          {data.launch.sales ? "收款开关已打开" : "预约模式"}
+        </b>
+        {["cn", "us"].map((region) => (
+          <p key={region}>
+            {region === "cn" ? "微信小程序" : "美国独立站"}　
+            {data.launch[region]
+              ? data.launch.remaining
+                ? "可下单"
+                : "已满额"
+              : "未开售"}
+            {data.launch.missing[region].length > 0 &&
+              " · 请检查 " + data.launch.missing[region].join("、")}
+          </p>
+        ))}
+        配置检查不验证渠道余额、商户权限或实物交付能力。
+      </article>
       <section>
         {[
           ["开售登记", data.waiting],

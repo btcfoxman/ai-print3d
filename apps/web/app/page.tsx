@@ -20,10 +20,17 @@ export default function Home() {
   const [cn, setCn] = useState(false),
     [path, setPath] = useState("/"),
     [dialog, setDialog] = useState(""),
-    [ready, setReady] = useState(false),
+    [catalog, setCatalog] = useState({
+      us: false,
+      cn: false,
+      remaining: 0,
+      support: "",
+    }),
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false),
     [orders, setOrders] = useState<string[]>([]);
+  const ready = catalog.us && catalog.remaining > 0;
+  const soldOut = (cn ? catalog.cn : catalog.us) && catalog.remaining === 0;
   const t = (a: string, b: string) => (cn ? b : a);
   useEffect(() => {
     document.documentElement.lang = cn ? "zh-CN" : "en";
@@ -39,27 +46,42 @@ export default function Home() {
         .filter((k) => k.startsWith("order-"))
         .map((x) => x.slice(6)),
     );
-    request("/catalog")
-      .then((v) => setReady(v.us))
-      .catch(() => {});
+    const refresh = () =>
+      request("/catalog")
+        .then(setCatalog)
+        .catch(() => {});
+    refresh();
+    window.addEventListener("pageshow", refresh);
+    const timer = setInterval(refresh, 60000);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pageshow", refresh);
+    };
   }, []);
   function open(d: string) {
     setMsg("");
     setDialog(d);
   }
-  async function submit(email: string) {
+  async function submit(form: FormData) {
     setBusy(true);
     try {
+      if (soldOut) throw Error(t("Today’s slots are full", "今日名额已满"));
       if (!ready || cn) {
-        await request("/waitlist", { email });
+        await request("/waitlist", { email: form.get("email") });
         setDialog("thanks");
       } else {
-        const o = await request("/orders", { region: "us" });
+        const o = await request("/orders", {
+          region: "us",
+          delivery: Object.fromEntries(form),
+        });
         localStorage.setItem("order-" + o.id, o.key);
         location.href = o.url;
       }
     } catch (e) {
       setMsg((e as Error).message);
+      request("/catalog")
+        .then(setCatalog)
+        .catch(() => {});
     } finally {
       setBusy(false);
     }
@@ -123,12 +145,20 @@ export default function Home() {
                 </small>
               </div>
               <div className="row actions">
-                <button className="primary" onClick={() => open("order")}>
-                  {ready && !cn
-                    ? t("Create yours", "定制我的雕塑")
-                    : t("Join the waitlist", "开售提醒")}
-                  <ArrowRight size={20} />
-                </button>
+                {soldOut ? (
+                  <strong>{t("Today’s slots are full", "今日名额已满")}</strong>
+                ) : cn && catalog.cn ? (
+                  <strong>
+                    请在微信小程序下单 · 今日剩余 {catalog.remaining} 件
+                  </strong>
+                ) : (
+                  <button className="primary" onClick={() => open("order")}>
+                    {ready && !cn
+                      ? t("Create yours", "定制我的雕塑")
+                      : t("Join the waitlist", "开售提醒")}
+                    <ArrowRight size={20} />
+                  </button>
+                )}
                 <a href="#how">
                   {t("How it works", "制作流程")} <ArrowDown size={16} />
                 </a>
@@ -264,6 +294,9 @@ export default function Home() {
       )}
       <footer>
         © Print3D Studio{" "}
+        {catalog.support && (
+          <a href={"mailto:" + catalog.support}>{catalog.support}</a>
+        )}
         <a href="#">
           {t("Back to top", "返回顶部")} <ArrowUpRight size={16} />
         </a>
@@ -310,7 +343,7 @@ export default function Home() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  submit(String(new FormData(e.currentTarget).get("email")));
+                  submit(new FormData(e.currentTarget));
                 }}
               >
                 <h2>
@@ -320,13 +353,81 @@ export default function Home() {
                 </h2>
                 <p>
                   {ready && !cn
-                    ? "US orders only. You can customize your sculpture after payment."
+                    ? "Delivery to the contiguous 48 states only. Shipping is included. Customize after payment and request cancellation before approving your design."
                     : t(
                         "We’re testing the first prints. Leave your email for one launch notification. No payment required.",
                         "首批实物正在打样，留下邮箱即可接收开售通知，无需付款。",
                       )}
                 </p>
-                {(!ready || cn) && (
+                {ready && !cn ? (
+                  <div className="delivery">
+                    <label>
+                      Recipient
+                      <input
+                        required
+                        name="name"
+                        autoComplete="shipping name"
+                        maxLength={80}
+                      />
+                    </label>
+                    <label>
+                      Street and apartment
+                      <input
+                        required
+                        name="street"
+                        autoComplete="shipping street-address"
+                        maxLength={120}
+                      />
+                    </label>
+                    <label>
+                      City
+                      <input
+                        required
+                        name="city"
+                        autoComplete="shipping address-level2"
+                        maxLength={80}
+                      />
+                    </label>
+                    <div className="row">
+                      <label>
+                        State
+                        <select
+                          name="state"
+                          required
+                          defaultValue=""
+                          autoComplete="shipping address-level1"
+                        >
+                          <option value="" disabled>
+                            Select
+                          </option>
+                          {"AL AZ AR CA CO CT DE FL GA ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY"
+                            .split(" ")
+                            .map((s) => (
+                              <option key={s}>{s}</option>
+                            ))}
+                        </select>
+                      </label>
+                      <label>
+                        ZIP code
+                        <input
+                          required
+                          name="zip"
+                          autoComplete="shipping postal-code"
+                          pattern="[0-9]{5}(-[0-9]{4})?"
+                          maxLength={10}
+                        />
+                      </label>
+                    </div>
+                    <p>
+                      We use this address for fulfillment in China. Pay securely
+                      with Stripe and return here on this device to upload your
+                      photo. Questions?{" "}
+                      <a href={"mailto:" + catalog.support}>
+                        {catalog.support}
+                      </a>
+                    </p>
+                  </div>
+                ) : (
                   <input
                     required
                     type="email"
