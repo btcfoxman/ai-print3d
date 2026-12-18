@@ -17,7 +17,7 @@ SSH = ["ssh", "-T", "-i", str(Path.home() / ".ssh/id_ed25519"),
 
 # The remote process accepts values only over stdin. Never put them in a command line.
 REMOTE = r"""
-import fcntl, json, os, sys, tempfile, time, urllib.request
+import fcntl, json, os, sys, tempfile, uuid, urllib.request
 from pathlib import Path
 os.chdir('/data/docker/ai-print3d')
 os.umask(0o077)
@@ -38,7 +38,7 @@ if not payload:
 lines=[s for s in old.splitlines() if s.split('=',1)[0].strip() not in payload]
 for k,v in payload.items():
     lines.append(k+'='+v)
-backup=Path('backups')/('launch-'+str(time.time_ns())+'.env')
+backup=Path('backups')/('launch-'+uuid.uuid4().hex+'.env')
 with backup.open('x') as f:
     f.write(old)
 with tempfile.NamedTemporaryFile(mode='w',dir='.',delete=False) as f:
