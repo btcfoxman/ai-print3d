@@ -1,0 +1,134 @@
+name: Production Docker Build and Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_existing_sha:
+        description: Full commit SHA to redeploy from TCR
+        type: string
+      dependencies_only:
+        description: Only mirror pinned database images
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: production-docker
+  cancel-in-progress: false
+env:
+  TARGET: ${{ secrets.TCR_REGISTRY }}/${{ secrets.TCR_NAMESPACE }}/${{ secrets.TCR_REPOSITORY }}
+  REV: ${{ inputs.deploy_existing_sha || github.sha }}
+jobs:
+  verify:
+    if: inputs.dependencies_only != true && inputs.deploy_existing_sha == ''
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version-file: server/go.mod, cache-dependency-path: server/go.sum}
+      - run: cd server && go test ./... && go vet ./...
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@localhost/postgres?sslmode=disable
+      - run: cd apps/miniapp && npm ci && node --check app.js && node --check pages/index/index.js
+  mirror:
+    if: inputs.dependencies_only == true
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.TCR_REGISTRY }}
+          username: ${{ secrets.TCR_USERNAME }}
+          password: ${{ secrets.TCR_PASSWORD }}
+      - run: |
+          set -euo pipefail
+          for image in postgres:16-alpine redis:7-alpine; do
+            dest="$TARGET:ai-print3d-${image/:/-}-v1"
+            docker manifest inspect "$dest" >/dev/null 2>&1 && continue
+            docker pull "$image"
+            docker tag "$image" "$dest"
+            timeout 12m docker push "$dest"
+          done
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: production
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {app: api, dir: server}
+          - {app: admin, dir: apps/admin}
+          - {app: web, dir: apps/web}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.TCR_REGISTRY }}
+          username: ${{ secrets.TCR_USERNAME }}
+          password: ${{ secrets.TCR_PASSWORD }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.dir }}
+          push: true
+          tags: ghcr.io/btcfoxman/ai-print3d-${{ matrix.app }}:${{ github.sha }}
+          platforms: linux/amd64
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}
+          provenance: false
+          sbom: false
+      - name: Mirror GHCR to TCR
+        run: |
+          src="ghcr.io/btcfoxman/ai-print3d-${{ matrix.app }}:$REV"
+          dest="$TARGET:ai-print3d-${{ matrix.app }}-$REV"
+          docker pull "$src"
+          docker tag "$src" "$dest"
+          timeout 12m docker push "$dest" || timeout 12m docker push "$dest"
+  deploy:
+    needs: build
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.dependencies_only != true && (needs.build.result == 'success' || inputs.deploy_existing_sha != '')
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Deploy release
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
+          TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ "$REV" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$REV" origin/main
+          git show "$REV:docker-compose.prod.yml" > compose.yml
+          umask 077
+          mkdir -p ~/.ssh
+          echo "$DEPLOY_SSH_KEY" > ~/.ssh/deploy
+          echo "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          opts=(-i ~/.ssh/deploy -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30)
+          host="$DEPLOY_USER@$DEPLOY_HOST"
+          scp -P "$DEPLOY_PORT" "${opts[@]}" compose.yml "$host:$DEPLOY_PATH/releases/$REV.yml"
+          { printf '%s\n' "$DEPLOY_PATH" "$TARGET" "$REV" "$TCR_USERNAME" "$TCR_PASSWORD"; cat deploy/release.sh; } | ssh -p "$DEPLOY_PORT" "${opts[@]}" "$host" 'IFS= read -r dir && IFS= read -r target && IFS= read -r rev && IFS= read -r user && IFS= read -r pass && export DOCKER_CONFIG=$(mktemp -d) && printf "%s" "$pass" | docker login "${target%%/*}" --username "$user" --password-stdin >/dev/null && exec bash -s -- "$dir" "$target" "$rev"'
