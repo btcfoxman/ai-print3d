@@ -11,11 +11,11 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 |请求|作用|
 |---|---|
 |GET /catalog，POST /waitlist|查询开售状态，按邮箱去重登记|
-|POST /orders|提交 `region` 为 us 或 cn。国内附上登录 code 和收件信息。美国传入 delivery 对象，包含 name、street、city、state 和 zip，限定连续 48 州。返回订单 id、访问凭证，以及结账 URL 或小程序支付参数|
+|POST /orders|提交 `region` 为 us 或 cn。国内独立站指定 provider=alipay，delivery 包含 name、phone、state（如浙江）、city 和 street。小程序使用登录 code 和收件信息。美国传入 delivery 对象，包含 name、street、city、state 和 zip，限定连续 48 州。返回订单 id、访问凭证，以及结账 URL 或小程序支付参数|
 |POST /orders/{id}/close-checkout|核对支付渠道后关闭未付订单。支付状态不确定时保留名额|
 |POST /wechat/orders|使用新 wx.login code 查询本人订单，附带 id 时重置对应购买凭证，不改变受赠人权限|
 |GET /admin/launch|管理员查看按渠道划分的配置缺项、开关和共享名额|
-|POST /payments/webhooks/stripe 或 wechat|验签并核对渠道、金额、币种和交易号，首次成功创建空间|
+|POST /payments/webhooks/stripe、alipay 或 wechat|验签并核对渠道、金额、币种和交易号，首次成功创建空间|
 |GET /orders/{id}|查询阶段、刻字、预览、追踪号|
 |POST /uploads/{id}?kind=photo 或 memory|multipart 字段 file 上传单张图片。核验像素和容量，重新编码后返回 key|
 |POST /orders/{id}/previews|携带 photos、style、engraving。成功绘图才计次|
@@ -39,4 +39,4 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 - 使用 Stripe 测试商户和微信测试订单核对回调、查单、取消、原路退款与对账，确认地址完整。现有后台退款按钮仅在渠道已实际退款后登记。
 - 核验媒体地域、保留周期、管理权恢复、授权和商户协议。确认反代不会记录签名 URL。使用非真实客户数据完成一次素材清理和备份恢复演练。
 - 确认真实混元返回结构、存储域名、任务时长和账单。装载有授权的测试图，逐一核对预览、STL、实打及扫码。
-- 未完成小程序审核、订单找回、消息提醒、清理与配额验证前保持 `SALES_ENABLED=false`。
+- 小程序审核前保持微信下单关闭。独立站支付宝使用独立开关，开售步骤见 [launch.md](launch.md)。

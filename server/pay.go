@@ -20,13 +20,25 @@ var client = &http.Client{Timeout: 25 * time.Second}
 
 func checkout(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Region, Code, Shipping string
-		Delivery               delivery
+		Region, Provider, Code, Shipping string
+		Delivery                         delivery
 	}
 	if !input(w, r, &b) {
 		return
 	}
-	if !enabled(b.Region) {
+	channel := b.Region
+	switch {
+	case b.Region == "cn" && b.Provider == "alipay":
+		channel = "alipay"
+	case b.Region == "cn" && (b.Provider == "" || b.Provider == "wechat"):
+		b.Provider = "wechat"
+	case b.Region == "us" && (b.Provider == "" || b.Provider == "stripe"):
+		b.Provider = "stripe"
+	default:
+		fail(w, 400, "Unsupported payment channel")
+		return
+	}
+	if !enabled(channel) {
 		fail(w, 503, "Pilot checkout is closed")
 		return
 	}
@@ -41,17 +53,25 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 	price, currency := 4999, "usd"
 	if b.Region == "cn" {
 		price, currency = 8900, "cny"
-		ship = M{"address": b.Shipping}
-		if b.Code == "" || len(b.Shipping) < 10 || len(b.Shipping) > 500 {
-			fail(w, 400, "Shipping address required")
-			return
+		if channel == "alipay" {
+			if !b.Delivery.mainland() {
+				fail(w, 400, "请填写完整的中国大陆收件地址和手机号")
+				return
+			}
+			deadline = time.Now().UTC().Add(2 * time.Hour)
+		} else {
+			ship = M{"address": b.Shipping}
+			if b.Code == "" || len(b.Shipping) < 10 || len(b.Shipping) > 500 {
+				fail(w, 400, "Shipping address required")
+				return
+			}
+			payer = wechatLogin(b.Code)
+			if payer == "" {
+				fail(w, 401, "Sign in with WeChat again")
+				return
+			}
+			buyer = hash(payer)
 		}
-		payer = wechatLogin(b.Code)
-		if payer == "" {
-			fail(w, 401, "Sign in with WeChat again")
-			return
-		}
-		buyer = hash(payer)
 	}
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -71,7 +91,7 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Daily capacity reached")
 		return
 	}
-	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until,wx_buyer) VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,''))", id, hash(key), b.Region, price, currency, ship, deadline, buyer)
+	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until,wx_buyer,provider) VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,''),$9)", id, hash(key), b.Region, price, currency, ship, deadline, buyer, b.Provider)
 	if err != nil || tx.Commit(ctx) != nil {
 		fail(w, 503, "Unavailable")
 		return
@@ -91,6 +111,11 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 				result["url"] = s.URL
 				result["checkout"] = s.ID
 			}
+		}
+	} else if channel == "alipay" {
+		if ref, link := createAlipay(id); link != "" {
+			result["checkout"] = ref
+			result["url"] = link
 		}
 	} else if data := wechatPay(id, payer, deadline); data != nil {
 		result["wx"] = data
@@ -149,6 +174,9 @@ func payment(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1048576)
 	var x receipt
 	switch r.PathValue("provider") {
+	case "alipay":
+		alipayNotify(w, r)
+		return
 	case "stripe":
 		raw, e := io.ReadAll(r.Body)
 		if e != nil || env("STRIPE_WEBHOOK") == "" {
@@ -209,6 +237,13 @@ func payment(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 func settle(x receipt) bool {
+	provider := "stripe"
+	if x.Region == "cn" {
+		provider = "wechat"
+	}
+	return settleVia(x, provider, "")
+}
+func settleVia(x receipt, provider, checkoutID string) bool {
 	if x.Payment == "" || x.ID == "" {
 		return false
 	}
@@ -218,7 +253,7 @@ func settle(x receipt) bool {
 	}
 	defer tx.Rollback(ctx)
 	var stage, ref, owner string
-	e = tx.QueryRow(ctx, "SELECT stage,coalesce(payment_id,''),owner_hash FROM orders WHERE id=$1 AND region=$2 AND price=$3 AND currency=$4 FOR UPDATE", x.ID, x.Region, x.Total, x.Currency).Scan(&stage, &ref, &owner)
+	e = tx.QueryRow(ctx, "SELECT stage,coalesce(payment_id,''),owner_hash FROM orders WHERE id=$1 AND region=$2 AND price=$3 AND currency=$4 AND coalesce(provider,case when region='cn' then 'wechat' else 'stripe' end)=$5 AND ($6='' OR checkout_id=$6) FOR UPDATE", x.ID, x.Region, x.Total, x.Currency, provider, checkoutID).Scan(&stage, &ref, &owner)
 	if e != nil {
 		return false
 	}

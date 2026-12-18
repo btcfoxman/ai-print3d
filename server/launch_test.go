@@ -13,6 +13,7 @@ import (
 )
 
 func TestProductionGates(t *testing.T) {
+	t.Setenv("PAYMENT_CHANNELS", "cn,us")
 	for k, v := range map[string]string{"SALES_ENABLED": "true", "TOKENHUB_KEY": "test", "PUBLIC_ORIGIN": "https://3d.kuaxixing.com", "STRIPE_SECRET": "sk_test_no", "STRIPE_WEBHOOK": "whsec_example", "SUPPORT_EMAIL": "support@example.org", "WX_KEY": "invalid"} {
 		t.Setenv(k, v)
 	}
@@ -27,7 +28,7 @@ func TestProductionGates(t *testing.T) {
 	if enabled("us") {
 		t.Fatal("sales switch ignored")
 	}
-	a := delivery{"Mia", "100 Example", "Juneau", "AK", "99801"}
+	a := delivery{Name: "Mia", Street: "100 Example", City: "Juneau", State: "AK", Zip: "99801"}
 	if a.valid() {
 		t.Fatal("non-contiguous address")
 	}
@@ -37,7 +38,8 @@ type checkoutTransport func(*http.Request) (*http.Response, error)
 
 func (f checkoutTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestCheckoutCapacity(t *testing.T) {
+func checkoutDatabase(t *testing.T) {
+	t.Helper()
 	dsn := env("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("isolated postgres required")
@@ -52,17 +54,21 @@ func TestCheckoutCapacity(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	defer db.Close()
+	t.Cleanup(db.Close)
 	if _, e = db.Exec(ctx, "CREATE SCHEMA "+name); e != nil {
 		t.Fatal(e)
 	}
-	defer db.Exec(ctx, "DROP SCHEMA "+name+" CASCADE")
+	t.Cleanup(func() { db.Exec(ctx, "DROP SCHEMA "+name+" CASCADE") })
 	if _, e = db.Exec(ctx, schema); e != nil {
 		t.Fatal(e)
 	}
 	for k, v := range map[string]string{"SALES_ENABLED": "true", "TOKENHUB_KEY": "test", "PUBLIC_ORIGIN": "http://localhost", "STRIPE_SECRET": "sk_test_example", "STRIPE_WEBHOOK": "whsec_example", "SUPPORT_EMAIL": "shop@example.org", "ADMIN_TOKEN": token(16)} {
 		t.Setenv(k, v)
 	}
+}
+func TestCheckoutCapacity(t *testing.T) {
+	checkoutDatabase(t)
+	t.Setenv("PAYMENT_CHANNELS", "cn,us")
 	old := client
 	defer func() { client = old }()
 	h := routes()

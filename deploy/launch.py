@@ -8,7 +8,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-FIELDS = ("TOKENHUB_KEY SUPPORT_EMAIL STRIPE_SECRET STRIPE_WEBHOOK WX_APPID "
+ALIPAY = ["ALIPAY_BASE_URL", "ALIPAY_APP_ID", "ALIPAY_SECRET", "ALIPAY_CHECKOUT_URL"]
+LEGACY = ("TOKENHUB_KEY SUPPORT_EMAIL STRIPE_SECRET STRIPE_WEBHOOK WX_APPID "
           "WX_SECRET WX_MCHID WX_SERIAL WX_KEY_PATH WX_PUBLIC_PATH WX_PUBLIC_ID WX_V3").split()
 SSH = ["ssh", "-T", "-i", str(Path.home() / ".ssh/id_ed25519"),
        "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
@@ -32,7 +33,7 @@ if not payload:
         headers={'Authorization':'Bearer '+pairs['ADMIN_TOKEN']})
     with urllib.request.urlopen(req,timeout=5) as r:
         data=json.load(r)
-    print(json.dumps(dict(revision=rev, **{k:data[k] for k in ['sales','remaining','us','cn','missing']})))
+    print(json.dumps(dict(revision=rev, **{k:data[k] for k in ['sales','remaining','alipay','us','cn','missing']})))
     sys.exit(0)
 lines=[s for s in old.splitlines() if s.split('=',1)[0].strip() not in payload]
 for k,v in payload.items():
@@ -49,19 +50,32 @@ print(json.dumps(dict(revision=rev,backup=str(backup))))
 """
 
 
-def settings(file):
+def settings(file, channels):
     values = {}
     for line in file.read_text(encoding="utf-8-sig").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         k, sep, v = line.partition("=")
-        if not sep or k not in FIELDS or k in values:
+        if not sep or k not in LEGACY + ALIPAY or k in values:
             sys.exit("Unexpected or repeated entry in launch file")
         values[k] = v.strip()
-    missing = [k for k in FIELDS if not values.get(k)]
+    required = ["TOKENHUB_KEY", "SUPPORT_EMAIL"]
+    if "alipay" in channels:
+        required += ALIPAY[:3]
+    if "us" in channels:
+        required += LEGACY[2:4]
+    if "cn" in channels:
+        required += LEGACY[4:]
+    missing = [k for k in required if not values.get(k)]
     if missing:
         sys.exit("Missing: " + ", ".join(missing))
-    for k in ("WX_KEY", "WX_PUBLIC"):
+    values = {k: values[k] for k in required} | (
+        {"ALIPAY_CHECKOUT_URL": values.get("ALIPAY_CHECKOUT_URL", "")} if "alipay" in channels else {}
+    )
+    for k in ("ALIPAY_BASE_URL", "ALIPAY_CHECKOUT_URL"):
+        if values.get(k) and not values[k].startswith("https://"):
+            sys.exit("HTTPS required for " + k)
+    for k in ("WX_KEY", "WX_PUBLIC") if "cn" in channels else ():
         path = Path(values.pop(k + "_PATH"))
         pem = path.read_text(encoding="ascii").strip()
         label = "PRIVATE KEY" if k == "WX_KEY" else "PUBLIC KEY"
@@ -71,9 +85,9 @@ def settings(file):
     for k, v in values.items():
         if not v.isascii() or not v.isprintable() or any(c in v for c in "'\"$#"):
             sys.exit("Unsupported dotenv characters in " + k)
-    if not values["STRIPE_SECRET"].startswith(("sk_live_", "rk_live_")) or not values["STRIPE_WEBHOOK"].startswith("whsec_"):
+    if "us" in channels and (not values["STRIPE_SECRET"].startswith(("sk_live_", "rk_live_")) or not values["STRIPE_WEBHOOK"].startswith("whsec_")):
         sys.exit("Production Stripe key and endpoint signing secret required")
-    if len(values["WX_V3"]) != 32 or not values["WX_APPID"].startswith("wx"):
+    if "cn" in channels and (len(values["WX_V3"]) != 32 or not values["WX_APPID"].startswith("wx")):
         sys.exit("Check WX_V3 and WX_APPID")
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", values["SUPPORT_EMAIL"]):
         sys.exit("Check SUPPORT_EMAIL")
@@ -84,10 +98,13 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("action", choices=["check", "status", "stage", "open", "pause"])
     cli.add_argument("--file", type=Path, default=ROOT / ".local/launch.env")
+    cli.add_argument("--channels", nargs="+", choices=["alipay","cn","us"], default=["alipay"],
+                     help="Enabled channels. cn means WeChat mini program.")
     args = cli.parse_args()
     updates = {}
     if args.action in ("check", "open", "stage"):
-        updates = settings(args.file)
+        updates = settings(args.file, args.channels)
+        updates["PAYMENT_CHANNELS"] = ",".join(args.channels)
         if args.action == "check":
             print("Local fields present. Provider permissions have not been verified.")
             return

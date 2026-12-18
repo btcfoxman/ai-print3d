@@ -122,9 +122,14 @@ function Admin() {
           今日剩余 {data.launch.remaining} / 2 个名额 ·{" "}
           {data.launch.sales ? "收款开关已打开" : "预约模式"}
         </b>
-        {["cn", "us"].map((region) => (
+        {["alipay", "cn", "us"].map((region) => (
           <p key={region}>
-            {region === "cn" ? "微信小程序" : "美国独立站"}　
+            {region === "alipay"
+              ? "国内独立站 · 支付宝"
+              : region === "cn"
+                ? "微信小程序"
+                : "美国独立站"}
+            　
             {data.launch[region]
               ? data.launch.remaining
                 ? "可下单"
@@ -173,7 +178,7 @@ function Admin() {
         .map((o: any) => (
           <article key={o.id}>
             <b>
-              {o.id} · {o.stage}
+              {o.id} · {o.provider} · {o.stage}
             </b>
             　{o.currency.toUpperCase()} {o.price / 100}　{o.style}　铭牌{" "}
             {o.engraving}

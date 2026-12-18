@@ -14,6 +14,11 @@ const capacitySQL = `SELECT greatest(0,2-count(*)) FROM orders
 func missing(region string) []string {
 	names := []string{"PUBLIC_ORIGIN", "TOKENHUB_KEY", "SUPPORT_EMAIL"}
 	switch region {
+	case "alipay":
+		names = append(names, "ALIPAY_BASE_URL", "ALIPAY_APP_ID", "ALIPAY_SECRET")
+		if env("ALIPAY_CHECKOUT_URL") != "" {
+			names = append(names, "ALIPAY_CHECKOUT_URL")
+		}
 	case "us":
 		names = append(names, "STRIPE_SECRET", "STRIPE_WEBHOOK")
 	case "cn":
@@ -26,6 +31,8 @@ func missing(region string) []string {
 		v := env(k)
 		valid := strings.TrimSpace(v) != ""
 		switch k {
+		case "ALIPAY_BASE_URL", "ALIPAY_CHECKOUT_URL":
+			valid = securePayURL(v)
 		case "SUPPORT_EMAIL":
 			a, e := mail.ParseAddress(v)
 			valid = e == nil && a.Address == v
@@ -51,7 +58,11 @@ func missing(region string) []string {
 }
 
 func enabled(region string) bool {
-	return env("SALES_ENABLED") == "true" && len(missing(region)) == 0
+	channels := env("PAYMENT_CHANNELS")
+	if channels == "" {
+		channels = "cn,us"
+	}
+	return env("SALES_ENABLED") == "true" && strings.Contains(","+channels+",", ","+region+",") && len(missing(region)) == 0
 }
 
 func catalog(w http.ResponseWriter, r *http.Request) {
@@ -65,15 +76,15 @@ func catalog(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "Unavailable")
 		return
 	}
-	out := M{"us": enabled("us"), "cn": enabled("cn"), "solo": M{"usd": 4999, "cny": 8900}, "remaining": left, "support": env("SUPPORT_EMAIL")}
+	out := M{"alipay": enabled("alipay"), "us": enabled("us"), "cn": enabled("cn"), "solo": M{"usd": 4999, "cny": 8900}, "remaining": left, "support": env("SUPPORT_EMAIL")}
 	if internal {
 		out["sales"] = env("SALES_ENABLED") == "true"
-		out["missing"] = M{"us": missing("us"), "cn": missing("cn")}
+		out["missing"] = M{"alipay": missing("alipay"), "us": missing("us"), "cn": missing("cn")}
 	}
 	send(w, out)
 }
 
-type delivery struct{ Name, Street, City, State, Zip string }
+type delivery struct{ Name, Street, City, State, Zip, Phone string }
 
 var zipPattern = regexp.MustCompile(`^[0-9]{5}(-[0-9]{4})?$`)
 

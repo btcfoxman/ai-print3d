@@ -18,7 +18,27 @@ export async function request(path: string, body?: unknown, key = "") {
     );
   return r.json();
 }
-export default function Studio({ path }: { path: string }) {
+export default function Studio({ path, cn }: { path: string; cn: boolean }) {
+  const t = (en: string, zh: string) => (cn ? zh : en);
+  const stages: Record<string, string> = {
+    pending: "待付款",
+    paid: "待上传照片",
+    drawing: "正在生成造型",
+    preview: "待确认造型",
+    modeling: "正在建模",
+    model_failed: "建模异常，等待人工处理",
+    review: "模型审核中",
+    queued: "等待打印",
+    printing: "打印中",
+    clear_bed: "打印完成",
+    quality: "质检中",
+    packing: "打包中",
+    shipped: "已发货",
+    refund_review: "退款审核中",
+    refunded: "已退款",
+    paused: "已暂停",
+    expired: "已关闭",
+  };
   const [, section, id] = path.split("/"),
     view = section === "v",
     memory = section === "studio";
@@ -57,7 +77,17 @@ export default function Studio({ path }: { path: string }) {
         .catch(() => msg("Invalid order link."));
       return;
     }
-    const run = () => refresh().catch((e) => msg(e.message));
+    const run = () =>
+      refresh().catch((e) =>
+        msg(
+          e.message === "Denied"
+            ? t(
+                "Open this order in the browser used for checkout.",
+                "请回到下单时使用的浏览器，从“我的订单”继续定制。",
+              )
+            : e.message,
+        ),
+      );
     if (memory && location.hash.startsWith("#accept=")) {
       request(url + "/accept", { token: location.hash.slice(8) })
         .then((o) => {
@@ -68,7 +98,16 @@ export default function Studio({ path }: { path: string }) {
         .catch((e) => msg(e.message));
       return;
     }
-    run();
+    if (
+      section === "orders" &&
+      new URLSearchParams(location.search).get("from") === "alipay" &&
+      secret()
+    ) {
+      history.replaceState(null, "", path);
+      request(url + "/sync-payment", {}, secret())
+        .then(set)
+        .catch(run);
+    } else run();
     if (view) return;
     const s = io({ path: "/ws/" });
     s.on("updated", run);
@@ -77,7 +116,11 @@ export default function Studio({ path }: { path: string }) {
       s.close();
       clearInterval(n);
     };
-  }, [path]);
+  }, [path, cn]);
+  useEffect(() => {
+    if (data.provider === "alipay" && data.stage !== "pending")
+      sessionStorage.removeItem("pay-" + id);
+  }, [data.provider, data.stage, id]);
   const media = data.preview || data.draft;
   useEffect(() => {
     if (!media) return;
@@ -144,24 +187,69 @@ export default function Studio({ path }: { path: string }) {
   if (view)
     return (
       <main className="studio">
-        <h2>A memory for you</h2>
+        <h2>{t("A memory for you", "一段专属回忆")}</h2>
         {data.video ? (
           <video controls autoPlay playsInline src={data.video} />
         ) : (
-          <p>{error || "This memory has not been published yet."}</p>
+          <p>
+            {error ||
+              t(
+                "This memory has not been published yet.",
+                "这段回忆尚未发布。",
+              )}
+          </p>
         )}
       </main>
     );
   return (
     <main className="studio">
-      <h2>{memory ? "Memory studio" : "Your keepsake"}</h2>
+      <h2>
+        {memory
+          ? t("Memory studio", "回忆空间")
+          : t("Your keepsake", "我的定制摆件")}
+      </h2>
       <p role="alert">{error}</p>
       {data.id && (
         <>
           <p>
-            {id} · {data.stage || (data.published ? "Published" : "Private")}
+            {id} ·{" "}
+            {(cn ? stages[data.stage] : data.stage) ||
+              (data.published
+                ? t("Published", "已发布")
+                : t("Private", "仅自己可见"))}
           </p>
-          {data.stage === "pending" && (
+          {data.stage === "pending" && data.provider === "alipay" && (
+            <>
+              <p>
+                {t(
+                  "Waiting for Alipay. If you paid, refresh the status before trying again.",
+                  "正在等待支付宝确认。已付款请先查询状态，避免重复下单。",
+                )}
+              </p>
+              <div className="row">
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => act("sync-payment")}
+                >
+                  {t("Check payment", "查询付款状态")}
+                </button>
+                {sessionStorage
+                  .getItem("pay-" + id)
+                  ?.startsWith("https://") && (
+                  <button
+                    className="outline"
+                    onClick={() =>
+                      location.assign(sessionStorage.getItem("pay-" + id)!)
+                    }
+                  >
+                    {t("Resume Alipay", "继续支付")}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+          {data.stage === "pending" && data.provider !== "alipay" && (
             <>
               <p>
                 Waiting for payment confirmation. If you paid, keep this page
@@ -178,7 +266,7 @@ export default function Studio({ path }: { path: string }) {
           )}
           {data.stage === "expired" && (
             <a className="outline" href="/products">
-              Checkout closed · Return to shop
+              {t("Checkout closed · Return to shop", "订单已关闭 · 返回商店")}
             </a>
           )}
           {!memory &&
@@ -191,7 +279,10 @@ export default function Studio({ path }: { path: string }) {
                       location.origin + path + "#restore=" + secret(),
                     );
                     msg(
-                      "Private order link copied. Save it securely. Anyone with it can manage your order.",
+                      t(
+                        "Private order link copied. Save it securely. Anyone with it can manage your order.",
+                        "已复制私密订单链接。请妥善保存，持有链接的人可管理此订单。",
+                      ),
                     );
                   } catch {
                     msg(
@@ -200,10 +291,14 @@ export default function Studio({ path }: { path: string }) {
                   }
                 }}
               >
-                Copy private order link
+                {t("Copy private order link", "复制私密订单链接")}
               </button>
             )}
-          {data.tracking && <p>Shipment · {data.tracking}</p>}
+          {data.tracking && (
+            <p>
+              {t("Shipment", "物流单号")} · {data.tracking}
+            </p>
+          )}
           {image &&
             (memory ? (
               <video controls src={image} />
@@ -224,8 +319,11 @@ export default function Studio({ path }: { path: string }) {
                   onChange={(e) => slide(Number(e.target.value))}
                 />
                 <p>
-                  AI illustration · Monochrome filter, not a print proof.
-                  Engraving: {data.engraving || "None"}
+                  {t(
+                    "AI illustration · Monochrome filter. Engraving",
+                    "AI 单色效果仅供参考 · 底座刻字",
+                  )}{" "}
+                  {data.engraving || t("None", "无")}
                 </p>
               </>
             ))}
@@ -235,10 +333,12 @@ export default function Studio({ path }: { path: string }) {
               disabled={busy}
               onClick={() => act("confirm")}
             >
-              Approve design & lock for production
+              {t("Approve design & lock for production", "确认造型并锁定生产")}
             </button>
           )}
-          {memory && data.busy && <p>Rendering your film…</p>}
+          {memory && data.busy && (
+            <p>{t("Rendering your film…", "正在合成短片…")}</p>
+          )}
           {(memory
             ? !data.busy
             : ["paid", "preview"].includes(data.stage) && data.draws < 3) && (
@@ -248,9 +348,16 @@ export default function Studio({ path }: { path: string }) {
                 act(memory ? "videos" : "previews", e.currentTarget);
               }}
             >
-              <h3>{memory ? "Create a film" : "Personalize your portrait"}</h3>
+              <h3>
+                {memory
+                  ? t("Create a film", "制作回忆短片")
+                  : t("Personalize your portrait", "定制造型与底座")}
+              </h3>
               <label>
-                {memory ? "5–15 pictures" : "1–3 portraits"} · JPG / PNG
+                {memory
+                  ? t("5–15 pictures", "5–15 张照片")
+                  : t("1–3 portraits", "1–3 张清晰的单人照")}{" "}
+                · JPG / PNG
                 <input
                   required
                   name="file"
@@ -262,39 +369,49 @@ export default function Studio({ path }: { path: string }) {
               {!memory && (
                 <>
                   <select name="style">
-                    <option value="clay">Clay portrait</option>
-                    <option value="chibi">Chibi</option>
+                    <option value="clay">{t("Clay portrait", "黏土风")}</option>
+                    <option value="chibi">{t("Chibi", "Q 版")}</option>
                   </select>
                   <input
                     name="engraving"
-                    placeholder="Engraving (optional)"
+                    placeholder={t(
+                      "Engraving (optional)",
+                      "底座刻字（可选，最多 18 字）",
+                    )}
                     maxLength={18}
                   />
                 </>
               )}
               <p>
-                <input required type="checkbox" style={{ width: 18 }} /> I have
-                permission to use these photos and agree to processing in China
-                for this order.
+                <input required type="checkbox" style={{ width: 18 }} />{" "}
+                {t(
+                  "I have permission to use these photos and agree to processing in China for this order.",
+                  "我已获照片使用授权，同意在中国境内为此订单处理照片。",
+                )}
               </p>
               <button className="primary" disabled={busy}>
                 {busy
-                  ? "Please wait…"
+                  ? t("Please wait…", "请稍候…")
                   : memory
-                    ? "Render film"
-                    : "Generate preview · " + (3 - data.draws) + " left"}
+                    ? t("Render film", "合成短片")
+                    : t(
+                        "Generate preview · " + (3 - data.draws) + " left",
+                        "生成预览 · 剩余 " + (3 - data.draws) + " 次",
+                      )}
               </button>
             </form>
           )}
           {!memory && ["paid", "preview", "paused"].includes(data.stage) && (
-            <button onClick={() => act("cancel")}>Request cancellation</button>
+            <button onClick={() => act("cancel")}>
+              {t("Request cancellation", "申请取消订单")}
+            </button>
           )}
           {!memory &&
             !["pending", "expired", "refunded", "refund_review"].includes(
               data.stage,
             ) && (
               <a href={"/studio/" + id} className="outline">
-                Open memory studio →
+                {t("Open memory studio →", "打开回忆空间 →")}
               </a>
             )}
           {memory && (
@@ -306,31 +423,33 @@ export default function Studio({ path }: { path: string }) {
                     disabled={busy}
                     onClick={() => act("publish")}
                   >
-                    Publish for anyone with link
+                    {t("Publish for anyone with link", "发布给所有持码人观看")}
                   </button>
                 )}
                 {data.published && (
                   <button className="outline" onClick={() => act("unpublish")}>
-                    Unpublish
+                    {t("Unpublish", "取消发布")}
                   </button>
                 )}
               </div>
               {data.code && (
                 <a className="outline" href={"/v/" + data.code}>
-                  View QR destination
+                  {t("View QR destination", "查看扫码页")}
                 </a>
               )}
-              <h3>Transfer management</h3>
+              <h3>{t("Transfer management", "转交管理权")}</h3>
               <p>
-                Anyone accepting your one-time link within 24 hours will replace
-                you as manager.
+                {t(
+                  "Anyone accepting your one-time link within 24 hours will replace you as manager.",
+                  "一次性链接 24 小时内有效。对方打开链接后将接管回忆空间，请只发给收礼人。",
+                )}
               </p>
               <button className="outline" onClick={() => act("transfer")}>
-                Create a transfer link
+                {t("Create a transfer link", "生成转交链接")}
               </button>
               {transfer && <p>{transfer}</p>}
               <button onClick={() => act("revoke")}>
-                Revoke pending transfer
+                {t("Revoke pending transfer", "撤销待接受的转交")}
               </button>
             </>
           )}

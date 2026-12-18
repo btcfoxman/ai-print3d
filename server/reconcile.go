@@ -92,8 +92,8 @@ func checkWechat(id string, closeOrder bool) {
 }
 
 type pending struct {
-	id, region, ref string
-	due             bool
+	id, region, ref, provider string
+	due                       bool
 }
 
 func (p pending) check(closeOrder bool) {
@@ -102,6 +102,10 @@ func (p pending) check(closeOrder bool) {
 		if p.due {
 			expireCheckout(p.id, "")
 		}
+		return
+	}
+	if p.provider == "alipay" {
+		checkAlipay(p.id, p.ref)
 		return
 	}
 	if p.region == "cn" {
@@ -135,15 +139,15 @@ func (p pending) check(closeOrder bool) {
 }
 
 func reconcilePending() {
-	rows, e := db.Query(ctx, `SELECT id,region,coalesce(checkout_id,''),checkout_until<=now() FROM orders
- WHERE stage='pending' AND checkout_until IS NOT NULL AND created<now()-interval '30 seconds' ORDER BY created LIMIT 20`)
+	rows, e := db.Query(ctx, `SELECT id,region,coalesce(checkout_id,''),checkout_until<=now(),coalesce(provider,'') FROM orders
+ WHERE stage='pending' AND checkout_until IS NOT NULL AND created<now()-interval '30 seconds' ORDER BY created DESC LIMIT 20`)
 	if e != nil {
 		return
 	}
 	var batch []pending
 	for rows.Next() {
 		var p pending
-		if rows.Scan(&p.id, &p.region, &p.ref, &p.due) == nil {
+		if rows.Scan(&p.id, &p.region, &p.ref, &p.due, &p.provider) == nil {
 			batch = append(batch, p)
 		}
 	}
@@ -159,7 +163,7 @@ func closeCheckout(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	if db.QueryRow(ctx, "SELECT region,checkout_id FROM orders WHERE id=$1 AND stage='pending'", p.id).Scan(&p.region, &p.ref) != nil {
+	if db.QueryRow(ctx, "SELECT region,checkout_id FROM orders WHERE id=$1 AND stage='pending' AND provider<>'alipay'", p.id).Scan(&p.region, &p.ref) != nil {
 		fail(w, 409, "Refresh your order status")
 		return
 	}

@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS reservations(email text primary key, created timestam
 CREATE UNIQUE INDEX IF NOT EXISTS single_x2d_bed ON orders ((true)) WHERE stage IN ('printing','clear_bed');
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS wx_buyer text;
 CREATE INDEX IF NOT EXISTS wx_orders ON orders(wx_buyer,created DESC) WHERE wx_buyer IS NOT NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider text;
+UPDATE orders SET provider=CASE WHEN region='cn' THEN 'wechat' ELSE 'stripe' END WHERE provider IS NULL;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS checkout_binding ON orders(checkout_id);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_until timestamptz;

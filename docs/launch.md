@@ -1,10 +1,20 @@
-# 双渠道试营业
+# 国内独立站优先开售
+
+首批通过中文独立站与支付宝收银台试营业。国内小程序与美国独立站单独开关，三条渠道共享每日两个名额。
 
 ## 生产参数
 
 在本机使用 Git 忽略的 `.local/launch.env`，每行写 `字段名=值`，不加引号。不要在聊天、代码或 Actions 日志中提交凭据。
 
 - `TOKENHUB_KEY` 需要具备混元生图、图生 3D 和任务查询权限。`SUPPORT_EMAIL` 会显示在商品页和小程序。
+- `ALIPAY_BASE_URL` 填写外部支付网关 HTTPS 根地址，`ALIPAY_APP_ID`、`ALIPAY_SECRET` 填写已授权 Print3D 的收银台应用参数。网关直接返回 checkoutUrl 时可留空 `ALIPAY_CHECKOUT_URL`，否则可填写托管收银台地址。请勿填支付宝开放平台的密钥。
+- 回调地址为 `POST https://3d.kuaxixing.com/api/v1/payments/webhooks/alipay`，浏览器返回 `https://3d.kuaxixing.com/orders/<id>?from=alipay`。在网关核准这两个地址，确认支持实物订单。服务端按 89.00 元签名创建订单，收件信息只保存在订单系统。通过订单查询接口核对金额及网关单号，浏览器返回不能证明付款。
+- 访问 [国内站](https://3d.kuaxixing.com/?lang=zh)，在隔离环境验证付款回跳、重复回调、手动查单、退款和真实授权样片。未付订单由渠道确认失败或关闭后释放名额。收银台未提供主动关单时，不按本机时间判定失败。付款后在原浏览器继续定制，保存私密订单链接。
+
+## 后续渠道
+
+以下凭据仅在启用对应渠道时需要。使用 `--channels alipay cn us` 选择全部渠道，`cn` 表示微信小程序，`us` 表示 Stripe。每次 stage 或 open 指定完整渠道列表。
+
 - `STRIPE_SECRET` 使用正式商户密钥。`STRIPE_WEBHOOK` 使用该商户在 `https://3d.kuaxixing.com/api/v1/payments/webhooks/stripe` 的端点签名密钥。订阅 `checkout.session.completed` 与 `checkout.session.expired`。支付方式限定银行卡，金额 4999 美分。参考 [Stripe Checkout](https://docs.stripe.com/api/checkout/sessions/create)。
 - `WX_APPID`、`WX_SECRET` 使用正式小程序配置。`WX_MCHID`、`WX_SERIAL`、`WX_PUBLIC_ID`、`WX_V3` 分别填写已绑定商户号、商户证书序列号、微信支付公钥 ID 与 API v3 密钥。`WX_KEY_PATH`、`WX_PUBLIC_PATH` 填写本机商户私钥、微信支付公钥的 PEM 绝对路径。
 - 在微信开发者工具配置同一 AppID、业务域名与隐私声明，构建 npm，真机验收后提交审核。按[微信支付指引](https://pay.wechatpay.cn/doc/v3/merchant/4012791911)确认发货管理要求，目前后台发货只登记内部物流单号。小程序发布独立于服务器发布。
@@ -38,6 +48,6 @@ NGINX
 
 1. `python deploy/launch.py check` 只检查本地参数。`python deploy/launch.py status` 只读线上开关、缺项和当日剩余名额。
 2. `python deploy/launch.py stage` 配置正式凭据并保持预约。工作流成功后再次检查 `status`。配置齐全不代表商户或 AI 已通过联调。
-3. 隔离环境验签、回调重放、取消与退款。核对美国连续 48 州、中国大陆含运费报价和实际发货时效。完成授权样片的生成、切片、打印、物流、扫码和管理权转交，见[试产标准](../3d-plan.md)。确认两渠道审核与客服可用。
-4. `python deploy/launch.py open` 同时开启两渠道。工作流成功后核对 `status`、网页价格、小程序金额和首单支付记录。每天按北京时间共享两个名额。未支付约 32 分钟后查单，确认关闭才释放。支付结果不明时人工对账。
+3. 隔离环境验签、回调重放、取消与退款。核对中国大陆含运费报价和发货时效。完成授权样片的生成、切片、打印、物流、扫码和管理权转交，见[试产标准](../3d-plan.md)。确认支付宝商户、建模和客服可用。
+4. `python deploy/launch.py open` 默认仅开启支付宝。工作流成功后核对 `status`、网页价格和首单支付记录。每天按北京时间共享两个名额。支付结果不明时人工对账。
 5. `python deploy/launch.py pause` 暂停新订单，保留原凭据用于回调与查单。等待工作流完成再核实开关。涉及退款，先在原支付渠道操作并核账，再在后台登记。

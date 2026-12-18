@@ -23,20 +23,24 @@ export default function Home() {
     [catalog, setCatalog] = useState({
       us: false,
       cn: false,
+      alipay: false,
       remaining: 0,
       support: "",
     }),
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false),
     [orders, setOrders] = useState<string[]>([]);
-  const ready = catalog.us && catalog.remaining > 0;
-  const soldOut = (cn ? catalog.cn : catalog.us) && catalog.remaining === 0;
+  const sale = cn ? catalog.alipay : catalog.us;
+  const ready = sale && catalog.remaining > 0;
+  const soldOut = sale && catalog.remaining === 0;
   const t = (a: string, b: string) => (cn ? b : a);
   useEffect(() => {
     document.documentElement.lang = cn ? "zh-CN" : "en";
   }, [cn]);
   useEffect(() => {
     setPath(location.pathname);
+    if (new URLSearchParams(location.search).get("lang") === "zh")
+      localStorage.lang = "zh";
     setCn(
       localStorage.lang === "zh" ||
         (!localStorage.lang && navigator.language.startsWith("zh")),
@@ -66,19 +70,29 @@ export default function Home() {
     setBusy(true);
     try {
       if (soldOut) throw Error(t("Today’s slots are full", "今日名额已满"));
-      if (!ready || cn) {
+      if (!ready) {
         await request("/waitlist", { email: form.get("email") });
         setDialog("thanks");
       } else {
         const o = await request("/orders", {
-          region: "us",
+          region: cn ? "cn" : "us",
+          provider: cn ? "alipay" : "stripe",
           delivery: Object.fromEntries(form),
         });
         localStorage.setItem("order-" + o.id, o.key);
+        if (cn) sessionStorage.setItem("pay-" + o.id, o.url);
         location.href = o.url;
       }
     } catch (e) {
-      setMsg((e as Error).message);
+      const detail = (e as Error).message;
+      const failures: Record<string, string> = {
+        "Daily capacity reached": "今日名额已满，请明天再试。",
+        "Payment provider unavailable":
+          "支付宝收银台暂时无法连接，请稍后重试。",
+        "Pilot checkout is closed": "当前未开放下单。",
+        "Invalid email": "请检查邮箱地址。",
+      };
+      setMsg(cn ? failures[detail] || detail : detail);
       request("/catalog")
         .then(setCatalog)
         .catch(() => {});
@@ -117,7 +131,7 @@ export default function Home() {
         </div>
       </header>
       {!isHome ? (
-        <Studio path={path} />
+        <Studio path={path} cn={cn} />
       ) : (
         <main>
           <section className="hero">
@@ -147,14 +161,14 @@ export default function Home() {
               <div className="row actions">
                 {soldOut ? (
                   <strong>{t("Today’s slots are full", "今日名额已满")}</strong>
-                ) : cn && catalog.cn ? (
+                ) : cn && catalog.cn && !ready ? (
                   <strong>
                     请在微信小程序下单 · 今日剩余 {catalog.remaining} 件
                   </strong>
                 ) : (
                   <button className="primary" onClick={() => open("order")}>
-                    {ready && !cn
-                      ? t("Create yours", "定制我的雕塑")
+                    {ready
+                      ? t("Create yours", "支付宝下单")
                       : t("Join the waitlist", "开售提醒")}
                     <ArrowRight size={20} />
                   </button>
@@ -259,8 +273,8 @@ export default function Home() {
               [
                 "Where do you ship?",
                 "配送范围有哪些？",
-                "Our pilot covers mainland China and the contiguous US. The website processes US orders in USD. Orders in China use our WeChat mini program.",
-                "首批覆盖中国大陆和美国本土连续 48 州。独立站仅支持美国订单，国内通过微信小程序购买。",
+                "The pilot covers mainland China and the contiguous US. Choose 中文 for mainland China and Alipay, or English for US checkout in USD. Availability varies by market.",
+                "首批覆盖中国大陆和美国本土连续 48 州。国内订单在中文站用支付宝付款，美国订单在英文站以美元结算。各渠道以页面开放状态为准。",
               ],
               [
                 "Will it look exactly like the preview?",
@@ -347,19 +361,100 @@ export default function Home() {
                 }}
               >
                 <h2>
-                  {ready && !cn
-                    ? "Solo · $49.99"
+                  {ready
+                    ? t("Solo · $49.99", "单人肖像 · ¥89")
                     : t("Be first in line", "开售提醒")}
                 </h2>
                 <p>
-                  {ready && !cn
-                    ? "Delivery to the contiguous 48 states only. Shipping is included. Customize after payment and request cancellation before approving your design."
+                  {ready
+                    ? t(
+                        "Delivery to the contiguous 48 states only. Shipping is included. Customize after payment and request cancellation before approving your design.",
+                        "中国大陆包邮 · 今日剩余 " +
+                          catalog.remaining +
+                          " 件。付款后上传照片、填写刻字，确认造型前可申请取消。",
+                      )
                     : t(
-                        "We’re testing the first prints. Leave your email for one launch notification. No payment required.",
-                        "首批实物正在打样，留下邮箱即可接收开售通知，无需付款。",
+                        "Leave your email for one launch notification. No payment required.",
+                        "留下邮箱即可接收开售通知，无需付款。",
                       )}
                 </p>
-                {ready && !cn ? (
+                {soldOut ? (
+                  <strong>{t("Today's slots are full", "今日名额已满")}</strong>
+                ) : ready && cn ? (
+                  <div className="delivery">
+                    <div className="row">
+                      <label>
+                        收件人
+                        <input
+                          name="name"
+                          autoComplete="shipping name"
+                          required
+                          maxLength={40}
+                        />
+                      </label>
+                      <label>
+                        手机号码
+                        <input
+                          name="phone"
+                          type="tel"
+                          inputMode="numeric"
+                          autoComplete="shipping tel"
+                          placeholder="11 位手机号"
+                          pattern="1[3-9][0-9]{9}"
+                          required
+                          maxLength={11}
+                        />
+                      </label>
+                    </div>
+                    <div className="row">
+                      <label>
+                        省份
+                        <select
+                          name="state"
+                          autoComplete="shipping address-level1"
+                          defaultValue=""
+                          required
+                        >
+                          <option value="" disabled>
+                            请选择
+                          </option>
+                          {"北京 天津 河北 山西 内蒙古 辽宁 吉林 黑龙江 上海 江苏 浙江 安徽 福建 江西 山东 河南 湖北 湖南 广东 广西 海南 重庆 四川 贵州 云南 西藏 陕西 甘肃 青海 宁夏 新疆"
+                            .split(" ")
+                            .map((s) => (
+                              <option key={s}>{s}</option>
+                            ))}
+                        </select>
+                      </label>
+                      <label>
+                        市、区县
+                        <input
+                          name="city"
+                          autoComplete="shipping address-level2"
+                          placeholder="如 杭州市西湖区"
+                          required
+                          maxLength={40}
+                        />
+                      </label>
+                    </div>
+                    <label>
+                      详细地址
+                      <input
+                        name="street"
+                        autoComplete="shipping street-address"
+                        placeholder="街道、小区和门牌号"
+                        minLength={4}
+                        required
+                        maxLength={60}
+                      />
+                    </label>
+                    <p>
+                      即将前往支付宝收银台。支付完成后，请回到本浏览器的“我的订单”继续定制。客服{" "}
+                      <a href={"mailto:" + catalog.support}>
+                        {catalog.support}
+                      </a>
+                    </p>
+                  </div>
+                ) : ready ? (
                   <div className="delivery">
                     <label>
                       Recipient
@@ -436,11 +531,11 @@ export default function Home() {
                     maxLength={254}
                   />
                 )}
-                <button className="primary" disabled={busy}>
+                <button className="primary" disabled={busy || soldOut}>
                   {busy
                     ? "…"
-                    : ready && !cn
-                      ? "Stripe Checkout"
+                    : ready
+                      ? t("Stripe Checkout", "去支付宝支付 ¥89.00")
                       : t("Notify me", "登记通知")}{" "}
                   <ArrowRight size={18} />
                 </button>
