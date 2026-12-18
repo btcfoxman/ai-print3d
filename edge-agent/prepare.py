@@ -1,13 +1,15 @@
 """Prepare a checked print mesh for manual slicing. Dimensions are millimeters."""
+
 import argparse
 import json
 from pathlib import Path
+
 import numpy as np
 import trimesh as tm
-from fontTools.ttLib import TTFont
 from fontTools.pens.basePen import BasePen
-from shapely.geometry import Polygon
+from fontTools.ttLib import TTFont
 from shapely.affinity import scale, translate
+from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 
@@ -26,7 +28,12 @@ class Outline(BasePen):
         p = np.array(self._getCurrentPoint())
         for t in np.linspace(0, 1, 9)[1:]:
             u = 1 - t
-            self._lineTo(u**3*p + 3*u*u*t*np.array(a) + 3*u*t*t*np.array(b) + t**3*np.array(c))
+            self._lineTo(
+                u**3 * p
+                + 3 * u * u * t * np.array(a)
+                + 3 * u * t * t * np.array(b)
+                + t**3 * np.array(c)
+            )
 
 
 def letters(text, font):
@@ -50,22 +57,24 @@ def letters(text, font):
         offset += glyph.width
     label = unary_union(shapes)
     x, y, right, top = label.bounds
-    ratio = min(42/(right-x), 7/(top-y))
-    if ratio*(top-y) < 3:
+    ratio = min(42 / (right - x), 7 / (top - y))
+    if ratio * (top - y) < 3:
         raise ValueError("Text too small for the base")
-    label = scale(translate(label, -(x+right)/2, -(y+top)/2), ratio, ratio, origin=(0, 0))
+    label = scale(
+        translate(label, -(x + right) / 2, -(y + top) / 2), ratio, ratio, origin=(0, 0)
+    )
     result = []
-    for poly in getattr(label, 'geoms', [label]):
+    for poly in getattr(label, "geoms", [label]):
         mesh = tm.creation.extrude_polygon(poly, 1, engine="earcut")
-        mesh.apply_transform(tm.transformations.rotation_matrix(np.pi/2, [1,0,0]))
-        mesh.apply_translation([0,-29.8,6])
+        mesh.apply_transform(tm.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+        mesh.apply_translation([0, -29.8, 6])
         result.append(mesh)
     return result
 
 
 def prepare(person, text="", font=None, up="z"):
     if up == "y":
-        person.apply_transform(tm.transformations.rotation_matrix(np.pi/2, [1,0,0]))
+        person.apply_transform(tm.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
     person.process(validate=True)
     person.fill_holes()
     person.fix_normals(multibody=True)
@@ -73,16 +82,24 @@ def prepare(person, text="", font=None, up="z"):
         raise ValueError("Inspect disconnected or non-manifold mesh manually")
     person.apply_scale(108.3 / person.extents[2])
     center = person.bounds.mean(axis=0)
-    person.apply_translation([-center[0], -center[1], 11.7-person.bounds[0,2]])
+    person.apply_translation([-center[0], -center[1], 11.7 - person.bounds[0, 2]])
     if max(person.extents[:2]) > 120:
         raise ValueError("Check orientation or simplify silhouette")
-    base = tm.creation.cylinder(radius=38, height=12, sections=160).apply_translation([0,0,6])
-    flat = tm.creation.box([90,20,20]).apply_translation([0,-40,6])
-    recess = tm.creation.cylinder(radius=14.15, height=2.2, sections=120).apply_translation([0,0,0.1])
-    base = tm.boolean.difference([base,flat,recess],engine="manifold")
+    base = tm.creation.cylinder(radius=38, height=12, sections=160).apply_translation(
+        [0, 0, 6]
+    )
+    flat = tm.creation.box([90, 20, 20]).apply_translation([0, -40, 6])
+    recess = tm.creation.cylinder(
+        radius=14.15, height=2.2, sections=120
+    ).apply_translation([0, 0, 0.1])
+    base = tm.boolean.difference([base, flat, recess], engine="manifold")
     parts = letters(text, font) if text.strip() else []
-    merged = tm.boolean.union([person,base,*parts],engine="manifold")
-    if not merged.is_volume or merged.body_count != 1 or abs(merged.extents[2]-120) > .01:
+    merged = tm.boolean.union([person, base, *parts], engine="manifold")
+    if (
+        not merged.is_volume
+        or merged.body_count != 1
+        or abs(merged.extents[2] - 120) > 0.01
+    ):
         raise ValueError("Check feet, lettering and base connection manually")
     return merged
 
@@ -102,4 +119,12 @@ if __name__ == "__main__":
     model = tm.load_mesh(args.source, process=True)
     mesh = prepare(model, args.text, args.font, args.up)
     mesh.export(args.target)
-    print(json.dumps({"dimensions_mm":mesh.extents.round(2).tolist(),"triangles":len(mesh.faces),"manual_review_required":True}))
+    print(
+        json.dumps(
+            {
+                "dimensions_mm": mesh.extents.round(2).tolist(),
+                "triangles": len(mesh.faces),
+                "manual_review_required": True,
+            }
+        )
+    )

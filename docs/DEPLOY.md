@@ -34,3 +34,12 @@ systemctl status print3d-renew.timer
 切换版本时在 GitHub Actions 的生产工作流点击 Run workflow，保留 main，输入之前部署过的完整 `deploy_existing_sha`。工作流从该提交读取对应 Compose，并跳过构建。应用回滚不会自动反向迁移或删除数据库。首次部署无旧版本可恢复，此时先检查健康日志。备份和上传素材需另行安排异机备份和保留周期。禁止通过删除数据卷排查故障。
 
 回调地址分别为 `https://3d.kuaxixing.com/api/v1/payments/webhooks/stripe` 与 `https://3d.kuaxixing.com/api/v1/payments/webhooks/wechat`。网站应用参数只保存在服务器环境配置。真实商户开通前保持预约模式。
+
+## 大镜像传输恢复
+
+若某个镜像未完成 TCR 同步，且主机直连 GHCR 超时，可复用已构建的同 SHA 镜像。以下步骤仅适用于已有生产发布记录和 `releases/<sha>.ids` 的版本。
+
+1. 在 GitHub Actions 手动运行 `release-image.yml`，选择完整提交 SHA 和组件。Runner 从 GHCR 导出已构建的镜像、镜像 ID 和文件 SHA-256 至私有草稿 Release。
+2. 在已授权的本机安装 Python requests、GitHub CLI 和 OpenSSH。执行 `python deploy/recover.py <sha> web`，组件也可选 api、admin。主机会比较直连和本机已配置的 10809 代理，选择可用且更快的线路。传输失败时切换一次并续传。脚本不打印临时签名地址或密钥。
+3. 服务端校验归档 SHA-256 并导入镜像，核对镜像 ID。回到生产工作流，用 `deploy_existing_sha` 输入相同 SHA 后执行。发布仍由 Actions 完成。
+4. 对没有代理且 SSH 吞吐正常的环境，亦可用 `stage-image.yml` 经 SSH 传输。同样要求主机重新验证镜像 ID。不要在服务器上重新构建。
