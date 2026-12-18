@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"image"
 	"image/jpeg"
 	"net/http"
@@ -17,7 +16,6 @@ func TestGenerationPipeline(t *testing.T) {
 	checkoutDatabase(t)
 	t.Setenv("MEDIA_DIR", t.TempDir())
 	t.Setenv("COS_URL", "")
-	t.Setenv("PUBLIC_ORIGIN", "https://shop.example.org")
 	var pic bytes.Buffer
 	if e := jpeg.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 320, 320)), nil); e != nil {
 		t.Fatal(e)
@@ -43,15 +41,20 @@ func TestGenerationPipeline(t *testing.T) {
 	} else {
 		video = make([]byte, 600)
 	}
-	previous := aiClient
-	defer func() { aiClient = previous }()
-	var referenceURL string
-	getReference := func(raw string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("GET", strings.TrimPrefix(raw, public()+"/api/v1"), nil)
+	previous, previousAsset := aiClient, assetClient
+	defer func() { aiClient, assetClient = previous, previousAsset }()
+	const assetURL = "https://assets.example.org/preview.jpg?sig=private-test-signature"
+	downloads := 0
+	assetClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
+		downloads++
+		if r.Method != "GET" || r.URL.String() != assetURL || r.Header.Get("Authorization") != "" {
+			t.Fatal("unsafe asset download")
+		}
 		w := httptest.NewRecorder()
-		routes().ServeHTTP(w, r)
-		return w
-	}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write(pic.Bytes())
+		return w.Result(), nil
+	})}
 	videoCalls := 0
 	aiClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "models.example.org" || r.Header.Get("Authorization") != "Bearer mock-new-key" {
@@ -67,22 +70,15 @@ func TestGenerationPipeline(t *testing.T) {
 			}
 			send(w, M{"choices": []M{{"message": M{"content": "studio lighting"}}}})
 		case "POST /v1/images/edits":
-			data := decodePay(r.Body)
-			referenceURL = field(data, "image")
-			if r.Header.Get("Content-Type") != "application/json" || len(data) != 4 || field(data, "model") != "nano-banana-3" || field(data, "resolution") != "1k" || !strings.Contains(field(data, "prompt"), "studio lighting") || !strings.HasPrefix(referenceURL, public()+"/api/v1/ai-reference/") || strings.Contains(referenceURL, photo) {
-				t.Fatal("wrong image request")
+			file, meta, err := r.FormFile("image")
+			if err != nil {
+				t.Fatal(err)
 			}
-			resp := getReference(referenceURL)
-			if resp.Code != 200 || resp.Header().Get("Content-Type") != "image/jpeg" || !strings.Contains(resp.Header().Get("Cache-Control"), "no-store") {
-				t.Fatal("reference not available")
+			file.Close()
+			if r.FormValue("response_format") != "url" || r.FormValue("n") != "1" || r.FormValue("resolution") != "1k" || meta.Header.Get("Content-Type") != "image/jpeg" || r.FormValue("model") != "nano-banana-3" || !strings.Contains(r.FormValue("prompt"), "studio lighting") {
+				t.Fatal("image request")
 			}
-			if _, err := jpeg.Decode(resp.Body); err != nil {
-				t.Fatal("invalid reference")
-			}
-			if getReference(referenceURL+"0").Code != 404 || getReference(strings.Split(referenceURL, "?")[0]).Code != 404 {
-				t.Fatal("invalid signature accepted")
-			}
-			send(w, M{"data": []M{{"b64_json": base64.StdEncoding.EncodeToString(pic.Bytes())}}})
+			send(w, M{"data": []M{{"url": assetURL}}})
 		case "POST /v1/videos":
 			videoCalls++
 			if field(decodePay(r.Body), "model") != "omni-flash-1.2" {
@@ -127,8 +123,9 @@ func TestGenerationPipeline(t *testing.T) {
 	if e != nil || result == "" || restore(result) != nil || !j.complete(result, true) {
 		t.Fatal("preview failed", e)
 	}
-	if getReference(referenceURL).Code != 404 {
-		t.Fatal("reference still available")
+	var logged string
+	if downloads != 1 || db.QueryRow(ctx, "SELECT row_to_json(a)::text FROM ai_calls a WHERE job_id=$1 AND operation='图像'", j.ID).Scan(&logged) != nil || strings.Contains(logged, "private-test-signature") || !strings.Contains(logged, "response_format=url") {
+		t.Fatal("unexpected asset download or unsafe log")
 	}
 	var calls int
 	if e := db.QueryRow(ctx, "SELECT count(*) FROM ai_calls WHERE job_id=$1 AND failure='' AND http_status=200 AND operation IN ('文本','图像')", j.ID).Scan(&calls); e != nil || calls != 2 {

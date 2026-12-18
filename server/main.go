@@ -162,7 +162,6 @@ func routes() http.Handler {
 	m.HandleFunc("POST /orders/{id}/{action}", change)
 	m.HandleFunc("POST /uploads/{id}", upload)
 	m.HandleFunc("GET /files/{key}", file)
-	m.HandleFunc("GET /ai-reference/{key}", serveReference)
 	m.HandleFunc("GET /downloads/{key}", spaceDownload)
 	m.HandleFunc("GET /admin/orders", dashboard)
 	m.HandleFunc("POST /admin/orders/{id}/manual-payment", adminRecovery)

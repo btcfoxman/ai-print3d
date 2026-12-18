@@ -32,12 +32,11 @@ func schedule() {
  DELETE FROM customer_sessions WHERE expires<=now();
  UPDATE orders SET stage='paused' WHERE stage IN ('paid','preview') AND updated<now()-interval '72 hours';
  UPDATE orders SET stage='refund_review' WHERE stage='paused' AND updated<now()-interval '7 days';
- UPDATE jobs SET state='queued' WHERE state='running' AND kind in ('model','video') AND external_id<>'' AND updated<now()-interval '30 minutes';
+ UPDATE jobs SET state='queued' WHERE state='running' AND kind in ('model','video','preview') AND external_id<>'' AND updated<now()-interval '30 minutes';
  WITH stale AS (UPDATE jobs SET state='failed' WHERE state='running' AND updated<now()-interval '30 minutes' RETURNING oid,kind) UPDATE orders SET stage=case when stale.kind='model' then 'model_failed' when preview<>'' then 'preview' else 'paid' end FROM stale WHERE id=oid AND stage IN ('drawing','modeling') AND stale.kind<>'video';`)
 		if e != nil {
 			log.Print("scheduler error")
 		}
-		pruneReferences()
 		reconcilePending()
 		time.Sleep(time.Minute)
 	}
@@ -183,7 +182,7 @@ func (j *job) process() (string, error) {
 			return "", e
 		}
 		c.jobID = j.ID
-		key, e := c.edit(j.Input.Photos, j.Input.Style)
+		key, e := c.edit(j)
 		if e != nil {
 			j.Failure = e.Error()
 		}

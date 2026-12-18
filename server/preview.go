@@ -1,0 +1,109 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"time"
+)
+
+func downloadPreview(source, key string) error {
+	stream, err := aiAsset(source)
+	if err != nil {
+		return err
+	}
+	defer stream.Close()
+	const limit = 24 << 20
+	data, err := io.ReadAll(io.LimitReader(stream, limit+1))
+	if err != nil || len(data) > limit || !normalize(data, key) {
+		_ = os.Remove(path(key))
+		return errors.New("预览图片超出限制或无法解码")
+	}
+	return nil
+}
+
+// A synchronous image edit can outlive the gateway's HTTP timeout, even
+// when the underlying task succeeds. Submit once and checkpoint the ID.
+func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details string) (string, error) {
+	input := []M{
+		{"type": "input_text", "text": prompt},
+		{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(reference)},
+	}
+	body, err := json.Marshal(M{
+		"model": c.Image, "background": true,
+		"tools":    []M{{"type": "image_generation"}},
+		"metadata": M{"resolution": "1k"},
+		"input":    []M{{"role": "user", "content": input}},
+	})
+	if err != nil {
+		return "", errors.New("参考照片编码失败")
+	}
+	err = c.call("图像", "/responses", "application/json", bytes.NewReader(body), "background · "+details, prompt, func(raw []byte) error {
+		var result struct{ ID string }
+		if json.Unmarshal(raw, &result) != nil || !taskID.MatchString(result.ID) {
+			return errors.New("图像接口未返回有效任务编号")
+		}
+		j.External = result.ID
+		tag, e := db.Exec(ctx, "UPDATE jobs SET external_id=$2,updated=now() WHERE id=$1 AND kind='preview' AND state='running' AND external_id=''", j.ID, j.External)
+		if e != nil || tag.RowsAffected() != 1 {
+			return errors.New("图像已提交，但任务编号保存失败，请核实后再操作")
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return c.waitPreview(j.External)
+}
+
+func (c modelConfig) waitPreview(id string) (string, error) {
+	if !taskID.MatchString(id) {
+		return "", errors.New("图像任务编号错误")
+	}
+	key := token(20) + ".jpg"
+	deadline := time.Now().Add(15 * time.Minute)
+	consecutiveErrors := 0
+	for time.Now().Before(deadline) {
+		completed := false
+		err := c.call("图像进度", "/responses/"+id, "", nil, "", "", func(raw []byte) error {
+			var result struct {
+				Status string
+				Output []struct{ URL string }
+			}
+			if json.Unmarshal(raw, &result) != nil {
+				return errors.New("图像任务响应格式错误")
+			}
+			switch result.Status {
+			case "queued", "in_progress", "pending", "running":
+				return nil
+			case "completed", "succeeded":
+				if len(result.Output) != 1 || result.Output[0].URL == "" {
+					return errors.New("图像任务未返回成图地址")
+				}
+				if err := downloadPreview(result.Output[0].URL, key); err != nil {
+					return err
+				}
+				completed = true
+				return nil
+			default:
+				return errors.New("图像任务状态无效")
+			}
+		})
+		if completed {
+			return key, nil
+		}
+		if err != nil {
+			consecutiveErrors++
+			if errors.Is(err, errTaskFailed) || consecutiveErrors >= 3 {
+				return "", err
+			}
+		} else {
+			consecutiveErrors = 0
+		}
+		time.Sleep(6 * time.Second)
+	}
+	return "", errors.New("等待图像任务超时，请先核对上游任务状态")
+}

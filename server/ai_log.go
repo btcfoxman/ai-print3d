@@ -166,7 +166,7 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 	}
 	if !failed && a.operation != "视频下载" && (a.operation != "图像" || len(raw) < 65536) {
 		if json.Unmarshal(raw, &envelope) == nil {
-			terminal = envelope.Status == "failed" || envelope.Status == "cancelled" || envelope.Status == "canceled" || envelope.Status == "error"
+			terminal = envelope.Status == "expired" || envelope.Status == "failed" || envelope.Status == "cancelled" || envelope.Status == "canceled" || envelope.Status == "error"
 			switch string(envelope.Error) {
 			case "", "null", "{}", `""`, "false", "0":
 				failed = terminal

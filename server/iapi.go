@@ -196,6 +196,9 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader, options
 		a.model = c.Text
 	case "图像":
 		a.model = c.Image
+	case "图像进度":
+		a.model = c.Image
+		a.endpoint = "/responses/{id}"
 	case "视频":
 		a.model = c.Video
 		a.options = "720p · 5 s"
@@ -331,7 +334,16 @@ func referenceImage(photos []string) ([]byte, error) {
 	return data, nil
 }
 
-func (c modelConfig) edit(photos []string, style string) (string, error) {
+func (c modelConfig) edit(j *job) (string, error) {
+	u, _ := url.Parse(c.base)
+	background := c.Image == "nano-banana-3" && (u.Hostname() == "api.iapi.si" || u.Hostname() == "iapi.si")
+	if j.External != "" {
+		if !background {
+			return "", errors.New("图像任务已提交，请检查原有 IAPI 配置")
+		}
+		return c.waitPreview(j.External)
+	}
+	photos, style := j.Input.Photos, j.Input.Style
 	if len(photos) < 1 || len(photos) > 3 {
 		return "", errors.New("请上传 1–3 张照片")
 	}
@@ -348,39 +360,26 @@ func (c modelConfig) edit(photos []string, style string) (string, error) {
 		return "", e
 	}
 	prompt = "Use the reference photos of ONE person. Preserve the subject's likeness, hairstyle and clothing. Create one full-body " + style + " figurine, front facing, in color. Connected sturdy limbs, plain background. No text, base, split panels or collage. " + prompt
-	var body bytes.Buffer
-	var contentType, options string
-	if c.Image == "nano-banana-3" {
-		// Match IAPI's model-specific edit example. Never retry a billed request
-		// using a second encoding.
-		url, remove, err := stageReference(reference)
-		if err != nil {
-			return "", err
-		}
-		defer remove()
-		contentType = "application/json"
-		options = "JSON · HTTPS"
-		if json.NewEncoder(&body).Encode(M{"model": c.Image, "image": url, "prompt": prompt, "resolution": "1k"}) != nil {
-			return "", errors.New("参考图请求编码失败")
-		}
-	} else {
-		form := multipart.NewWriter(&body)
-		for k, v := range map[string]string{"model": c.Image, "prompt": prompt, "n": "1", "resolution": "1k", "response_format": "b64_json"} {
-			form.WriteField(k, v)
-		}
-		part, err := form.CreatePart(textproto.MIMEHeader{"Content-Disposition": {`form-data; name="image"; filename="portrait.jpg"`}, "Content-Type": {"image/jpeg"}})
-		if err != nil {
-			return "", errors.New("参考照片编码失败")
-		}
-		part.Write(reference)
-		form.Close()
-
-		contentType = form.FormDataContentType()
-		options = "multipart · b64_json"
+	details := fmt.Sprintf("image/jpeg · %d×%d · %d B · 1k", cfg.Width, cfg.Height, len(reference))
+	if background {
+		return c.submitPreview(j, reference, prompt, details)
 	}
-	options += fmt.Sprintf(" · image/jpeg · %d×%d · %d B · 1k", cfg.Width, cfg.Height, len(reference))
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	// IAPI's si-image parser rejects b64_json before it submits an edit.
+	// Request a URL but keep uploading the private JPEG directly.
+	for k, v := range map[string]string{"model": c.Image, "prompt": prompt, "n": "1", "resolution": "1k", "response_format": "url"} {
+		form.WriteField(k, v)
+	}
+	part, err := form.CreatePart(textproto.MIMEHeader{"Content-Disposition": {`form-data; name="image"; filename="portrait.jpg"`}, "Content-Type": {"image/jpeg"}})
+	if err != nil {
+		return "", errors.New("参考照片编码失败")
+	}
+	part.Write(reference)
+	form.Close()
+	options := "multipart · " + details + " · response_format=url"
 	key := token(20) + ".jpg"
-	err = c.call("图像", "/images/edits", contentType, &body, options, prompt, func(raw []byte) error {
+	err = c.call("图像", "/images/edits", form.FormDataContentType(), &body, options, prompt, func(raw []byte) error {
 		var err error
 		var out struct {
 			Data []struct {
@@ -399,12 +398,7 @@ func (c modelConfig) edit(photos []string, style string) (string, error) {
 			}
 			image, err = base64.StdEncoding.DecodeString(b)
 		} else {
-			stream, e := aiAsset(out.Data[0].URL)
-			if e != nil {
-				return e
-			}
-			defer stream.Close()
-			image, err = io.ReadAll(io.LimitReader(stream, 24<<20))
+			return downloadPreview(out.Data[0].URL, key)
 		}
 
 		if err != nil || !normalize(image, key) {

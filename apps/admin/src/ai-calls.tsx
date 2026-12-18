@@ -196,6 +196,16 @@ export function AICalls({
                     {c.options && " · " + c.options}
                   </code>
                 )}
+                {c.http_status === 400 &&
+                  c.model === "nano-banana-3" &&
+                  ["api.iapi.si", "iapi.si"].includes(c.host) &&
+                  c.endpoint === "/images/edits" &&
+                  c.options.includes("b64_json") && (
+                    <div>
+                      该请求指定了 IAPI 图像插件不支持的返回格式
+                      b64_json。新请求已改用 url。
+                    </div>
+                  )}
                 <CallResult
                   failure={c.failure}
                   requestID={c.request_id}
