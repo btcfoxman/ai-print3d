@@ -13,6 +13,17 @@ on:
 permissions:
   contents: write
   packages: read
+env:
+  # Apply only to this job's Git processes; keep TLS hostname verification enabled.
+  GIT_CONFIG_COUNT: ${{ vars.USE_SELF_HOSTED_BUILD == 'true' && vars.INDEPENDENT_GITHUB_RESOLVE != '' && '4' || '3' }}
+  GIT_CONFIG_KEY_0: http.version
+  GIT_CONFIG_VALUE_0: HTTP/1.1
+  GIT_CONFIG_KEY_1: http.lowSpeedLimit
+  GIT_CONFIG_VALUE_1: '1024'
+  GIT_CONFIG_KEY_2: http.lowSpeedTime
+  GIT_CONFIG_VALUE_2: '30'
+  GIT_CONFIG_KEY_3: http.curloptResolve
+  GIT_CONFIG_VALUE_3: ${{ vars.INDEPENDENT_GITHUB_RESOLVE }}
 jobs:
   export:
     if: github.ref == 'refs/heads/main'
@@ -20,6 +31,7 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 5
         with: {fetch-depth: 0, persist-credentials: false}
       - uses: docker/login-action@v3
         with:
