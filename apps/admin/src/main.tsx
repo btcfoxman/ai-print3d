@@ -5,12 +5,12 @@ import {Box,LogOut} from 'lucide-react'
 import './style.css'
 const actions:Record<string,string[]>={review:['approve','审核通过'],queued:['print','登记开打'],printing:['finish','打印完成'],clear_bed:['clear','已人工清床'],quality:['bind-qr','质检通过并生成码'],packing:['ship','核码发货'],model_failed:['retry','重试建模'],refund_review:['refunded','确认已原路退款']}
 function Admin(){
- const [key,auth]=useState(sessionStorage.key||''),[data,set]=useState<any>(),[msg,say]=useState(''),[query,search]=useState('')
+ const [key,auth]=useState(sessionStorage.getItem('adminKey')||''),[data,set]=useState<any>(),[msg,say]=useState(''),[query,search]=useState('')
  async function api(path:string,body?:any){
  const r=await fetch('/api/v1/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:body&&JSON.stringify(body)})
  if(!r.ok)throw Error('权限不足、数据不匹配或状态已变化')
  return r}
- async function refresh(){try{set(await (await api('admin/orders')).json());sessionStorage.key=key;say('')}catch(e){say(String(e))}}
+ async function refresh(){try{set(await (await api('admin/orders')).json());sessionStorage.setItem('adminKey',key);say('')}catch(e){say(String(e))}}
  useEffect(()=>{if(!key)return;refresh();const s=io({path:'/ws/'});s.on('updated',refresh);return ()=>{s.close()}},[key])
  async function execute(id:string,a:string){
  const b:any={}
@@ -20,7 +20,7 @@ function Admin(){
  try{await api('orders/'+id+'/'+a,b);refresh()}catch(e){say(String(e))}}
  async function asset(p:string,name:string){try{const url=URL.createObjectURL(await (await api(p)).blob());const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)}catch(e){say(String(e))}}
  if(!data)return <form onSubmit={e=>{e.preventDefault();const v=String(new FormData(e.currentTarget).get('key'));if(v===key)refresh();auth(v)}}><Box size={42}/><h1>Print3D 生产工作台</h1><p>使用服务器配置的管理令牌登录</p><input type="password" required name="key" placeholder="管理令牌"/><button>登录</button><p>{msg}</p></form>
- return <main><header><Box/> Print3D　生产管理<button onClick={()=>{sessionStorage.removeItem('key');location.reload()}}><LogOut size={16}/>退出</button></header>
+ return <main><header><Box/> Print3D　生产管理<button onClick={()=>{sessionStorage.removeItem('adminKey');location.reload()}}><LogOut size={16}/>退出</button></header>
  <section>{[['开售登记',data.waiting],['近期订单',data.orders.length],['待打印',data.orders.filter((o:any)=>o.stage==='queued').length],['异常任务',data.jobs.filter((j:any)=>j.state==='failed').length]].map(([k,v])=><article key={k}>{k}<strong>{v}</strong></article>)}</section>
  <h2>订单与履约</h2><input value={query} placeholder="搜索订单或状态" onChange={e=>search(e.target.value)}/><p>{msg}</p>
  {data.orders.length===0&&<p>当前没有订单</p>}

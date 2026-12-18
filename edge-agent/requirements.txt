@@ -1,0 +1,7 @@
+fonttools==4.69.1
+manifold3d==4.0.0
+mapbox-earcut==2.1.0
+numpy==2.5.5
+scipy==1.18.1
+shapely==2.2.0
+trimesh==5.2.5

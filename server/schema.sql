@@ -13,3 +13,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active ON jobs(oid,kind) WHERE state IN ('
 CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action text, created timestamptz default now());
 CREATE TABLE IF NOT EXISTS media(key text primary key, oid text references orders, kind text, created timestamptz default now());
 CREATE TABLE IF NOT EXISTS reservations(email text primary key, created timestamptz default now());
+CREATE UNIQUE INDEX IF NOT EXISTS single_x2d_bed ON orders ((true)) WHERE stage IN ('printing','clear_bed');
