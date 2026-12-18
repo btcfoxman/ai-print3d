@@ -188,7 +188,7 @@ func removeBatch() {
 	}
 	for _, v := range list {
 		if erase(v.Key, v.Backend, v.Bucket, v.ObjectName) == nil {
-			db.Exec(ctx, "DELETE FROM media_deletions WHERE key=$1", v.Key)
+			db.Exec(ctx, "DELETE FROM media_deletions WHERE key=$1 AND backend=$2", v.Key, v.Backend)
 		} else {
 			db.Exec(ctx, "UPDATE media_deletions SET retry_at=now()+interval '5 minutes' WHERE key=$1", v.Key)
 		}
@@ -260,6 +260,11 @@ func spaceDownload(w http.ResponseWriter, r *http.Request) {
 	if kind == "video" {
 		typ = "video/mp4"
 	}
+	if kind == "html" {
+		typ = "application/octet-stream"
+		w.Header().Set("Content-Security-Policy", "sandbox")
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", typ)
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	w.Header().Set("Content-Disposition", `attachment; filename="`+kind+"-"+key+`"`)

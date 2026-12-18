@@ -97,7 +97,7 @@ func syncSpaceFile() bool {
 	if e == nil && tag.RowsAffected() == 0 {
 		// A deletion can commit during the upstream transfer.
 		db.Exec(ctx, `INSERT INTO media_deletions(key,backend,bucket,object_key) VALUES($1,'s3',$2,$3)
- ON CONFLICT(key) DO UPDATE SET retry_at=now()`, key, bucket, name)
+ ON CONFLICT(key) DO UPDATE SET retry_at=now(),backend='s3' `, key, bucket, name)
 	}
 	return true
 }

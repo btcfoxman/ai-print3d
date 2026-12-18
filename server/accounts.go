@@ -176,7 +176,7 @@ func adminCustomers(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Invalid page or filter")
 		return
 	}
-	if !strings.Contains(q, "@") {
+	if strings.Trim(q, "0123456789+ ()-") == "" {
 		q = strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(q)
 	}
 	var data json.RawMessage

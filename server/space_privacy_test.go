@@ -52,6 +52,9 @@ func TestSpacePrivacy(t *testing.T) {
 		if w.Code != want {
 			t.Fatalf("%s: got %d expected %d", r.URL.Path, w.Code, want)
 		}
+		if strings.HasSuffix(r.URL.Path, ".html") && want == 200 && (w.Header().Get("Content-Type") != "application/octet-stream" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment")) {
+			t.Fatal("HTML must download as a file")
+		}
 		var result M
 		json.Unmarshal(w.Body.Bytes(), &result)
 		return result
