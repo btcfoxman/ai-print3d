@@ -75,17 +75,16 @@ jobs:
         working-directory: server
         run: |
           set -euo pipefail
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o ../print3d-linux .
+          # Both jobs are pinned to the same private runner. Its repository
+          # work directory is mounted in the test container, outside git clean.
+          staged=$(mktemp "$GITHUB_WORKSPACE/../.print3d-api-XXXXXXXX")
+          trap 'rm -f "$staged"' EXIT
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o "$staged" .
           git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code -- go.mod go.sum
-          echo "sha=$(sha256sum ../print3d-linux | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
-        if: vars.USE_SELF_HOSTED_BUILD == 'true'
-        with:
-          name: api-linux-${{ github.sha }}
-          path: print3d-linux
-          if-no-files-found: error
-          retention-days: 1
-          overwrite: true
+          echo "sha=$(sha256sum "$staged" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          chmod 600 "$staged"
+          chown --reference="$GITHUB_WORKSPACE" "$staged"
+          mv -fT "$staged" "$GITHUB_WORKSPACE/../.print3d-api-$GITHUB_RUN_ID"
       - run: cd apps/miniapp && npm ci && node --check app.js && node --check pages/index/index.js
       - name: Restore workspace ownership for the persistent runner
         if: always()
@@ -136,11 +135,6 @@ jobs:
             timeout 180 docker pull "public.ecr.aws/docker/library/$image"
             docker tag "public.ecr.aws/docker/library/$image" "$image"
           done < <(awk 'toupper($1)=="FROM" {print $2}' "${{ matrix.dir }}/Dockerfile" | sort -u)
-      - uses: actions/download-artifact@v4
-        if: runner.environment == 'self-hosted' && matrix.app == 'api'
-        with:
-          name: api-linux-${{ github.sha }}
-          path: server
       - name: Verify the API binary before packaging
         if: runner.environment == 'self-hosted' && matrix.app == 'api'
         env:
@@ -148,6 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$API_SHA" =~ ^[0-9a-f]{64}$ ]]
+          cp "$GITHUB_WORKSPACE/../.print3d-api-$GITHUB_RUN_ID" server/print3d-linux
           printf '%s  server/print3d-linux\n' "$API_SHA" | sha256sum -c -
       - uses: docker/setup-buildx-action@v3
         with:
@@ -173,6 +168,9 @@ jobs:
           cache-to: ${{ runner.environment != 'self-hosted' && format('type=gha,mode=max,scope={0}', matrix.app) || '' }}
           provenance: false
           sbom: false
+      - name: Remove the packaged binary
+        if: success() && runner.environment == 'self-hosted' && matrix.app == 'api'
+        run: rm -f "$GITHUB_WORKSPACE/../.print3d-api-$GITHUB_RUN_ID" server/print3d-linux
   mirror-app:
     needs: build
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && (needs.build.result == 'success' || inputs.mirror_web_sha != '')
