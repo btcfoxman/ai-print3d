@@ -32,6 +32,7 @@ type modelConfig struct {
 	Image     string `json:"image"`
 	Video     string `json:"video"`
 	base, key string
+	jobID     int64
 }
 
 func baseURL(raw string) (string, error) {
@@ -67,7 +68,7 @@ func keyCipher() (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(block)
 }
 func models() (modelConfig, error) {
-	c := modelConfig{"gpt-5.6-terra", "nano-banana-3", "omni-flash-1.2", iapiBase, env("IAPI_KEY")}
+	c := modelConfig{"gpt-5.6-terra", "nano-banana-3", "omni-flash-1.2", iapiBase, env("IAPI_KEY"), 0}
 	if raw := env("IAPI_BASE_URL"); raw != "" {
 		c.base = raw
 	}
@@ -168,12 +169,12 @@ func adminAI(w http.ResponseWriter, r *http.Request) {
 
 var aiClient = &http.Client{Transport: publicTransport, Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func (c modelConfig) call(label, endpoint, ctype string, body io.Reader) (*http.Response, error) {
+func (c modelConfig) call(label, endpoint, ctype string, body io.Reader, options, prompt string, decode func([]byte) error) error {
 	if _, err := baseURL(c.base); err != nil {
-		return nil, err
+		return err
 	}
 	if c.key == "" {
-		return nil, errors.New("未配置 IAPI 密钥")
+		return errors.New("未配置 IAPI 密钥")
 	}
 	method := "GET"
 	if body != nil {
@@ -181,56 +182,74 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader) (*http.
 	}
 	req, e := http.NewRequest(method, c.base+endpoint, body)
 	if e != nil {
-		return nil, errors.New("接口配置错误")
+		return errors.New("接口配置错误")
 	}
 	req.Header.Set("User-Agent", "Print3D/1.0 (+https://3d.kuaxixing.com)")
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
 	}
-	res, e := aiClient.Do(req)
-	if e != nil {
-		return nil, errors.New(label + "接口连接失败或超时")
+	a := aiRecord{jobID: c.jobID, operation: label, endpoint: endpoint, options: options, prompt: prompt}
+	switch label {
+	case "文本":
+		a.model = c.Text
+	case "图像":
+		a.model = c.Image
+	case "视频":
+		a.model = c.Video
+		a.options = "720p · 5 s"
+	case "视频进度":
+		a.model = c.Video
+		a.endpoint = "/videos/{id}"
+	case "视频下载":
+		a.model = c.Video
+		a.endpoint = "/videos/{id}/content"
 	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		res.Body.Close()
-		return nil, fmt.Errorf("%s接口 HTTP %d", label, res.StatusCode)
-	}
-	return res, nil
+	return a.run(aiClient, req, decode)
 }
+
+type completion struct {
+	Choices []struct{ Message struct{ Content string } }
+}
+
 func (c modelConfig) json(label, endpoint string, params M, result any) error {
 	var body io.Reader
 	if params != nil {
 		data, _ := json.Marshal(params)
 		body = bytes.NewReader(data)
 	}
-	res, e := c.call(label, endpoint, "application/json", body)
-	if e != nil {
-		return e
+	prompt, _ := params["prompt"].(string)
+	if messages, ok := params["messages"].([]M); ok && len(messages) > 0 {
+		prompt, _ = messages[0]["content"].(string)
 	}
-	defer res.Body.Close()
-	if json.NewDecoder(io.LimitReader(res.Body, 2<<20)).Decode(result) != nil {
-		return errors.New(label + "响应格式错误")
-	}
-	return nil
+	return c.call(label, endpoint, "application/json", body, "", prompt, func(raw []byte) error {
+		if json.Unmarshal(raw, result) != nil {
+			return errors.New(label + "响应格式错误")
+		}
+		switch v := result.(type) {
+		case *completion:
+			if len(v.Choices) == 0 || strings.TrimSpace(v.Choices[0].Message.Content) == "" || len(v.Choices[0].Message.Content) > 3000 {
+				return errors.New("文本模型的提示词为空或过长")
+			}
+		case *videoTask:
+			if label == "视频" && !taskID.MatchString(v.ID) && !taskID.MatchString(v.Task) {
+				return errors.New("视频接口未返回任务编号")
+			}
+			if label == "视频进度" && v.Status == "" {
+				return errors.New("视频进度未返回任务状态")
+			}
+		}
+		return nil
+	})
 }
 
 func (c modelConfig) prompt(task string) (string, error) {
-	var result struct {
-		Choices []struct{ Message struct{ Content string } }
-	}
+	var result completion
 	err := c.json("文本", "/chat/completions", M{"model": c.Text, "messages": []M{{"role": "user", "content": task + " Return only an English visual prompt under 90 words."}}}, &result)
 	if err != nil {
 		return "", err
 	}
-	if len(result.Choices) == 0 {
-		return "", errors.New("文本模型未返回提示词")
-	}
-	text := strings.TrimSpace(result.Choices[0].Message.Content)
-	if text == "" || len(text) > 3000 {
-		return "", errors.New("提示词为空或过长")
-	}
-	return text, nil
+	return strings.TrimSpace(result.Choices[0].Message.Content), nil
 }
 
 // Result URLs can point at provider CDNs. Never forward the API key, follow
@@ -335,38 +354,42 @@ func (c modelConfig) edit(photos []string, style string) (string, error) {
 	}
 	part.Write(reference)
 	form.Close()
-	res, err := c.call("图像", "/images/edits", form.FormDataContentType(), &body)
+	options := fmt.Sprintf("multipart · image/jpeg · %d B · 1k · b64_json", len(reference))
+	key := token(20) + ".jpg"
+	err = c.call("图像", "/images/edits", form.FormDataContentType(), &body, options, prompt, func(raw []byte) error {
+		var err error
+		var out struct {
+			Data []struct {
+				URL string
+				B64 string `json:"b64_json"`
+			}
+		}
+		if json.Unmarshal(raw, &out) != nil || len(out.Data) == 0 {
+			return errors.New("图像接口未返回预览")
+		}
+		var image []byte
+		if out.Data[0].B64 != "" {
+			b := out.Data[0].B64
+			if strings.HasPrefix(b, "data:") {
+				_, b, _ = strings.Cut(b, ",")
+			}
+			image, err = base64.StdEncoding.DecodeString(b)
+		} else {
+			stream, e := aiAsset(out.Data[0].URL)
+			if e != nil {
+				return e
+			}
+			defer stream.Close()
+			image, err = io.ReadAll(io.LimitReader(stream, 24<<20))
+		}
+
+		if err != nil || !normalize(image, key) {
+			return errors.New("预览图片无法解码")
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
-	}
-	defer res.Body.Close()
-	var out struct {
-		Data []struct {
-			URL string
-			B64 string `json:"b64_json"`
-		}
-	}
-	if json.NewDecoder(io.LimitReader(res.Body, 32<<20)).Decode(&out) != nil || len(out.Data) == 0 {
-		return "", errors.New("图像接口未返回预览")
-	}
-	var image []byte
-	if out.Data[0].B64 != "" {
-		b := out.Data[0].B64
-		if strings.HasPrefix(b, "data:") {
-			_, b, _ = strings.Cut(b, ",")
-		}
-		image, err = base64.StdEncoding.DecodeString(b)
-	} else {
-		stream, e := aiAsset(out.Data[0].URL)
-		if e != nil {
-			return "", e
-		}
-		defer stream.Close()
-		image, err = io.ReadAll(io.LimitReader(stream, 24<<20))
-	}
-	key := token(20) + ".jpg"
-	if err != nil || !normalize(image, key) {
-		return "", errors.New("预览图片无法解码")
 	}
 	return key, nil
 }
@@ -420,11 +443,15 @@ func (c modelConfig) intro(j *job, dst string) error {
 			if u != "" {
 				source, err = aiAsset(u)
 			} else {
-				res, e := c.call("视频下载", endpoint+"/content", "", nil)
-				if e != nil {
-					return e
-				}
-				source = res.Body
+				return c.call("视频下载", endpoint+"/content", "", nil, "", "", func(data []byte) error {
+					if len(data) < 512 || len(data) >= 64<<20 {
+						return errors.New("片头下载不完整")
+					}
+					if os.WriteFile(dst, data, 0600) != nil {
+						return errors.New("视频暂存失败")
+					}
+					return nil
+				})
 			}
 			if err != nil {
 				return err

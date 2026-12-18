@@ -28,7 +28,8 @@ type job struct {
 
 func schedule() {
 	for {
-		_, e := db.Exec(ctx, `DELETE FROM customer_sessions WHERE expires<=now();
+		_, e := db.Exec(ctx, `DELETE FROM ai_calls WHERE started<now()-interval '30 days';
+ DELETE FROM customer_sessions WHERE expires<=now();
  UPDATE orders SET stage='paused' WHERE stage IN ('paid','preview') AND updated<now()-interval '72 hours';
  UPDATE orders SET stage='refund_review' WHERE stage='paused' AND updated<now()-interval '7 days';
  UPDATE jobs SET state='queued' WHERE state='running' AND kind in ('model','video') AND external_id<>'' AND updated<now()-interval '30 minutes';
@@ -60,7 +61,7 @@ func runner(previews bool) {
 			if j.Failure == "" {
 				j.Failure = "生成失败，请检查素材和服务状态"
 			}
-			log.Printf("job %d %s failed: %s", j.ID, j.Kind, j.Failure)
+			log.Printf("job %d %s failed", j.ID, j.Kind)
 		}
 		if !j.complete(result, e == nil) {
 			log.Printf("job %d update failed", j.ID)
@@ -120,21 +121,30 @@ type output struct {
 
 var slow = &http.Client{Timeout: 180 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func tencent(endpoint string, body M) (o output, e error) {
+func (j *job) tencent(endpoint string, body M) (o output, e error) {
 	data, _ := json.Marshal(body)
 	req, _ := http.NewRequest("POST", "https://tokenhub.tencentmaas.com/v1/"+endpoint, bytes.NewReader(data))
 	req.Header.Set("Authorization", "Bearer "+env("TOKENHUB_KEY"))
 	req.Header.Set("Content-Type", "application/json")
-	resp, e := slow.Do(req)
+	label := "建模提交"
+	if endpoint == "api/3d/query" {
+		label = "建模进度"
+	}
+	a := aiRecord{jobID: j.ID, operation: label, model: "hy-3d-3.6", endpoint: "/" + endpoint}
+	e = a.run(slow, req, func(raw []byte) error {
+		if json.Unmarshal(raw, &o) != nil {
+			return errors.New("建模响应格式错误")
+		}
+		if endpoint == "api/3d/submit" && o.ID == "" {
+			return errors.New("建模未返回任务编号")
+		}
+		return nil
+	})
 	if e != nil {
-		return
+		j.Failure = e.Error()
+	} else {
+		j.Failure = ""
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		e = errors.New("provider error")
-		return
-	}
-	e = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&o)
 	return
 }
 func download(source, key string) error {
@@ -171,6 +181,7 @@ func (j *job) process() (string, error) {
 			j.Failure = e.Error()
 			return "", e
 		}
+		c.jobID = j.ID
 		key, e := c.edit(j.Input.Photos, j.Input.Style)
 		if e != nil {
 			j.Failure = e.Error()
@@ -182,7 +193,7 @@ func (j *job) process() (string, error) {
 			if db.QueryRow(ctx, "SELECT preview FROM orders WHERE id=$1", j.Oid).Scan(&preview) != nil {
 				return "", invalid
 			}
-			out, e := tencent("api/3d/submit", M{"model": "hy-3d-3.6", "generate_type": "Geometry", "face_count": 500000, "image_url": link(preview), "result_format": "STL"})
+			out, e := j.tencent("api/3d/submit", M{"model": "hy-3d-3.6", "generate_type": "Geometry", "face_count": 500000, "image_url": link(preview), "result_format": "STL"})
 			if e != nil || out.ID == "" {
 				return "", invalid
 			}
@@ -193,12 +204,12 @@ func (j *job) process() (string, error) {
 		}
 		for i := 0; i < 160; i++ {
 			time.Sleep(6 * time.Second)
-			out, e := tencent("api/3d/query", M{"model": "hy-3d-3.6", "id": j.External})
+			out, e := j.tencent("api/3d/query", M{"model": "hy-3d-3.6", "id": j.External})
+			if errors.Is(e, errTaskFailed) {
+				break
+			}
 			if e != nil {
 				continue
-			}
-			if out.Status == "failed" {
-				break
 			}
 			if out.Status != "completed" {
 				continue
@@ -273,6 +284,7 @@ func (j *job) opening() (string, error) {
 		return "", err
 	}
 	key = token(20) + ".mp4"
+	c.jobID = j.ID
 	if err = c.intro(j, path(key)); err != nil {
 		os.Remove(path(key))
 		return "", err

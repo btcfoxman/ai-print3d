@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
 import { Box, LogOut } from "lucide-react";
 import "./style.css";
+import { AICalls } from "./ai-calls";
 const actions: Record<string, string[]> = {
   review: ["approve", "审核通过"],
   queued: ["print", "登记开打"],
@@ -300,6 +301,7 @@ function Admin() {
     [saving, setSaving] = useState(false),
     [problem, setProblem] = useState(""),
     [notice, setNotice] = useState("");
+  const [trace, selectTrace] = useState<{ id: number }>();
   const [space, setSpace] = useState<{
     id: string;
     downloads: number;
@@ -460,6 +462,7 @@ function Admin() {
         </button>
       </header>
       <AISettings api={api} refresh={refresh} />
+      <AICalls api={api} trace={trace} />
       <article>
         <b>
           今日剩余 {data.launch.remaining} / 2 个名额 ·{" "}
@@ -720,7 +723,10 @@ function Admin() {
       <h2>最近任务</h2>
       {data.jobs.map((j: any) => (
         <article key={j.id}>
-          {j.oid}　{j.kind}　{j.state}　
+          任务 #{j.id}　{j.oid}　{j.kind}　{j.state}　
+          <button onClick={() => selectTrace({ id: j.id })}>
+            查看调用日志
+          </button>
           {j.kind === "model" && "消耗 " + j.credits + " 积分"}
           {j.failure && <p className="warning">{j.failure}</p>}
         </article>

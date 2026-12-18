@@ -230,3 +230,84 @@ summary {
   padding: 7px 10px;
   font-size: 13px;
 }
+
+.ai-calls details {
+  scroll-margin: 16px;
+}
+.ai-calls form,
+.call-top,
+.call-pages {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 0;
+  margin: 14px 0 0;
+  max-width: none;
+  border: 0;
+}
+.ai-calls form input[type="search"] {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.ai-calls form label {
+  display: flex;
+  gap: 6px;
+  white-space: nowrap;
+  align-items: center;
+}
+.ai-calls input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #194f44;
+}
+.ai-calls button {
+  margin: 0;
+  width: auto;
+  padding: 10px 14px;
+}
+.ai-calls .filter-job,
+.call-top span {
+  background: #e4f3ea;
+  color: #164e3b;
+}
+.call-row {
+  border-bottom: 1px solid #dee4dc;
+  display: grid;
+  gap: 8px;
+  padding: 16px 0;
+  font-size: 14px;
+}
+.call-top {
+  margin: 0;
+}
+.call-top b {
+  font-size: 16px;
+}
+.call-top span {
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.call-top .bad {
+  background: #fff0dd;
+  color: #8e4316;
+}
+.call-top time {
+  margin-left: auto;
+}
+.call-row code,
+.call-top time {
+  color: #52675e;
+  font-size: 13px;
+}
+.call-pages button:first-child {
+  margin-left: auto;
+}
+@media (max-width: 540px) {
+  .call-top time {
+    width: 100%;
+  }
+  .ai-calls form input[type="search"] {
+    flex-basis: 100%;
+  }
+}

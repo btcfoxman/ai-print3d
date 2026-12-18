@@ -134,6 +134,7 @@ func routes() http.Handler {
 	m.HandleFunc("GET /catalog", catalog)
 	m.HandleFunc("GET /admin/launch", catalog)
 	m.HandleFunc("GET /admin/ai", adminAI)
+	m.HandleFunc("GET /admin/ai/logs", adminAILogs)
 	m.HandleFunc("POST /admin/ai", adminAI)
 	m.HandleFunc("POST /orders/{id}/close-checkout", closeCheckout)
 	m.HandleFunc("POST /orders/{id}/sync-payment", syncPayment)

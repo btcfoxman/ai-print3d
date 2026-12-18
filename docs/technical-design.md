@@ -24,6 +24,7 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 |POST /orders/{id}/previews|携带 photos、style、engraving。成功绘图才计次|
 |POST /orders/{id}/confirm|携带 preview 当前图片键，原子锁定版本并提交建模|
 |POST /orders/{id}/cancel|确认前进入退款复核|
+|GET /admin/ai/logs|仅管理员可查看近 30 天的调用。job 精确匹配任务编号，q 搜索订单、模型、请求 ID、状态码，failed=1 仅失败，page 从 0 开始，每页 25 条。|
 |GET /admin/orders 或 waitlist|查看生产看板，导出登记|
 |POST /orders/{id}/{action}|管理员执行审核、开打、完工、清床、质检绑码和发货|
 |GET /spaces/{id}|取得草稿与发布版本|

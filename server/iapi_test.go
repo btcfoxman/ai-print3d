@@ -112,6 +112,10 @@ func TestGenerationPipeline(t *testing.T) {
 	if e != nil || result == "" || restore(result) != nil || !j.complete(result, true) {
 		t.Fatal("preview failed", e)
 	}
+	var calls int
+	if e := db.QueryRow(ctx, "SELECT count(*) FROM ai_calls WHERE job_id=$1 AND failure='' AND http_status=200 AND operation IN ('文本','图像')", j.ID).Scan(&calls); e != nil || calls != 2 {
+		t.Fatal("missing preview calls", calls, e)
+	}
 	start()
 	if _, e = db.Exec(ctx, "UPDATE orders SET stage='drawing' WHERE id=$1", id); e != nil || !j.complete("", false) {
 		t.Fatal("failure handling")

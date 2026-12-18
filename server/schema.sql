@@ -48,3 +48,11 @@ ALTER TABLE media ADD COLUMN IF NOT EXISTS retry_at timestamptz NOT NULL DEFAULT
 ALTER TABLE media ADD COLUMN IF NOT EXISTS upload_attempt integer NOT NULL DEFAULT 0;
 ALTER TABLE media_deletions ADD COLUMN IF NOT EXISTS bucket text NOT NULL DEFAULT '';
 ALTER TABLE media_deletions ADD COLUMN IF NOT EXISTS object_key text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS ai_calls(
+ id bigserial PRIMARY KEY, job_id bigint REFERENCES jobs(id) ON DELETE CASCADE,
+ started timestamptz NOT NULL, operation text NOT NULL, model text NOT NULL,
+ host text NOT NULL, method text NOT NULL, endpoint text NOT NULL, options text NOT NULL,
+ http_status integer NOT NULL, elapsed_ms bigint NOT NULL, request_id text NOT NULL,
+ error_code text NOT NULL, failure text NOT NULL);
+CREATE INDEX IF NOT EXISTS ai_calls_recent ON ai_calls(started DESC,id DESC);
+CREATE INDEX IF NOT EXISTS ai_calls_job ON ai_calls(job_id);
