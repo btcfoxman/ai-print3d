@@ -1,4 +1,6 @@
 set -euo pipefail
+# Parse the whole SSH payload before running commands that may read stdin.
+release() {
 umask 077
 cd "$1"
 export REGISTRY_IMAGE="$2" IMAGE_TAG="$3"
@@ -33,7 +35,7 @@ done
 compose pull -q postgres redis
 compose up -d --no-build --pull never --wait postgres redis
 if [ -n "$previous" ]; then
-  compose exec -T postgres pg_dump -U print3d -Fc print3d > "backups/$(date +%Y%m%d-%H%M%S).dump"
+  compose exec -T postgres pg_dump -U print3d -Fc print3d </dev/null > "backups/$(date +%Y%m%d-%H%M%S).dump"
 fi
 health(){
   for n in $(seq 1 30); do
@@ -58,3 +60,5 @@ else
   fi
   exit 1
 fi
+}
+release "$@" </dev/null

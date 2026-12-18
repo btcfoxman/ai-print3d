@@ -137,7 +137,7 @@ jobs:
     concurrency:
       group: ai-print3d-production
       cancel-in-progress: false
-    needs: build
+    needs: [build, mirror-app]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.dependencies_only != true && inputs.mirror_web_sha == '' && (needs.build.result == 'success' || inputs.deploy_existing_sha != '')
     runs-on: ubuntu-latest
     environment: production
@@ -170,6 +170,7 @@ jobs:
             echo "Newer revision already on main"
             exit 0
           fi
+          bash -n deploy/release.sh
           git show "$REV:docker-compose.prod.yml" > compose.yml
           umask 077
           mkdir -p ~/.ssh
@@ -184,3 +185,17 @@ jobs:
           scp -P "$DEPLOY_PORT" "${opts[@]}" compose.yml "$host:$DEPLOY_PATH/releases/$REV.yml"
           scp -P "$DEPLOY_PORT" "${opts[@]}" image-ids "$host:$DEPLOY_PATH/releases/$REV.ids"
           { printf '%s\n' "$DEPLOY_PATH" "$TARGET" "$REV" "$TCR_USERNAME" "$TCR_PASSWORD" "$GITHUB_ACTOR" "$GH_READ"; cat deploy/release.sh; } | ssh -p "$DEPLOY_PORT" "${opts[@]}" "$host" 'IFS= read -r dir && IFS= read -r target && IFS= read -r rev && IFS= read -r user && IFS= read -r pass && IFS= read -r actor && IFS= read -r token && export DOCKER_CONFIG=$(mktemp -d) && printf "%s" "$pass" | docker login "${target%%/*}" --username "$user" --password-stdin >/dev/null && printf "%s" "$token" | docker login ghcr.io --username "$actor" --password-stdin >/dev/null && exec bash -s -- "$dir" "$target" "$rev"'
+      - name: Verify public deployment revision
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push && "$REV" != "$(git rev-parse origin/main)" ]]; then exit 0; fi
+          for i in {1..6}; do
+            if curl -fsS --max-time 10 "https://3d.kuaxixing.com/healthz?release=$REV" |
+              jq -e --arg rev "$REV" '.ok == true and .revision == $rev' >/dev/null; then
+              echo "Verified public revision $REV"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Production does not report the requested revision" >&2
+          exit 1
