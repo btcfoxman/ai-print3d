@@ -1,0 +1,15 @@
+CREATE TABLE IF NOT EXISTS orders(
+ id text primary key, owner_hash text not null, region text not null, price integer not null, currency text not null,
+ stage text not null default 'pending', shipping jsonb, payment_id text unique, style text default '', engraving text default '',
+ photo text default '', preview text default '', draws int default 0, snapshot jsonb, model text default '', tracking text default '',
+ created timestamptz default now(), updated timestamptz default now(), cost_cents int default 0);
+CREATE TABLE IF NOT EXISTS spaces(
+ id text primary key references orders, code text unique, manager_hash text not null,
+ draft text default '', published text default '', transfer_hash text unique, expires timestamptz);
+CREATE TABLE IF NOT EXISTS jobs(
+ id bigserial primary key, oid text references orders, kind text not null, payload jsonb not null, state text default 'queued',
+ external_id text default '', credits int default 0, created timestamptz default now(), updated timestamptz default now());
+CREATE UNIQUE INDEX IF NOT EXISTS one_active ON jobs(oid,kind) WHERE state IN ('queued','running');
+CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action text, created timestamptz default now());
+CREATE TABLE IF NOT EXISTS media(key text primary key, oid text references orders, kind text, created timestamptz default now());
+CREATE TABLE IF NOT EXISTS reservations(email text primary key, created timestamptz default now());

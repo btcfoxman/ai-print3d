@@ -15,7 +15,7 @@ permissions:
   contents: read
   packages: write
 concurrency:
-  group: production-docker
+  group: production-docker-${{ inputs.dependencies_only == true }}
   cancel-in-progress: false
 env:
   TARGET: ${{ secrets.TCR_REGISTRY }}/${{ secrets.TCR_NAMESPACE }}/${{ secrets.TCR_REPOSITORY }}

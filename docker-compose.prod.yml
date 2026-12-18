@@ -1,0 +1,56 @@
+name: ai-print3d
+x-api: &api
+  image: ${REGISTRY_IMAGE:?}:ai-print3d-api-${IMAGE_TAG:?}
+  env_file: .env
+  environment:
+    DATABASE_URL: postgres://print3d:${POSTGRES_PASSWORD:?}@postgres/print3d?sslmode=disable
+    MEDIA_DIR: /media3d
+    REVISION: ${IMAGE_TAG}
+  volumes: [media:/media3d]
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+services:
+  postgres:
+    image: ${REGISTRY_IMAGE}:ai-print3d-postgres-16-alpine-v1
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: print3d
+      POSTGRES_USER: print3d
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD","pg_isready","-U","print3d"]
+      interval: 4s
+      timeout: 4s
+      retries: 15
+  redis:
+    image: ${REGISTRY_IMAGE}:ai-print3d-redis-7-alpine-v1
+    restart: unless-stopped
+    volumes: [queue:/data]
+  migrate:
+    <<: *api
+    command: [migrate]
+    profiles: [tools]
+    restart: "no"
+  api:
+    <<: *api
+    ports: ["127.0.0.1:18301:8080"]
+  worker:
+    <<: *api
+    command: [worker]
+  scheduler:
+    <<: *api
+    command: [scheduler]
+  web:
+    image: ${REGISTRY_IMAGE}:ai-print3d-web-${IMAGE_TAG}
+    ports: ["127.0.0.1:18300:3000"]
+    restart: unless-stopped
+  admin:
+    image: ${REGISTRY_IMAGE}:ai-print3d-admin-${IMAGE_TAG}
+    ports: ["127.0.0.1:18302:80"]
+    restart: unless-stopped
+volumes:
+  db:
+  media:
+  queue:

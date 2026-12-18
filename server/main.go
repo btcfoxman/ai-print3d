@@ -1,0 +1,385 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+	"github.com/skip2/go-qrcode"
+	"github.com/zishang520/socket.io/v2/socket"
+	"log"
+	"net/http"
+	"net/mail"
+	"os"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+//go:embed schema.sql
+var schema string
+var db *pgxpool.Pool
+var ctx = context.Background()
+var env = os.Getenv
+var cache = redis.NewClient(&redis.Options{Addr: "redis:6379", MaxRetries: -1})
+
+type M = map[string]any
+
+func token(n int) string {
+	b := make([]byte, n)
+	if _, e := rand.Read(b); e != nil {
+		panic(e)
+	}
+	return hex.EncodeToString(b)
+}
+func hash(s string) string  { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+func same(a, b string) bool { return b != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+func public() string        { return env("PUBLIC_ORIGIN") }
+func send(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+func fail(w http.ResponseWriter, n int, s string) {
+	w.WriteHeader(n)
+	json.NewEncoder(w).Encode(M{"error": s})
+}
+func input(w http.ResponseWriter, r *http.Request, v any) bool {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(v) != nil {
+		fail(w, 400, "Invalid data")
+		return false
+	}
+	return true
+}
+func guard(r *http.Request) string {
+	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+}
+func admin(r *http.Request) bool { return same(guard(r), env("ADMIN_TOKEN")) }
+func permit(r *http.Request, id string, manager bool) bool {
+	if admin(r) {
+		return true
+	}
+	q := "SELECT owner_hash FROM orders WHERE id=$1"
+	if manager {
+		q = "SELECT manager_hash FROM spaces WHERE id=$1"
+	}
+	var h string
+	return guard(r) != "" && db.QueryRow(ctx, q, id).Scan(&h) == nil && same(hash(guard(r)), h)
+}
+func main() {
+	var err error
+	db, err = pgxpool.New(ctx, env("DATABASE_URL"))
+	if err != nil {
+		log.Fatal("database config")
+	}
+	defer db.Close()
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "migrate":
+			_, err = db.Exec(ctx, schema)
+			if err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "worker":
+			runner()
+			return
+		case "scheduler":
+			schedule()
+			return
+		}
+	}
+	io := socket.NewServer(nil, nil)
+	io.SetPath("/ws")
+	go func() {
+		sub := cache.Subscribe(ctx, "updates")
+		defer sub.Close()
+		for m := range sub.Channel() {
+			io.Emit("updated", m.Payload)
+		}
+	}()
+	mux := http.NewServeMux()
+	mux.Handle("/ws/", io.ServeHandler(nil))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		c, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if db.Ping(c) != nil || cache.Ping(c).Err() != nil {
+			fail(w, 503, "Unavailable")
+			return
+		}
+		send(w, M{"ok": true, "revision": env("REVISION")})
+	})
+	mux.Handle("/api/v1/", http.StripPrefix("/api/v1", routes()))
+	log.Fatal((&http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 8 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 75 * time.Second}).ListenAndServe())
+}
+func routes() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /catalog", func(w http.ResponseWriter, r *http.Request) {
+		send(w, M{"us": enabled("us"), "cn": enabled("cn"), "solo": M{"usd": 4999, "cny": 8900}})
+	})
+	m.HandleFunc("POST /waitlist", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Email string }
+		if !input(w, r, &b) {
+			return
+		}
+		a, e := mail.ParseAddress(strings.TrimSpace(b.Email))
+		if e != nil || len(a.Address) > 254 {
+			fail(w, 400, "Invalid email")
+			return
+		}
+		_, e = db.Exec(ctx, "INSERT INTO reservations(email) VALUES($1) ON CONFLICT DO NOTHING", strings.ToLower(a.Address))
+		if e != nil {
+			fail(w, 503, "Unavailable")
+			return
+		}
+		send(w, M{"ok": true})
+	})
+	m.HandleFunc("POST /orders", checkout)
+	m.HandleFunc("POST /payments/webhooks/{provider}", payment)
+	m.HandleFunc("GET /orders/{id}", detail)
+	m.HandleFunc("POST /orders/{id}/{action}", change)
+	m.HandleFunc("POST /uploads/{id}", upload)
+	m.HandleFunc("GET /files/{key}", file)
+	m.HandleFunc("GET /admin/orders", dashboard)
+	m.HandleFunc("GET /spaces/{id}", detail)
+	m.HandleFunc("POST /spaces/{id}/{action}", change)
+	m.HandleFunc("GET /v/{code}", view)
+	m.HandleFunc("GET /qr/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !admin(r) {
+			fail(w, 403, "Denied")
+			return
+		}
+		var code string
+		if db.QueryRow(ctx, "SELECT code FROM spaces WHERE id=$1", r.PathValue("id")).Scan(&code) != nil {
+			fail(w, 404, "Unbound")
+			return
+		}
+		data, _ := qrcode.Encode(public()+"/v/"+code, qrcode.High, 600)
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(data)
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private,no-store")
+		if r.Method == "POST" && !strings.HasPrefix(r.URL.Path, "/payments/") && !admin(r) && env("TEST_DATABASE_URL") == "" {
+			key := "limit:" + hash(r.Header.Get("X-Real-IP")) + time.Now().UTC().Format("200601021504")
+			count, e := cache.Incr(ctx, key).Result()
+			if count == 1 {
+				cache.Expire(ctx, key, 2*time.Minute)
+			}
+			if e != nil || count > 40 {
+				fail(w, 429, "Please retry later")
+				return
+			}
+		}
+		m.ServeHTTP(w, r)
+	})
+}
+func event(tx pgx.Tx, id, action string) error {
+	_, err := tx.Exec(ctx, "INSERT INTO events(oid,action) VALUES($1,$2)", id, action)
+	return err
+}
+func signal(id string) {
+	if env("TEST_DATABASE_URL") == "" {
+		cache.Publish(ctx, "updates", hash(id))
+	}
+}
+func detail(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	mgr := strings.HasPrefix(r.URL.Path, "/spaces/")
+	if !permit(r, id, mgr) {
+		fail(w, 403, "Denied")
+		return
+	}
+	query := `SELECT jsonb_build_object('id',id,'stage',stage,'price',price,'currency',currency,'preview',preview,'draws',draws,'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
+	if mgr {
+		query = `SELECT jsonb_build_object('id',id,'code',code,'draft',draft,'published',published,'busy',exists(select from jobs where oid=$1 and kind='video' and state in ('running','queued')),'admin',$2::boolean) FROM spaces WHERE id=$1`
+	}
+	var data json.RawMessage
+	if db.QueryRow(ctx, query, id, admin(r)).Scan(&data) != nil {
+		fail(w, 404, "Not found")
+		return
+	}
+	send(w, data)
+}
+func dashboard(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
+		return
+	}
+	var data json.RawMessage
+	e := db.QueryRow(ctx, `SELECT jsonb_build_object('waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
+	if e != nil {
+		fail(w, 503, "Database unavailable")
+		return
+	}
+	send(w, data)
+}
+func view(w http.ResponseWriter, r *http.Request) {
+	var key string
+	if db.QueryRow(ctx, "SELECT published FROM spaces WHERE code=$1", r.PathValue("code")).Scan(&key) != nil {
+		fail(w, 404, "Not found")
+		return
+	}
+	if key == "" {
+		send(w, M{"video": ""})
+		return
+	}
+	send(w, M{"video": link(key)})
+}
+
+type actionInput struct {
+	Style, Engraving, Preview, Tracking, Code, Token string
+	Photos                                           []string
+	Cost                                             int
+}
+
+func validText(s string) bool {
+	return utf8.RuneCountInString(s) <= 18 && !strings.ContainsAny(s, "\r\n\x00")
+}
+func change(w http.ResponseWriter, r *http.Request) {
+	id, a := r.PathValue("id"), r.PathValue("action")
+	mgr := strings.HasPrefix(r.URL.Path, "/spaces/")
+	var b actionInput
+	if !input(w, r, &b) {
+		return
+	}
+	tx, e := db.Begin(ctx)
+	if e != nil {
+		fail(w, 503, "Unavailable")
+		return
+	}
+	defer tx.Rollback(ctx)
+	var stage, prev, owner string
+	var draws int
+	if tx.QueryRow(ctx, "SELECT stage,preview,draws,owner_hash FROM orders WHERE id=$1 FOR UPDATE", id).Scan(&stage, &prev, &draws, &owner) != nil {
+		fail(w, 404, "Not found")
+		return
+	}
+	result := M{"ok": true}
+	conflict := errors.New("invalid transition")
+	enqueue := func(kind string) error {
+		_, er := tx.Exec(ctx, "INSERT INTO jobs(oid,kind,payload) VALUES($1,$2,$3)", id, kind, b)
+		return er
+	}
+	photos := func(kind string, min, max int) bool {
+		if len(b.Photos) < min || len(b.Photos) > max {
+			return false
+		}
+		for _, p := range b.Photos {
+			var ok bool
+			if tx.QueryRow(ctx, "select exists(select from media where oid=$1 and key=$2 and kind=$3)", id, p, kind).Scan(&ok) != nil || !ok {
+				return false
+			}
+		}
+		return true
+	}
+	if mgr {
+		var manager, draft string
+		if tx.QueryRow(ctx, "SELECT manager_hash,draft FROM spaces WHERE id=$1 FOR UPDATE", id).Scan(&manager, &draft) != nil {
+			fail(w, 404, "Not ready")
+			return
+		}
+		if a != "accept" && !same(hash(guard(r)), manager) {
+			fail(w, 403, "Denied")
+			return
+		}
+		switch a {
+		case "videos":
+			if !photos("memory", 5, 15) {
+				e = conflict
+			} else {
+				e = enqueue("video")
+			}
+		case "publish":
+			if draft == "" || b.Preview != draft {
+				e = conflict
+			} else {
+				_, e = tx.Exec(ctx, "UPDATE spaces SET published=draft WHERE id=$1", id)
+			}
+		case "unpublish":
+			_, e = tx.Exec(ctx, "UPDATE spaces SET published='' WHERE id=$1", id)
+		case "transfer":
+			v := token(24)
+			result["token"] = v
+			_, e = tx.Exec(ctx, "UPDATE spaces SET transfer_hash=$2,expires=now()+interval '24 hours' WHERE id=$1", id, hash(v))
+		case "revoke":
+			_, e = tx.Exec(ctx, "UPDATE spaces SET transfer_hash=null WHERE id=$1", id)
+		case "accept":
+			v := token(32)
+			result["key"] = v
+			var s string
+			e = tx.QueryRow(ctx, "UPDATE spaces SET manager_hash=$2,transfer_hash=null WHERE id=$1 AND transfer_hash=$3 AND expires>now() RETURNING id", id, hash(v), hash(b.Token)).Scan(&s)
+		default:
+			e = conflict
+		}
+	} else {
+		if !admin(r) && !same(hash(guard(r)), owner) {
+			fail(w, 403, "Denied")
+			return
+		}
+		next := ""
+		switch {
+		case a == "previews" && (stage == "paid" || stage == "preview") && draws < 3 && validText(b.Engraving) && (b.Style == "clay" || b.Style == "chibi") && photos("photo", 1, 3):
+			next = "drawing"
+			e = enqueue("preview")
+			if e == nil {
+				_, e = tx.Exec(ctx, "UPDATE orders SET style=$2,engraving=$3,photo=$4 WHERE id=$1", id, b.Style, b.Engraving, b.Photos[0])
+			}
+		case a == "confirm" && stage == "preview" && prev != "" && prev == b.Preview:
+			next = "modeling"
+			e = enqueue("model")
+			if e == nil {
+				_, e = tx.Exec(ctx, `UPDATE orders SET snapshot=jsonb_build_object('photo',photo,'preview',preview,'style',style,'engraving',engraving,'model','hy-3d-3.6','height_mm',120) WHERE id=$1`, id)
+			}
+		case a == "cancel" && (stage == "paid" || stage == "preview" || stage == "paused"):
+			next = "refund_review"
+		case !admin(r):
+			e = conflict
+		case a == "retry" && stage == "model_failed":
+			next = "modeling"
+			e = enqueue("model")
+		case a == "approve" && stage == "review":
+			next = "queued"
+		case a == "print" && stage == "queued":
+			next = "printing"
+		case a == "finish" && stage == "printing":
+			next = "clear_bed"
+		case a == "clear" && stage == "clear_bed":
+			next = "quality"
+		case a == "reprint" && stage == "quality":
+			next = "queued"
+		case a == "bind-qr" && stage == "quality" && b.Cost >= 0:
+			next = "packing"
+			code := token(12)
+			result["code"] = code
+			_, e = tx.Exec(ctx, "UPDATE spaces SET code=$2 WHERE id=$1", id, code)
+			if e == nil {
+				_, e = tx.Exec(ctx, "UPDATE orders SET cost_cents=$2 WHERE id=$1", id, b.Cost)
+			}
+		case a == "ship" && stage == "packing" && strings.TrimSpace(b.Tracking) != "":
+			next = "shipped"
+			var check string
+			e = tx.QueryRow(ctx, "UPDATE orders SET tracking=$2 WHERE id=$1 AND EXISTS(SELECT FROM spaces WHERE id=$1 AND code=$3) RETURNING id", id, b.Tracking, b.Code).Scan(&check)
+		case a == "refunded" && stage == "refund_review":
+			next = "refunded"
+		default:
+			e = conflict
+		}
+		if e == nil {
+			_, e = tx.Exec(ctx, "UPDATE orders SET stage=$2,updated=now() WHERE id=$1", id, next)
+		}
+	}
+	if e != nil || event(tx, id, a) != nil || tx.Commit(ctx) != nil {
+		fail(w, 409, "Check current status or inputs")
+		return
+	}
+	signal(id)
+	send(w, result)
+}

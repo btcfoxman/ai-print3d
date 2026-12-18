@@ -1,0 +1,12 @@
+<view class="wrap"><view class="title">{{viewer?'一段专属回忆':'把喜欢的你，做成雕塑。'}}</view>
+<block wx:if="{{!viewer}}"><image mode="widthFix" src="https://3d.kuaxixing.com/mia.png"/><view class="sub">AI 效果示意 · 哑光白 · 12 厘米</view>
+<view class="price">¥89　<t-tag theme="success">含刻字和回忆空间</t-tag></view>
+<block wx:if="{{!stage}}"><t-button wx:if="{{sale}}" theme="primary" block shape="round" bind:tap="buy">选择收件地址并下单</t-button>
+<block wx:else><t-input placeholder="接收开售通知的邮箱" data-k="email" bind:change="change"/><t-button theme="primary" block shape="round" bind:tap="notify">开售提醒</t-button></block></block>
+<block wx:else><view class="sub">订单 {{order.id}} · {{stage}}</view><view>上传前请确保拥有照片授权，照片将在中国处理。</view>
+<block wx:if="{{stage==='paid'||stage==='preview'}}"><t-input placeholder="刻字（最多 18 字）" data-k="engraving" bind:change="change"/><t-radio-group value="{{style}}" data-k="style" bind:change="change"><t-radio value="clay" label="黏土风"/><t-radio value="chibi" label="Q 版"/></t-radio-group>
+<t-button wx:if="{{order.draws<3}}" block shape="round" bind:tap="upload">上传照片生成预览</t-button>
+<block wx:if="{{stage==='preview'&&image}}"><image mode="widthFix" src="{{image}}"/><image mode="widthFix" class="white" src="{{image}}"/><view>AI 单色示意，刻字 {{order.engraving}}</view><t-button block theme="primary" bind:tap="confirm">确认造型并锁定生产</t-button></block></block>
+<block wx:if="{{stage!=='pending'}}"><t-button block data-kind="memory" bind:tap="upload">上传 5–15 张回忆照片</t-button><t-button block bind:tap="film">查看合成短片</t-button></block></block></block>
+<video wx:if="{{video}}" src="{{video}}" controls/><view wx:elif="{{viewer}}">回忆尚未发布</view>
+<t-button wx:if="{{draft}}" theme="primary" block bind:tap="publish">发布给所有持码人观看</t-button></view>
