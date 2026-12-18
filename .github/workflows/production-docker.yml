@@ -117,6 +117,21 @@ jobs:
             timeout 180 docker pull "public.ecr.aws/docker/library/$image"
             docker tag "public.ecr.aws/docker/library/$image" "$image"
           done < <(awk 'toupper($1)=="FROM" {print $2}' "${{ matrix.dir }}/Dockerfile" | sort -u)
+      - uses: actions/setup-go@v6
+        if: runner.environment == 'self-hosted' && matrix.app == 'api'
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Stage verified Go dependencies for the offline Docker build
+        if: runner.environment == 'self-hosted' && matrix.app == 'api'
+        working-directory: server
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          go mod vendor
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+          test -s vendor/modules.txt
       - uses: docker/setup-buildx-action@v3
         with:
           driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
