@@ -18,7 +18,7 @@ permissions:
   contents: read
   packages: write
 concurrency:
-  group: production-docker-${{ github.run_id }}
+  group: production-docker
   cancel-in-progress: false
 env:
   DOCKER_BUILD_RECORD_UPLOAD: "false"
@@ -27,27 +27,41 @@ env:
 jobs:
   verify:
     if: inputs.dependencies_only != true && inputs.deploy_existing_sha == '' && inputs.mirror_web_sha == ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_BUILD == 'true' && '["self-hosted","linux","x64","independent-build"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 60
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      GOMAXPROCS: '2'
+      GOFLAGS: '-p=1'
     services:
       postgres:
         image: postgres:16-alpine
         env:
           POSTGRES_PASSWORD: test
-        ports: ['5432:5432']
         options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 3s --health-retries 10
     steps:
+      - name: Prepare isolated verification tools
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl git build-essential ffmpeg
       - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
       - uses: actions/setup-go@v6
         with: {go-version-file: server/go.mod, cache-dependency-path: server/go.sum}
-      - name: Ensure FFmpeg is available for the video integration test
-        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
       - run: cd server && go test ./... && go vet ./...
         env:
-          TEST_DATABASE_URL: postgres://postgres:test@localhost/postgres?sslmode=disable
+          TEST_DATABASE_URL: postgres://postgres:test@postgres/postgres?sslmode=disable
       - run: cd apps/miniapp && npm ci && node --check app.js && node --check pages/index/index.js
+      - name: Restore workspace ownership for the persistent runner
+        if: always()
+        run: chown -R "$(stat -c '%u:%g' "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE"
   mirror:
     if: inputs.dependencies_only == true
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_BUILD == 'true' && '["self-hosted","linux","x64","independent-build"]' || '["ubuntu-latest"]') }}
     environment: production
     steps:
       - uses: docker/login-action@v3
@@ -66,10 +80,11 @@ jobs:
           done
   build:
     needs: verify
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_BUILD == 'true' && '["self-hosted","linux","x64","independent-build"]' || '["ubuntu-latest"]') }}
     environment: production
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
           - {app: api, dir: server}
@@ -78,6 +93,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+        with:
+          buildkitd-config-inline: |
+            [worker.oci]
+              max-parallelism = 1
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -102,13 +121,14 @@ jobs:
     needs: build
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && (needs.build.result == 'success' || inputs.mirror_web_sha != '')
     timeout-minutes: 48
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_BUILD == 'true' && '["self-hosted","linux","x64","independent-build"]' || '["ubuntu-latest"]') }}
     environment: production
     permissions:
       packages: read
       contents: read
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         app: ${{ fromJSON(inputs.mirror_web_sha != '' && '["web"]' || '["api","web","admin"]') }}
     steps:
@@ -141,7 +161,7 @@ jobs:
       cancel-in-progress: false
     needs: [build, mirror-app]
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.dependencies_only != true && inputs.mirror_web_sha == '' && (needs.build.result == 'success' || inputs.deploy_existing_sha != '')
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_BUILD == 'true' && '["self-hosted","linux","x64","independent-build"]' || '["ubuntu-latest"]') }}
     environment: production
     timeout-minutes: 25
     steps:

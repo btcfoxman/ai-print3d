@@ -16,7 +16,7 @@ permissions:
 jobs:
   export:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_BUILD == 'true' && '["self-hosted","linux","x64","independent-build"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6
