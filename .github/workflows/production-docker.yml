@@ -37,6 +37,8 @@ env:
 jobs:
   verify:
     if: inputs.dependencies_only != true && inputs.deploy_existing_sha == '' && inputs.mirror_web_sha == ''
+    outputs:
+      modules_sha: ${{ steps.modules.outputs.sha }}
     runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_BUILD == 'true' && '["self-hosted","linux","x64","independent-build"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 60
     container: ${{ vars.USE_SELF_HOSTED_BUILD == 'true' && 'public.ecr.aws/docker/library/ubuntu:24.04' || 'ubuntu:24.04' }}
@@ -67,6 +69,26 @@ jobs:
       - run: cd server && go test ./... && go vet ./...
         env:
           TEST_DATABASE_URL: postgres://postgres:test@postgres/postgres?sslmode=disable
+      - name: Bundle the verified modules inside the test container
+        id: modules
+        if: vars.USE_SELF_HOSTED_BUILD == 'true'
+        working-directory: server
+        run: |
+          set -euo pipefail
+          go mod vendor
+          go mod verify
+          git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code -- go.mod go.sum
+          tar -czf ../modules.tar.gz vendor
+          echo "sha=$(sha256sum ../modules.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: vars.USE_SELF_HOSTED_BUILD == 'true'
+        with:
+          name: api-modules-${{ github.sha }}
+          path: modules.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
       - run: cd apps/miniapp && npm ci && node --check app.js && node --check pages/index/index.js
       - name: Restore workspace ownership for the persistent runner
         if: always()
@@ -117,21 +139,20 @@ jobs:
             timeout 180 docker pull "public.ecr.aws/docker/library/$image"
             docker tag "public.ecr.aws/docker/library/$image" "$image"
           done < <(awk 'toupper($1)=="FROM" {print $2}' "${{ matrix.dir }}/Dockerfile" | sort -u)
-      - uses: actions/setup-go@v6
+      - uses: actions/download-artifact@v4
         if: runner.environment == 'self-hosted' && matrix.app == 'api'
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          name: api-modules-${{ github.sha }}
       - name: Stage verified Go dependencies for the offline Docker build
         if: runner.environment == 'self-hosted' && matrix.app == 'api'
-        working-directory: server
-        timeout-minutes: 8
+        env:
+          MODULES_SHA: ${{ needs.verify.outputs.modules_sha }}
         run: |
           set -euo pipefail
-          go mod vendor
-          go mod verify
-          git diff --exit-code -- go.mod go.sum
-          test -s vendor/modules.txt
+          [[ "$MODULES_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  modules.tar.gz\n' "$MODULES_SHA" | sha256sum -c -
+          tar -xzf modules.tar.gz -C server
+          test -s server/vendor/modules.txt
       - uses: docker/setup-buildx-action@v3
         with:
           driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
