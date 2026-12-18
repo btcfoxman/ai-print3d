@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
 import { Box, LogOut } from "lucide-react";
@@ -17,7 +17,46 @@ function Admin() {
   const [key, auth] = useState(sessionStorage.getItem("adminKey") || ""),
     [data, set] = useState<any>(),
     [msg, say] = useState(""),
-    [query, search] = useState("");
+    [query, search] = useState(""),
+    [target, selectOrder] = useState<{ id: string; price: number }>(),
+    [remark, setRemark] = useState(""),
+    [saving, setSaving] = useState(false),
+    [problem, setProblem] = useState(""),
+    [notice, setNotice] = useState("");
+  const modal = useRef<HTMLDialogElement>(null);
+  function startPayment(o: { id: string; price: number }) {
+    selectOrder(o);
+    setNotice("");
+    setProblem("");
+    setRemark("");
+    modal.current?.showModal();
+  }
+  async function confirmPayment() {
+    if (!target || saving || !remark.trim()) return;
+    setSaving(true);
+    setProblem("");
+    try {
+      const result = await (
+        await api("admin/orders/" + target.id + "/manual-payment", {
+          remark: remark.trim(),
+        })
+      ).json();
+      const text =
+        result.status === "online"
+          ? "支付宝已付款，已按原渠道入账。请核对是否还收到转账。"
+          : result.status === "already_paid"
+            ? "该订单已补单，未重复入账。"
+            : "补单成功，顾客可在原订单继续定制。";
+      setNotice(target.id + " · " + text);
+      modal.current?.close();
+      setRemark("");
+      await refresh();
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : "补单失败，请核对订单状态。");
+    } finally {
+      setSaving(false);
+    }
+  }
   async function api(path: string, body?: any) {
     const r = await fetch("/api/v1/" + path, {
       method: body ? "POST" : "GET",
@@ -27,7 +66,14 @@ function Admin() {
       },
       body: body && JSON.stringify(body),
     });
-    if (!r.ok) throw Error("权限不足、数据不匹配或状态已变化");
+    if (!r.ok) {
+      const info = await r.json().catch(() => ({}));
+      throw Error(
+        path.endsWith("/manual-payment") && info.error
+          ? info.error
+          : "权限不足、数据不匹配或状态已变化",
+      );
+    }
     return r;
   }
   async function refresh() {
@@ -165,16 +211,88 @@ function Admin() {
       >
         导出开售登记
       </button>
+      <dialog
+        ref={modal}
+        aria-labelledby="payment-title"
+        onCancel={(e) => {
+          if (saving) e.preventDefault();
+        }}
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            confirmPayment();
+          }}
+        >
+          <h2 id="payment-title">手动补单</h2>
+          <p className="oid">订单 {target?.id}</p>
+          <strong>¥{((target?.price ?? 0) / 100).toFixed(2)}</strong>
+          <p>
+            请核实转账已到账，并提醒顾客停止支付宝付款。确认后原订单将标为已付款。
+          </p>
+          <label>
+            补单备注
+            <input
+              required
+              autoFocus
+              value={remark}
+              maxLength={200}
+              disabled={saving}
+              placeholder="例如：客服已核实微信转账到账"
+              onChange={(e) => setRemark(e.target.value)}
+            />
+          </label>
+          {problem && (
+            <p className="warning" role="alert">
+              {problem}
+            </p>
+          )}
+          <div className="pay-actions">
+            <button
+              type="button"
+              className="secondary"
+              disabled={saving}
+              onClick={() => modal.current?.close()}
+            >
+              取消
+            </button>
+            <button type="submit" disabled={saving || !remark.trim()}>
+              {saving ? "核对中…" : "确认收款并补单"}
+            </button>
+          </div>
+        </form>
+      </dialog>
       <h2>订单与履约</h2>
+      {notice && (
+        <p className="payment-note" role="status">
+          {notice}
+        </p>
+      )}
+      {data.orders
+        .filter((o: any) => o.duplicate)
+        .map((o: any) => (
+          <p role="alert" key={o.id} className="warning">
+            请核对重复收款 · {o.id} 已手动补单，支付宝随后也确认付款。流水{" "}
+            {o.duplicate}。请先核对两笔款项再处理退款。
+          </p>
+        ))}
       <input
         value={query}
-        placeholder="搜索订单或状态"
+        placeholder="订单号、收银台单号或状态"
         onChange={(e) => search(e.target.value)}
       />
       <p>{msg}</p>
       {data.orders.length === 0 && <p>当前没有订单</p>}
       {data.orders
-        .filter((o: any) => (o.id + o.stage).includes(query))
+        .filter((o: any) =>
+          [
+            o.id,
+            o.checkout_id,
+            o.stage,
+            o.remark ? "手动补单" : "",
+            o.stage === "pending" ? "待付款" : "",
+          ].some((s) => s?.includes(query.trim())),
+        )
         .map((o: any) => (
           <article key={o.id}>
             <b>
@@ -182,7 +300,21 @@ function Admin() {
             </b>
             　{o.currency.toUpperCase()} {o.price / 100}　{o.style}　铭牌{" "}
             {o.engraving}
+            <p className="oid">
+              {new Date(o.created).toLocaleString("zh-CN")}
+              {o.checkout_id && " · 收银台单号 " + o.checkout_id}
+            </p>
+            {o.remark && (
+              <p className="payment-note">
+                <b>已手动补单</b> · {o.remark}
+              </p>
+            )}
             <div>
+              {o.stage === "pending" &&
+                o.provider === "alipay" &&
+                o.checkout_id && (
+                  <button onClick={() => startPayment(o)}>手动补单</button>
+                )}
               {o.model && (
                 <button
                   onClick={() => asset("files/" + o.model, o.id + ".stl")}

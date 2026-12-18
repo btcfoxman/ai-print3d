@@ -48,6 +48,80 @@ form button {
   width: 100%;
   margin: 8px 0;
 }
+dialog {
+  color: inherit;
+  border: 0;
+  width: min(430px, 92vw);
+  border-radius: 18px;
+  padding: 0;
+  box-shadow: 0 18px 70px #14392d2b;
+}
+dialog::backdrop {
+  background: #0e302a80;
+}
+dialog form {
+  max-width: none;
+  margin: 0;
+  padding: 28px;
+  border: none;
+}
+dialog h2 {
+  margin: 0;
+}
+dialog label {
+  display: block;
+  font-weight: 600;
+  margin-top: 22px;
+}
+dialog input {
+  font-weight: 400;
+}
+.oid {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.pay-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+.pay-actions .secondary {
+  width: auto;
+  background: white;
+  color: inherit;
+}
+button:disabled {
+  opacity: 0.52;
+  cursor: wait;
+}
+.payment-note,
+.warning {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #e4f3ea;
+  color: #164e3b;
+  overflow-wrap: anywhere;
+}
+.warning {
+  background: #fff0dd;
+  color: #8e4316;
+}
+@media (max-width: 540px) {
+  body main {
+    padding: 10px;
+  }
+  main article {
+    padding: 15px;
+  }
+  main input {
+    max-width: 100%;
+    margin-inline: 0;
+  }
+  header button {
+    white-space: nowrap;
+    padding: 8px;
+  }
+}
 main {
   margin: auto;
   max-width: 1240px;

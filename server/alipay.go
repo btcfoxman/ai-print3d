@@ -193,27 +193,33 @@ func cents(s string) int {
 
 // Only a server-to-server result can settle an order. Browser returns and
 // notifications are signals to query the cashier, never proof of payment.
-func checkAlipay(id, ref string) bool {
+func queryAlipay(id, ref string) (string, receipt) {
 	if ref == "" {
-		return false
+		return "mismatch", receipt{}
 	}
 	query := M{"extOrderNo": id}
 	if id != ref {
 		query["gatewayOrderNo"] = ref
 	}
 	data := externalPay("query", query)
+	if data == nil {
+		return "unavailable", receipt{}
+	}
 	gateway := field(data, "gatewayOrderNo")
 	if field(data, "extOrderNo") != id || (ref != id && ref != gateway) {
-		return false
+		return "mismatch", receipt{}
 	}
 	if app := field(data, "appId"); app != "" && app != env("ALIPAY_APP_ID") {
-		return false
+		return "mismatch", receipt{}
 	}
 	if uid := field(data, "uid"); uid != "" && uid != id {
-		return false
+		return "mismatch", receipt{}
 	}
 	if currency := field(data, "currency"); currency != "" && !strings.EqualFold(currency, "cny") {
-		return false
+		return "mismatch", receipt{}
+	}
+	if value := field(data, "amount"); value != "" && cents(value) != cents(soloCNY) {
+		return "mismatch", receipt{}
 	}
 	switch payStatus(data) {
 	case "paid":
@@ -222,10 +228,25 @@ func checkAlipay(id, ref string) bool {
 			payment = gateway
 		}
 		if payment == "" {
-			return false
+			return "mismatch", receipt{}
 		}
-		return settleVia(receipt{id, "alipay:" + payment, "cny", "cn", cents(field(data, "amount")), nil}, "alipay", ref)
+		return "paid", receipt{id, "alipay:" + payment, "cny", "cn", cents(field(data, "amount")), nil}
 	case "failed":
+		return "closed", receipt{}
+	}
+	switch strings.ToUpper(field(data, "status")) {
+	case "WAIT_PAY", "PENDING", "NOTPAY", "WAIT_BUYER_PAY":
+		return "unpaid", receipt{}
+	}
+	return "unavailable", receipt{}
+}
+
+func checkAlipay(id, ref string) bool {
+	state, x := queryAlipay(id, ref)
+	switch state {
+	case "paid":
+		return settleVia(x, "alipay", ref)
+	case "closed":
 		return expireCheckout(id, ref)
 	}
 	return false
@@ -246,7 +267,8 @@ func alipayNotify(w http.ResponseWriter, r *http.Request) {
 		id = field(m, "extOrderNo")
 	}
 	var ref, stage string
-	if db.QueryRow(ctx, "SELECT checkout_id,stage FROM orders WHERE id=$1 AND provider='alipay'", id).Scan(&ref, &stage) != nil {
+	var manual bool
+	if db.QueryRow(ctx, "SELECT checkout_id,stage,coalesce(payment_id LIKE 'manual:%',false) FROM orders WHERE id=$1 AND provider='alipay'", id).Scan(&ref, &stage, &manual) != nil {
 		return
 	}
 	for _, key := range []string{"gatewayOrderNo", "externalOrderNo"} {
@@ -257,7 +279,7 @@ func alipayNotify(w http.ResponseWriter, r *http.Request) {
 	if amount := field(m, "amount"); amount != "" && cents(amount) != 8900 {
 		return
 	}
-	if stage != "pending" || checkAlipay(id, ref) {
+	if (stage != "pending" && !manual) || checkAlipay(id, ref) {
 		result = "success"
 	}
 }

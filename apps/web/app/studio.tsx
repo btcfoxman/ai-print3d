@@ -53,6 +53,25 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     localStorage.getItem("order-" + id) ||
     "";
   const url = (view ? "/v/" : memory ? "/spaces/" : "/orders/") + id;
+  async function refreshBeforePayment() {
+    lock(true);
+    try {
+      const current = await request(url + "/sync-payment", {}, secret());
+      set(current);
+      const link = sessionStorage.getItem("pay-" + id);
+      if (current.stage === "pending" && link?.startsWith("https://"))
+        location.assign(link);
+    } catch {
+      msg(
+        t(
+          "Check payment status before retrying.",
+          "无法核实付款状态，请稍后再试。",
+        ),
+      );
+    } finally {
+      lock(false);
+    }
+  }
   async function refresh() {
     const d = await request(url, undefined, secret());
     set(d);
@@ -218,6 +237,15 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                 ? t("Published", "已发布")
                 : t("Private", "仅自己可见"))}
           </p>
+          {data.manual &&
+            !["refunded", "refund_review"].includes(data.stage) && (
+              <p role="status">
+                {t(
+                  "Your transfer has been received. No further payment is required.",
+                  "客服已确认转账到账，无需再使用支付宝付款。",
+                )}
+              </p>
+            )}
           {data.stage === "pending" && data.provider === "alipay" && (
             <>
               <p>
@@ -239,9 +267,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                   ?.startsWith("https://") && (
                   <button
                     className="outline"
-                    onClick={() =>
-                      location.assign(sessionStorage.getItem("pay-" + id)!)
-                    }
+                    onClick={() => refreshBeforePayment()}
                   >
                     {t("Resume Alipay", "继续支付")}
                   </button>

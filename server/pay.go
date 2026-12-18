@@ -244,33 +244,62 @@ func settle(x receipt) bool {
 	return settleVia(x, provider, "")
 }
 func settleVia(x receipt, provider, checkoutID string) bool {
+	result := bookPayment(x, provider, checkoutID, "")
+	return result == "booked" || result == "already_paid"
+}
+
+func bookPayment(x receipt, provider, checkoutID, remark string) string {
 	if x.Payment == "" || x.ID == "" {
-		return false
+		return "conflict"
 	}
 	tx, e := db.Begin(ctx)
 	if e != nil {
-		return false
+		return "conflict"
 	}
 	defer tx.Rollback(ctx)
 	var stage, ref, owner string
 	e = tx.QueryRow(ctx, "SELECT stage,coalesce(payment_id,''),owner_hash FROM orders WHERE id=$1 AND region=$2 AND price=$3 AND currency=$4 AND coalesce(provider,case when region='cn' then 'wechat' else 'stripe' end)=$5 AND ($6='' OR checkout_id=$6) FOR UPDATE", x.ID, x.Region, x.Total, x.Currency, provider, checkoutID).Scan(&stage, &ref, &owner)
 	if e != nil {
-		return false
+		return "conflict"
 	}
 	if ref != "" {
-		return ref == x.Payment
+		if ref == "manual:"+x.ID && provider == "alipay" && strings.HasPrefix(x.Payment, "alipay:") {
+			// The cashier link can outlive a direct transfer. Flag a second payment
+			// once, without changing fulfillment or charging/refunding anything.
+			var noted bool
+			if tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM events WHERE oid=$1 AND action LIKE 'duplicate-alipay:%')", x.ID).Scan(&noted) != nil {
+				return "conflict"
+			}
+			if !noted {
+				if event(tx, x.ID, "duplicate-alipay:"+x.Payment) != nil || tx.Commit(ctx) != nil {
+					return "conflict"
+				}
+				signal(x.ID)
+			}
+			return "already_paid"
+		}
+		if ref == x.Payment {
+			return "already_paid"
+		}
+		return "conflict"
 	}
 	if stage != "pending" {
-		return false
+		return "conflict"
 	}
 	_, e = tx.Exec(ctx, "UPDATE orders SET stage='paid',updated=now(),payment_id=$2,shipping=coalesce(shipping,'{}'::jsonb)||coalesce($3::jsonb,'{}'::jsonb) WHERE id=$1", x.ID, x.Payment, x.Shipping)
 	if e != nil {
-		return false
+		return "conflict"
 	}
 	_, e = tx.Exec(ctx, "INSERT INTO spaces(id,manager_hash) VALUES($1,$2)", x.ID, owner)
-	if e != nil || event(tx, x.ID, "paid") != nil || tx.Commit(ctx) != nil {
-		return false
+	if e != nil || event(tx, x.ID, "paid") != nil {
+		return "conflict"
+	}
+	if remark != "" && event(tx, x.ID, "manual-payment:"+remark) != nil {
+		return "conflict"
+	}
+	if tx.Commit(ctx) != nil {
+		return "conflict"
 	}
 	signal(x.ID)
-	return true
+	return "booked"
 }

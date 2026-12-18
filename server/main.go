@@ -150,6 +150,7 @@ func routes() http.Handler {
 	m.HandleFunc("POST /uploads/{id}", upload)
 	m.HandleFunc("GET /files/{key}", file)
 	m.HandleFunc("GET /admin/orders", dashboard)
+	m.HandleFunc("POST /admin/orders/{id}/manual-payment", adminRecovery)
 	m.HandleFunc("GET /admin/waitlist", func(w http.ResponseWriter, r *http.Request) {
 		if !admin(r) {
 			fail(w, 403, "Denied")
@@ -212,7 +213,7 @@ func detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'price',price,'currency',currency,'preview',preview,'draws',draws,'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
+	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'manual',coalesce(payment_id like 'manual:%',false),'price',price,'currency',currency,'preview',preview,'draws',draws,'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
 	if mgr {
 		query = `SELECT jsonb_build_object('id',id,'code',code,'draft',draft,'published',published,'busy',exists(select from jobs where oid=$1 and kind='video' and state in ('running','queued')),'admin',$2::boolean) FROM spaces WHERE id=$1`
 	}
@@ -229,7 +230,10 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data json.RawMessage
-	e := db.QueryRow(ctx, `SELECT jsonb_build_object('waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.provider,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
+	e := db.QueryRow(ctx, `SELECT jsonb_build_object('waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.provider,o.checkout_id,
+    (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
+    (select substr(e.action,length('duplicate-alipay:')+1) from events e where e.oid=o.id and e.action like 'duplicate-alipay:%' order by e.id desc limit 1) as duplicate,
+    o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
 	if e != nil {
 		fail(w, 503, "Database unavailable")
 		return

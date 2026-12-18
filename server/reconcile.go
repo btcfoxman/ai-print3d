@@ -140,7 +140,10 @@ func (p pending) check(closeOrder bool) {
 
 func reconcilePending() {
 	rows, e := db.Query(ctx, `SELECT id,region,coalesce(checkout_id,''),checkout_until<=now(),coalesce(provider,'') FROM orders
- WHERE stage='pending' AND checkout_until IS NOT NULL AND created<now()-interval '30 seconds' ORDER BY created DESC LIMIT 20`)
+ WHERE (stage='pending' AND checkout_until IS NOT NULL AND created<now()-interval '30 seconds')
+ OR (provider='alipay' AND payment_id LIKE 'manual:%' AND checkout_until>now()-interval '24 hours'
+     AND NOT EXISTS(SELECT FROM events WHERE oid=orders.id AND action LIKE 'duplicate-alipay:%'))
+ ORDER BY (stage='pending') DESC,created DESC LIMIT 20`)
 	if e != nil {
 		return
 	}
