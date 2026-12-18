@@ -115,7 +115,7 @@ def run():
         + "\n"
         + script
     )
-    sys.exit(subprocess.run(args, input=code.encode()).returncode)
+    sys.exit(subprocess.run(args, check=False, input=code.encode()).returncode)
 
 
 script = r"""
@@ -150,5 +150,12 @@ echo "Verified"
 """
 try:
     run()
-except Exception as e:
+except (
+    requests.RequestException,
+    OSError,
+    KeyError,
+    ValueError,
+    subprocess.SubprocessError,
+) as e:
+    # Never emit a signed download URL from the underlying exception.
     sys.exit(type(e).__name__)
