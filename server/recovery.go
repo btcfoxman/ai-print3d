@@ -43,8 +43,8 @@ func adminRecovery(w http.ResponseWriter, r *http.Request) {
 		send(w, M{"status": "already_paid"})
 		return
 	}
-	if payment != "" || stage != "pending" || ref == "" || price <= 0 || !ready {
-		fail(w, 409, "只能补录有收件信息的支付宝待付款订单")
+	if payment != "" || (stage != "pending" && stage != "expired") || ref == "" || price <= 0 || (stage == "pending" && !ready) {
+		fail(w, 409, "仅可补录有关联收银台单号的未付款订单")
 		return
 	}
 	// Check outside the transaction. bookPayment then locks and rechecks the row,
@@ -68,6 +68,10 @@ func adminRecovery(w http.ResponseWriter, r *http.Request) {
 	}
 	transfer := receipt{id, "manual:" + id, "cny", "cn", price, nil}
 	status := bookPayment(transfer, "alipay", ref, remark)
+	if status == "full" {
+		fail(w, 409, "原订单已关闭，今日生产名额已满，请明日补单")
+		return
+	}
 	if status == "conflict" {
 		fail(w, 409, "订单状态已变化或入账失败，请刷新后确认")
 		return

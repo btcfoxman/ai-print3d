@@ -9,7 +9,10 @@ import (
 )
 
 const capacitySQL = `SELECT greatest(0,2-count(*)) FROM orders
- WHERE created>=date_trunc('day',now(),'Asia/Shanghai') AND stage NOT IN ('expired','refunded')`
+ WHERE stage NOT IN ('expired','refunded') AND
+ (created>=date_trunc('day',now(),'Asia/Shanghai') OR EXISTS (
+  SELECT FROM events WHERE oid=orders.id AND action='manual-reactivated'
+  AND events.created>=date_trunc('day',now(),'Asia/Shanghai')))`
 
 func missing(region string) []string {
 	names := []string{"PUBLIC_ORIGIN", "TOKENHUB_KEY", "SUPPORT_EMAIL"}

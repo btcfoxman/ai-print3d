@@ -115,7 +115,29 @@ func TestManualTransfer(t *testing.T) {
 	expired := token(14)
 	create(expired)
 	expireCheckout(expired, "ref"+expired)
+	status = "FAILED"
 	if submit(expired, adminKey, note).Code != 409 {
-		t.Fatal("expired order reopened")
+		t.Fatal("restored order beyond capacity")
+	}
+	if _, e = db.Exec(ctx, "UPDATE orders SET created=created-interval '2 days'"); e != nil {
+		t.Fatal(e)
+	}
+	if w := submit(expired, adminKey, note); w.Code != 200 {
+		t.Fatal("closed checkout recovery", w.Body)
+	}
+	var left int
+	if db.QueryRow(ctx, capacitySQL).Scan(&left) != nil || left != 1 {
+		t.Fatal("reactivation quota", left)
+	}
+	path := "/orders/" + expired
+	if field(decodePay(call("GET", path, owner, "").Body), "needsAddress") != "true" {
+		t.Fatal("missing address not shown")
+	}
+	const addr = `{"delivery":{"name":"测试","state":"浙江","city":"杭州市西湖区","street":"测试地址1号","phone":"13800000000"}}`
+	if call("POST", path+"/address", "other", addr).Code != 403 || call("POST", path+"/address", owner, "{}").Code != 400 || call("POST", path+"/address", owner, addr).Code != 200 || call("POST", path+"/address", owner, addr).Code != 409 {
+		t.Fatal("address ownership or one-time fill")
+	}
+	if field(decodePay(call("GET", path, owner, "").Body), "needsAddress") != "false" {
+		t.Fatal("address not stored")
 	}
 }

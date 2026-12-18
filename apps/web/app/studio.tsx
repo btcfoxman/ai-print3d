@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect } from "react";
+import MainlandAddress from "./mainland-address";
 import { io } from "socket.io-client";
 export async function request(path: string, body?: unknown, key = "") {
   const multipart = body instanceof FormData;
@@ -246,6 +247,34 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                 )}
               </p>
             )}
+          {data.needsAddress && ["paid", "paused"].includes(data.stage) && (
+            <form
+              className="delivery"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const delivery = Object.fromEntries(
+                  new FormData(e.currentTarget),
+                );
+                lock(true);
+                msg("");
+                try {
+                  await request(url + "/address", { delivery }, secret());
+                  await refresh();
+                } catch (e) {
+                  msg((e as Error).message);
+                } finally {
+                  lock(false);
+                }
+              }}
+            >
+              <h3>补填收件信息</h3>
+              <p>原订单关闭后已清除地址，请重新填写，保存后即可继续定制。</p>
+              <MainlandAddress />
+              <button className="primary" disabled={busy}>
+                保存收件信息
+              </button>
+            </form>
+          )}
           {data.stage === "pending" && data.provider === "alipay" && (
             <>
               <p>
@@ -367,7 +396,9 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
           )}
           {(memory
             ? !data.busy
-            : ["paid", "preview"].includes(data.stage) && data.draws < 3) && (
+            : !data.needsAddress &&
+              ["paid", "preview"].includes(data.stage) &&
+              data.draws < 3) && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();

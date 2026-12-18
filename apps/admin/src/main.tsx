@@ -18,13 +18,17 @@ function Admin() {
     [data, set] = useState<any>(),
     [msg, say] = useState(""),
     [query, search] = useState(""),
-    [target, selectOrder] = useState<{ id: string; price: number }>(),
+    [target, selectOrder] = useState<{
+      id: string;
+      price: number;
+      stage: string;
+    }>(),
     [remark, setRemark] = useState(""),
     [saving, setSaving] = useState(false),
     [problem, setProblem] = useState(""),
     [notice, setNotice] = useState("");
   const modal = useRef<HTMLDialogElement>(null);
-  function startPayment(o: { id: string; price: number }) {
+  function startPayment(o: { id: string; price: number; stage: string }) {
     selectOrder(o);
     setNotice("");
     setProblem("");
@@ -230,6 +234,11 @@ function Admin() {
           <p>
             请核实转账已到账，并提醒顾客停止支付宝付款。确认后原订单将标为已付款。
           </p>
+          {target?.stage === "expired" && (
+            <p className="warning">
+              原订单已关闭。补单将占用今天一个名额，请通知顾客在原订单重新填写收件地址。
+            </p>
+          )}
           <label>
             补单备注
             <input
@@ -290,7 +299,11 @@ function Admin() {
             o.checkout_id,
             o.stage,
             o.remark ? "手动补单" : "",
-            o.stage === "pending" ? "待付款" : "",
+            o.stage === "pending"
+              ? "待付款"
+              : o.stage === "expired"
+                ? "已关闭"
+                : "",
           ].some((s) => s?.includes(query.trim())),
         )
         .map((o: any) => (
@@ -306,11 +319,12 @@ function Admin() {
             </p>
             {o.remark && (
               <p className="payment-note">
-                <b>已手动补单</b> · {o.remark}
+                <b>已手动补单</b> · {o.remark}{" "}
+                {o.needs_address && " · 等待顾客补填收件地址"}
               </p>
             )}
             <div>
-              {o.stage === "pending" &&
+              {["pending", "expired"].includes(o.stage) &&
                 o.provider === "alipay" &&
                 o.checkout_id && (
                   <button onClick={() => startPayment(o)}>手动补单</button>

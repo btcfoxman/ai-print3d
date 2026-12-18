@@ -283,10 +283,26 @@ func bookPayment(x receipt, provider, checkoutID, remark string) string {
 		}
 		return "conflict"
 	}
-	if stage != "pending" {
+	if stage == "expired" && remark != "" && provider == "alipay" && checkoutID != "" {
+		// A closed checkout has returned its slot. Reserve today's capacity again
+		// without changing the original creation date or restoring purged data.
+		if _, e = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(1326)"); e != nil {
+			return "conflict"
+		}
+		var left int
+		if tx.QueryRow(ctx, capacitySQL).Scan(&left) != nil {
+			return "conflict"
+		}
+		if left < 1 {
+			return "full"
+		}
+		if event(tx, x.ID, "manual-reactivated") != nil {
+			return "conflict"
+		}
+	} else if stage != "pending" {
 		return "conflict"
 	}
-	_, e = tx.Exec(ctx, "UPDATE orders SET stage='paid',updated=now(),payment_id=$2,shipping=coalesce(shipping,'{}'::jsonb)||coalesce($3::jsonb,'{}'::jsonb) WHERE id=$1", x.ID, x.Payment, x.Shipping)
+	_, e = tx.Exec(ctx, "UPDATE orders SET stage='paid',updated=now(),payment_id=$2,shipping=CASE WHEN stage='expired' THEN NULL ELSE coalesce(shipping,'{}'::jsonb)||coalesce($3::jsonb,'{}'::jsonb) END WHERE id=$1", x.ID, x.Payment, x.Shipping)
 	if e != nil {
 		return "conflict"
 	}
