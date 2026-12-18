@@ -44,7 +44,7 @@ health(){
   done
   return 1
 }
-if compose run --rm --no-deps --pull never migrate && compose up -d --no-build --pull never && health; then
+if compose run --rm --no-deps --interactive=false migrate </dev/null && compose up -d --no-build --pull never && health; then
   cp "$COMPOSE_FILE" docker-compose.yml
   echo "$IMAGE_TAG" > releases/current
   compose config --images > "releases/$IMAGE_TAG.images"
