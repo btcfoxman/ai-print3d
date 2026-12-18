@@ -17,6 +17,7 @@ func TestGenerationPipeline(t *testing.T) {
 	checkoutDatabase(t)
 	t.Setenv("MEDIA_DIR", t.TempDir())
 	t.Setenv("COS_URL", "")
+	t.Setenv("PUBLIC_ORIGIN", "https://shop.example.org")
 	var pic bytes.Buffer
 	if e := jpeg.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 320, 320)), nil); e != nil {
 		t.Fatal(e)
@@ -44,6 +45,13 @@ func TestGenerationPipeline(t *testing.T) {
 	}
 	previous := aiClient
 	defer func() { aiClient = previous }()
+	var referenceURL string
+	getReference := func(raw string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", strings.TrimPrefix(raw, public()+"/api/v1"), nil)
+		w := httptest.NewRecorder()
+		routes().ServeHTTP(w, r)
+		return w
+	}
 	videoCalls := 0
 	aiClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "models.example.org" || r.Header.Get("Authorization") != "Bearer mock-new-key" {
@@ -59,13 +67,20 @@ func TestGenerationPipeline(t *testing.T) {
 			}
 			send(w, M{"choices": []M{{"message": M{"content": "studio lighting"}}}})
 		case "POST /v1/images/edits":
-			file, meta, err := r.FormFile("image")
-			if err != nil {
-				t.Fatal(err)
+			data := decodePay(r.Body)
+			referenceURL = field(data, "image")
+			if r.Header.Get("Content-Type") != "application/json" || len(data) != 4 || field(data, "model") != "nano-banana-3" || field(data, "resolution") != "1k" || !strings.Contains(field(data, "prompt"), "studio lighting") || !strings.HasPrefix(referenceURL, public()+"/api/v1/ai-reference/") || strings.Contains(referenceURL, photo) {
+				t.Fatal("wrong image request")
 			}
-			file.Close()
-			if meta.Header.Get("Content-Type") != "image/jpeg" || r.FormValue("model") != "nano-banana-3" || !strings.Contains(r.FormValue("prompt"), "studio lighting") {
-				t.Fatal("image request")
+			resp := getReference(referenceURL)
+			if resp.Code != 200 || resp.Header().Get("Content-Type") != "image/jpeg" || !strings.Contains(resp.Header().Get("Cache-Control"), "no-store") {
+				t.Fatal("reference not available")
+			}
+			if _, err := jpeg.Decode(resp.Body); err != nil {
+				t.Fatal("invalid reference")
+			}
+			if getReference(referenceURL+"0").Code != 404 || getReference(strings.Split(referenceURL, "?")[0]).Code != 404 {
+				t.Fatal("invalid signature accepted")
 			}
 			send(w, M{"data": []M{{"b64_json": base64.StdEncoding.EncodeToString(pic.Bytes())}}})
 		case "POST /v1/videos":
@@ -111,6 +126,9 @@ func TestGenerationPipeline(t *testing.T) {
 	result, e := j.process()
 	if e != nil || result == "" || restore(result) != nil || !j.complete(result, true) {
 		t.Fatal("preview failed", e)
+	}
+	if getReference(referenceURL).Code != 404 {
+		t.Fatal("reference still available")
 	}
 	var calls int
 	if e := db.QueryRow(ctx, "SELECT count(*) FROM ai_calls WHERE job_id=$1 AND failure='' AND http_status=200 AND operation IN ('文本','图像')", j.ID).Scan(&calls); e != nil || calls != 2 {

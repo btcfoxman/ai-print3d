@@ -162,6 +162,7 @@ func routes() http.Handler {
 	m.HandleFunc("POST /orders/{id}/{action}", change)
 	m.HandleFunc("POST /uploads/{id}", upload)
 	m.HandleFunc("GET /files/{key}", file)
+	m.HandleFunc("GET /ai-reference/{key}", serveReference)
 	m.HandleFunc("GET /downloads/{key}", spaceDownload)
 	m.HandleFunc("GET /admin/orders", dashboard)
 	m.HandleFunc("POST /admin/orders/{id}/manual-payment", adminRecovery)
@@ -262,7 +263,9 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 	e := db.QueryRow(ctx, `SELECT jsonb_build_object('pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
     (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
     (select substr(e.action,length('duplicate-alipay:')+1) from events e where e.oid=o.id and e.action like 'duplicate-alipay:%' order by e.id desc limit 1) as duplicate,
-    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
+    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure,
+    (select a.request_id from ai_calls a where a.job_id=jobs.id and a.failure=jobs.failure and a.failure<>'' and a.started>=now()-interval '30 days' order by a.id desc limit 1) as request_id
+    from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
 	if e != nil {
 		fail(w, 503, "Database unavailable")
 		return

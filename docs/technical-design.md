@@ -38,7 +38,9 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 
 ## 生成与存储
 
-[IAPI](https://docs.iapi.si/api-reference/cn/openapi.json) 的 `/v1/chat/completions` 通过 `gpt-5.6-terra` 编写提示词，`/v1/images/edits` 通过 `nano-banana-3` 接收授权肖像。预览成功才更新样稿和扣次。回忆视频可选 `aiIntro=true`，用 `omni-flash-1.2` 提交 `/v1/videos` 文字生成片头，保存任务编号后轮询，按订单复用生成结果。回忆照片只用于本地合成。
+[IAPI](https://docs.iapi.si/api-reference/cn/openapi.json) 的 `/v1/chat/completions` 通过 `gpt-5.6-terra` 编写提示词，`/v1/images/edits` 通过 `nano-banana-3` 接收授权肖像。该模型用 JSON 传入 `model`、`prompt`、`image` 和 `resolution=1k`。`image` 指向本站私有卷中的临时 JPEG，使用独立随机名和最长 6 分钟的签名。请求结束后删除，异常退出由定时任务清理。其他模型仍上传文件。排障时可从「最近任务」和「AI 调用日志」复制请求 ID。不要记录完整参考图链接或在失败时自动切换格式重试。
+
+预览成功才更新样稿和扣次。回忆视频可选 `aiIntro=true`，用 `omni-flash-1.2` 提交 `/v1/videos` 文字生成片头，保存任务编号后轮询，按订单复用生成结果。回忆照片只用于本地合成。
 
 腾讯云 TokenHub 负责 [Hy3D 3.6](https://cloud.tencent.com/document/product/1823/141364)。图生 3D 使用已确认彩图、Geometry、50 万目标面数、STL 输出。先保存供应商任务 ID，恢复时沿用现有 ID。单色对比通过前端滤镜呈现。独立 FFmpeg 任务把 5–15 张照片合成为 1080×1920 静音短片。管理人主动发布前没有公开播放地址。
 

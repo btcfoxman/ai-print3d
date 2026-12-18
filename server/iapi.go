@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"mime/multipart"
 	"net"
@@ -338,25 +339,48 @@ func (c modelConfig) edit(photos []string, style string) (string, error) {
 	if e != nil {
 		return "", e
 	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(reference))
+	if err != nil {
+		return "", errors.New("无法解析 JPEG 参考图")
+	}
 	prompt, e := c.prompt("Describe studio lighting and composition for a single 3D printable " + style + " full-body portrait figurine. No other subjects or background objects.")
 	if e != nil {
 		return "", e
 	}
 	prompt = "Use the reference photos of ONE person. Preserve the subject's likeness, hairstyle and clothing. Create one full-body " + style + " figurine, front facing, in color. Connected sturdy limbs, plain background. No text, base, split panels or collage. " + prompt
 	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	for k, v := range map[string]string{"model": c.Image, "prompt": prompt, "n": "1", "resolution": "1k", "response_format": "b64_json"} {
-		form.WriteField(k, v)
+	var contentType, options string
+	if c.Image == "nano-banana-3" {
+		// Match IAPI's model-specific edit example. Never retry a billed request
+		// using a second encoding.
+		url, remove, err := stageReference(reference)
+		if err != nil {
+			return "", err
+		}
+		defer remove()
+		contentType = "application/json"
+		options = "JSON · HTTPS"
+		if json.NewEncoder(&body).Encode(M{"model": c.Image, "image": url, "prompt": prompt, "resolution": "1k"}) != nil {
+			return "", errors.New("参考图请求编码失败")
+		}
+	} else {
+		form := multipart.NewWriter(&body)
+		for k, v := range map[string]string{"model": c.Image, "prompt": prompt, "n": "1", "resolution": "1k", "response_format": "b64_json"} {
+			form.WriteField(k, v)
+		}
+		part, err := form.CreatePart(textproto.MIMEHeader{"Content-Disposition": {`form-data; name="image"; filename="portrait.jpg"`}, "Content-Type": {"image/jpeg"}})
+		if err != nil {
+			return "", errors.New("参考照片编码失败")
+		}
+		part.Write(reference)
+		form.Close()
+
+		contentType = form.FormDataContentType()
+		options = "multipart · b64_json"
 	}
-	part, err := form.CreatePart(textproto.MIMEHeader{"Content-Disposition": {`form-data; name="image"; filename="portrait.jpg"`}, "Content-Type": {"image/jpeg"}})
-	if err != nil {
-		return "", errors.New("参考照片编码失败")
-	}
-	part.Write(reference)
-	form.Close()
-	options := fmt.Sprintf("multipart · image/jpeg · %d B · 1k · b64_json", len(reference))
+	options += fmt.Sprintf(" · image/jpeg · %d×%d · %d B · 1k", cfg.Width, cfg.Height, len(reference))
 	key := token(20) + ".jpg"
-	err = c.call("图像", "/images/edits", form.FormDataContentType(), &body, options, prompt, func(raw []byte) error {
+	err = c.call("图像", "/images/edits", contentType, &body, options, prompt, func(raw []byte) error {
 		var err error
 		var out struct {
 			Data []struct {

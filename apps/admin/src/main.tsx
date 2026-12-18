@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
 import { Box, LogOut } from "lucide-react";
 import "./style.css";
-import { AICalls } from "./ai-calls";
+import { AICalls, CallResult } from "./ai-calls";
 const actions: Record<string, string[]> = {
   review: ["approve", "审核通过"],
   queued: ["print", "登记开打"],
@@ -728,7 +728,7 @@ function Admin() {
             查看调用日志
           </button>
           {j.kind === "model" && "消耗 " + j.credits + " 积分"}
-          {j.failure && <p className="warning">{j.failure}</p>}
+          <CallResult failure={j.failure} requestID={j.request_id} />
         </article>
       ))}
     </main>

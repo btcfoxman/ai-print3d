@@ -37,6 +37,7 @@ func schedule() {
 		if e != nil {
 			log.Print("scheduler error")
 		}
+		pruneReferences()
 		reconcilePending()
 		time.Sleep(time.Minute)
 	}

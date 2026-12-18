@@ -10,6 +10,23 @@ import (
 	"testing"
 )
 
+func TestGatewayIDBeforeRedaction(t *testing.T) {
+	id := "20260101080000123456789" + "abcd5678" + "testing1"
+	response := func(s string) []byte {
+		return []byte(`{"error":{"type":"new_api_error","message":"Check the request parameters and reference media. (request id: ` + s + `)"}}`)
+	}
+	code, msg, got := providerError(response(id), "secret", "")
+	if code != "new_api_error" || msg != "Check the request parameters and reference media." || got != id {
+		t.Fatal(code, msg, got)
+	}
+	for _, value := range []string{"sk-token", strings.Repeat("a", 40), "secret", id} {
+		_, msg, got := providerError(response(value), value, "")
+		if got != "" || strings.Contains(msg, value) {
+			t.Fatal("sensitive request ID")
+		}
+	}
+}
+
 func TestAdminAICalls(t *testing.T) {
 	checkoutDatabase(t)
 	cookie, _ := loginFixture(t)

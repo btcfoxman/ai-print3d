@@ -19,6 +19,33 @@ type Call = {
   legacy: boolean;
 };
 
+export function CallResult({
+  failure,
+  requestID,
+  legacy,
+}: {
+  failure: string;
+  requestID?: string;
+  legacy?: boolean;
+}) {
+  const message = failure?.replace(/\s*\(request id: \[已隐藏\]\)$/i, "");
+  return (
+    <>
+      {message && (
+        <div className="warning">
+          {message}
+          {legacy && "。旧版未保存上游错误详情，无法仅凭状态码判断具体原因。"}
+        </div>
+      )}
+      {requestID && (
+        <code>
+          请求 ID　<span style={{ userSelect: "all" }}>{requestID}</span>
+        </code>
+      )}
+    </>
+  );
+}
+
 export function AICalls({
   api,
   trace,
@@ -169,14 +196,11 @@ export function AICalls({
                     {c.options && " · " + c.options}
                   </code>
                 )}
-                {c.failure && (
-                  <div className="warning">
-                    {c.failure}
-                    {c.legacy &&
-                      "。旧版未保存上游错误详情，无法仅凭状态码判断具体原因。"}
-                  </div>
-                )}
-                {c.request_id && <code>请求 ID　{c.request_id}</code>}
+                <CallResult
+                  failure={c.failure}
+                  requestID={c.request_id}
+                  legacy={c.legacy}
+                />
               </div>
             ))}
             {!list.records.length && <p>没有符合条件的调用记录。</p>}

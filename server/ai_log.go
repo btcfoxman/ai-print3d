@@ -25,10 +25,13 @@ type aiRecord struct {
 
 var (
 	errTaskFailed = errors.New("上游任务失败")
-	safeRef       = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,100}$`)
-	privateRef    = regexp.MustCompile(`(?i)^(sk-|bearer|https?:|data:|eyJ)`)
-	sensitiveBody = regexp.MustCompile(`(?i)(?:authorization|api[_ -]?key|access[_ -]?token|password|secret|signature|prompt|messages|input|cookie|image_url|b64_json|base64|请求体|提示词|密钥)["']?\s*[:=]|\bdata:(?:image|video)/|<html|<!doctype|<script`)
-	redactions    = regexp.MustCompile(`(?i)https?://\S+|bearer\s+\S+|\bsk-[\w-]+|[\w.+-]+@[\w.-]+|[a-z0-9/_+=-]{35,}|\+?\d[\d -]{9,}\d`)
+	// IAPI appends a UTC timestamp and two eight-character IDs to the message.
+	// Extract that exact shape before generic token redaction.
+	gatewayIDSuffix = regexp.MustCompile(`\s*\(request id: ([0-9]{23}[a-zA-Z0-9]{16})\)\s*$`)
+	safeRef         = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,100}$`)
+	privateRef      = regexp.MustCompile(`(?i)^(sk-|bearer|https?:|data:|eyJ)`)
+	sensitiveBody   = regexp.MustCompile(`(?i)(?:authorization|api[_ -]?key|access[_ -]?token|password|secret|signature|prompt|messages|input|cookie|image_url|b64_json|base64|请求体|提示词|密钥)["']?\s*[:=]|\bdata:(?:image|video)/|<html|<!doctype|<script`)
+	redactions      = regexp.MustCompile(`(?i)https?://\S+|bearer\s+\S+|\bsk-[\w-]+|[\w.+-]+@[\w.-]+|[a-z0-9/_+=-]{35,}|\+?\d[\d -]{9,}\d`)
 )
 
 func ref(s, secret string) string {
@@ -86,6 +89,12 @@ func providerError(raw []byte, secret, prompt string) (code, message, requestID 
 			message = field(d, "msg")
 		}
 	}
+	if match := gatewayIDSuffix.FindStringSubmatch(message); match != nil {
+		if requestID == "" {
+			requestID = ref(match[1], secret)
+		}
+		message = strings.TrimSuffix(message, match[0])
+	}
 	if prompt != "" {
 		message = strings.ReplaceAll(message, prompt, "[已隐藏]")
 	}
@@ -124,7 +133,7 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 	}
 	defer res.Body.Close()
 	status = res.StatusCode
-	for _, name := range []string{"X-Request-ID", "X-New-Api-Request-Id", "X-Oneapi-Request-Id", "Request-Id", "CF-Ray"} {
+	for _, name := range []string{"X-Oneapi-Request-Id", "X-New-Api-Request-Id", "X-Request-ID", "Request-Id", "CF-Ray"} {
 		if requestID = ref(res.Header.Get(name), secret); requestID != "" {
 			break
 		}
