@@ -1,0 +1,43 @@
+name: Export verified image for offline deployment
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Existing production image SHA
+        type: string
+        required: true
+      component:
+        type: choice
+        options: [web, api, admin]
+        required: true
+permissions:
+  contents: write
+  packages: read
+jobs:
+  export:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Export immutable image and checksums to private draft
+        env:
+          REV: ${{ inputs.revision }}
+          APP: ${{ inputs.component }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$REV" =~ ^[0-9a-f]{40}$ && "$APP" =~ ^(web|api|admin)$ ]]
+          git merge-base --is-ancestor "$REV" origin/main
+          image="ghcr.io/btcfoxman/ai-print3d-$APP:$REV"
+          docker manifest inspect "$image" | jq -er '.config.digest' > image.id
+          docker pull --platform linux/amd64 "$image"
+          docker save "$image" | gzip -4 > image.tar.gz
+          sha256sum image.tar.gz > image.sha256
+          gh release create "offline-$APP-$REV" --target "$REV" --draft --title "$APP $REV" --notes "Verified linux/amd64 prebuilt recovery artifact." image.tar.gz image.id image.sha256
