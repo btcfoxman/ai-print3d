@@ -25,6 +25,11 @@ Page({
     email: "",
     video: "",
     viewer: false,
+    pin: "",
+    repeat: "",
+    editing: false,
+    locked: false,
+    deleted: false,
   },
   async onLoad(q) {
     try {
@@ -33,12 +38,95 @@ Page({
         if (!/^https:\/\/3d\.kuaxixing\.com\/v\/[a-f0-9]{24}$/.test(url))
           return;
         this.setData({ viewer: true });
-        const v = await call("/v/" + url.split("/").pop());
-        this.setData({ video: v.video });
+        this.viewPath = "/v/" + url.split("/").pop();
+        const v = await call(this.viewPath);
+        this.setData({
+          video: v.video || "",
+          locked: !!v.locked,
+          deleted: !!v.deleted,
+        });
         return;
       }
       await this.catalog();
       this.refresh();
+    } catch {
+      alertError();
+    }
+  },
+  async unlock() {
+    if (this.data.unlocking) return;
+    const password = this.data.pin;
+    if (!/^[0-9]{6}$/.test(password))
+      return wx.showToast({ title: "请输入 6 位数字", icon: "none" });
+    this.setData({ unlocking: true, pin: "" });
+    try {
+      const v = await call(this.viewPath + "/unlock", { password });
+      let video = v.video || "";
+      if (v.ticket) {
+        const download = await new Promise((resolve, reject) =>
+          wx.downloadFile({
+            url: v.video,
+            header: { Authorization: "Bearer " + v.ticket },
+            success: resolve,
+            fail: reject,
+          }),
+        );
+        if (download.statusCode !== 200) throw Error("expired");
+        video = download.tempFilePath;
+      }
+      this.setData({ video, locked: false, deleted: !!v.deleted });
+    } catch (e) {
+      wx.showToast({
+        title:
+          e.message === "wrong_password"
+            ? "密码不正确"
+            : e.message === "try_later"
+              ? "请 5 分钟后重试"
+              : "暂时无法查看",
+        icon: "none",
+      });
+    } finally {
+      this.setData({ unlocking: false });
+    }
+  },
+  togglePin() {
+    this.setData({ editing: !this.data.editing, pin: "", repeat: "" });
+  },
+  async privacy(e) {
+    const action = e.currentTarget.dataset.action;
+    const password = this.data.pin;
+    const remove = action === "delete";
+    if (action === "set") {
+      if (!/^[0-9]{6}$/.test(password) || password !== this.data.repeat)
+        return wx.showToast({
+          title: "请两次输入相同的 6 位数字",
+          icon: "none",
+        });
+    } else {
+      const result = await wx.showModal({
+        title: remove ? "永久注销回忆空间？" : "取消查看密码？",
+        content: remove
+          ? "空间照片、草稿和短片将永久删除，无法恢复。收礼人失去管理权，扫码仅显示注销提示。摆件订单不受影响。"
+          : "取消后持码人可直接观看已发布的短片。",
+        confirmText: remove ? "永久注销" : "取消密码",
+        confirmColor: "#983d2b",
+      });
+      if (!result.confirm) return;
+    }
+    try {
+      await call(
+        "/orders/" +
+          this.data.order.id +
+          (remove ? "/delete-space" : "/space-password"),
+        remove
+          ? { confirm: "DELETE" }
+          : action === "set"
+            ? { password }
+            : { disable: true },
+      );
+      this.setData({ editing: false, pin: "", repeat: "" });
+      await this.refresh();
+      wx.showToast({ title: remove ? "空间已注销" : "设置已更新" });
     } catch {
       alertError();
     }
@@ -132,6 +220,8 @@ Page({
         return;
       }
       this.setData({ order, stage: order.stage });
+      if (order.space && (order.space.deleted || !order.space.managed))
+        this.setData({ video: "", draft: "", files: [] });
       if (order.preview && order.preview !== this.preview) {
         this.preview = order.preview;
         wx.downloadFile({
@@ -254,6 +344,44 @@ Page({
       this.refresh();
     } catch {
       alertError();
+    }
+  },
+  async listFiles() {
+    try {
+      const data = await call("/spaces/" + this.data.order.id);
+      this.setData({ files: data.files.filter((f) => f.kind !== "html") });
+      if (!data.files.length)
+        wx.showToast({ title: "尚无可下载文件", icon: "none" });
+    } catch {
+      alertError();
+    }
+  },
+  async saveFile(e) {
+    if (this.data.saving) return;
+    const item = this.data.files[e.currentTarget.dataset.index];
+    this.setData({ saving: true });
+    try {
+      const r = await new Promise((resolve, reject) =>
+        wx.downloadFile({
+          url: base() + "/downloads/" + item.key,
+          header: { Authorization: "Bearer " + key() },
+          success: resolve,
+          fail: reject,
+        }),
+      );
+      if (r.statusCode !== 200) throw Error();
+      const save =
+        item.kind === "video"
+          ? wx.saveVideoToPhotosAlbum
+          : wx.saveImageToPhotosAlbum;
+      await new Promise((resolve, reject) =>
+        save({ filePath: r.tempFilePath, success: resolve, fail: reject }),
+      );
+      wx.showToast({ title: "已保存到相册" });
+    } catch {
+      wx.showToast({ title: "保存失败，请检查相册权限", icon: "none" });
+    } finally {
+      this.setData({ saving: false });
     }
   },
   async film() {

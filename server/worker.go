@@ -73,6 +73,12 @@ func (j *job) complete(key string, success bool) bool {
 		return false
 	}
 	defer tx.Rollback(ctx)
+	if j.Kind == "video" {
+		var active bool
+		if tx.QueryRow(ctx, "SELECT deleted_at IS NULL FROM spaces WHERE id=$1 FOR UPDATE", j.Oid).Scan(&active) != nil || !active {
+			return false
+		}
+	}
 	state := "failed"
 	if success {
 		state = "done"
@@ -96,7 +102,7 @@ func (j *job) complete(key string, success bool) bool {
 		_, e = tx.Exec(ctx, "UPDATE orders SET model=$2,stage=$3,updated=now() WHERE id=$1 AND stage='modeling'", j.Oid, key, st)
 	case "video":
 		if success {
-			_, e = tx.Exec(ctx, "UPDATE spaces SET draft=$2 WHERE id=$1", j.Oid, key)
+			_, e = tx.Exec(ctx, "UPDATE spaces SET draft=$2 WHERE id=$1 AND deleted_at IS NULL", j.Oid, key)
 		}
 	}
 	if e != nil || event(tx, j.Oid, j.Kind+"_"+state) != nil || tx.Commit(ctx) != nil {

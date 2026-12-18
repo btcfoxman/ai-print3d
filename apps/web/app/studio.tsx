@@ -1,5 +1,7 @@
 "use client";
 import { useState, useEffect } from "react";
+import { SpacePrivacy, ViewingPassword } from "./space-privacy";
+import { LockKeyhole, Heart } from "lucide-react";
 import MainlandAddress from "./mainland-address";
 import { io } from "socket.io-client";
 export async function request(path: string, body?: unknown, key = "") {
@@ -81,7 +83,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
       return;
     }
     const run = () =>
-      refresh().catch((e) =>
+      refresh().catch((e) => {
+        if (e.message === "Denied") set({});
         msg(
           e.message === "Denied"
             ? t(
@@ -89,8 +92,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                 "请使用下单账号登录，或确认你仍有管理权。",
               )
             : e.message,
-        ),
-      );
+        );
+      });
     if (memory && location.hash.startsWith("#accept=")) {
       request(url + "/accept", { token: location.hash.slice(8) })
         .then((o) => {
@@ -110,7 +113,18 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
         .then(set)
         .catch(run);
     } else run();
-    if (view) return;
+    if (view) {
+      const reset = () => {
+        set({});
+        msg("");
+        run();
+      };
+      const onShow = (e: PageTransitionEvent) => {
+        if (e.persisted) reset();
+      };
+      window.addEventListener("pageshow", onShow);
+      return () => window.removeEventListener("pageshow", onShow);
+    }
     const s = io({ path: "/ws/" });
     s.on("updated", run);
     const n = setInterval(run, 15000);
@@ -124,6 +138,10 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
       sessionStorage.removeItem("pay-" + id);
   }, [data.provider, data.stage, id]);
   const media = data.preview || data.draft;
+  useEffect(() => {
+    if (view && data.video?.startsWith("blob:"))
+      return () => URL.revokeObjectURL(data.video);
+  }, [view, data.video]);
   useEffect(() => {
     if (!media) return;
     let object = "";
@@ -187,20 +205,129 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
       lock(false);
     }
   }
-  if (view)
+  async function downloadFile(key: string) {
+    lock(true);
+    msg("");
+    try {
+      const response = await fetch("/api/v1/downloads/" + key, {
+        headers: managerKey()
+          ? { Authorization: "Bearer " + managerKey() }
+          : {},
+        cache: "no-store",
+      });
+      if (!response.ok) throw Error();
+      const href = URL.createObjectURL(await response.blob());
+      const a = document.createElement("a");
+      a.href = href;
+      a.download =
+        (key.endsWith(".mp4")
+          ? "video-"
+          : key.endsWith(".html")
+            ? "html-"
+            : "memory-") + key;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(href), 30000);
+    } catch {
+      msg(
+        t(
+          "Download failed. Check your access.",
+          "下载失败，请确认管理权限后重试。",
+        ),
+      );
+    } finally {
+      lock(false);
+    }
+  }
+  async function unlock(password: string) {
+    lock(true);
+    msg("");
+    try {
+      const response = await request(url + "/unlock", { password });
+      if (response.ticket) {
+        const res = await fetch(response.video, {
+          cache: "no-store",
+          headers: { Authorization: "Bearer " + response.ticket },
+        });
+        if (!res.ok) throw Error("expired");
+        set({ video: URL.createObjectURL(await res.blob()) });
+      } else set(response);
+    } catch (e) {
+      const code = (e as Error).message;
+      msg(
+        code === "wrong_password"
+          ? t("Incorrect password. Try again.", "密码不正确，请重新输入。")
+          : code === "try_later" || code === "Please retry later"
+            ? t(
+                "Too many attempts. Try again in 5 minutes.",
+                "尝试次数过多，请 5 分钟后重试。",
+              )
+            : t("Refresh and try again.", "暂时无法查看，请刷新后重试。"),
+      );
+    } finally {
+      lock(false);
+    }
+  }
+  async function changePrivacy(action: string, body: object) {
+    await request("/orders/" + id + "/" + action, body);
+    if (action === "delete-space") {
+      localStorage.removeItem("space-" + id);
+      set({ deleted: true });
+    } else await refresh();
+  }
+  if (data.deleted || view)
     return (
-      <main className="studio">
-        <h2>{t("A memory for you", "一段专属回忆")}</h2>
-        {data.video ? (
-          <video controls autoPlay playsInline src={data.video} />
-        ) : (
+      <main className="studio viewer">
+        <div className="memory-icon">
+          {data.locked ? <LockKeyhole /> : <Heart />}
+        </div>
+        <h2>
+          {data.deleted
+            ? t("This space has closed", "回忆空间已注销")
+            : t("A memory for you", "一段专属回忆")}
+        </h2>
+        {data.deleted ? (
           <p>
-            {error ||
-              t(
-                "This memory has not been published yet.",
-                "这段回忆尚未发布。",
-              )}
+            {t(
+              "The purchaser has permanently closed this space. Thank you for visiting.",
+              "购买人已永久注销此回忆空间，内容已删除。感谢你的到访。",
+            )}
           </p>
+        ) : data.locked ? (
+          <>
+            <p>
+              {t(
+                "Enter the password shared by the purchaser.",
+                "这段回忆已加密，请输入购买人分享的查看密码。",
+              )}
+            </p>
+            <ViewingPassword t={t} busy={busy} submit={unlock} />
+          </>
+        ) : data.video ? (
+          <video
+            controls
+            controlsList="nodownload"
+            disablePictureInPicture
+            autoPlay
+            playsInline
+            src={data.video}
+          />
+        ) : (
+          !error && (
+            <p>
+              {data.video === ""
+                ? t(
+                    "This memory has not been published yet.",
+                    "这段回忆尚未发布。",
+                  )
+                : t("Loading…", "正在打开回忆…")}
+            </p>
+          )
+        )}
+        {error && <p role="alert">{error}</p>}
+        {data.deleted && !view && (
+          <a className="outline" href={"/orders/" + id}>
+            {t("Back to order", "返回订单")}
+          </a>
         )}
       </main>
     );
@@ -450,6 +577,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
             </button>
           )}
           {!memory &&
+            !data.space?.deleted &&
+            data.space?.managed !== false &&
             !["pending", "expired", "refunded", "refund_review"].includes(
               data.stage,
             ) && (
@@ -457,6 +586,30 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                 {t("Open memory studio →", "打开回忆空间 →")}
               </a>
             )}
+          {!memory && data.space?.deleted && (
+            <p>
+              {t(
+                "The memory space has been permanently closed.",
+                "回忆空间已永久注销，扫码仅显示注销提示。",
+              )}
+            </p>
+          )}
+          {!memory && data.space?.managed === false && !data.space.deleted && (
+            <p>
+              {t(
+                "Content management has been transferred.",
+                "内容管理权已转交。",
+              )}
+            </p>
+          )}
+          {((!memory && data.space && !data.space.deleted) ||
+            (memory && data.buyer)) && (
+            <SpacePrivacy
+              t={t}
+              locked={memory ? data.locked : data.space.locked}
+              change={changePrivacy}
+            />
+          )}
           {memory && (
             <>
               <div className="row">
@@ -466,7 +619,12 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                     disabled={busy}
                     onClick={() => act("publish")}
                   >
-                    {t("Publish for anyone with link", "发布给所有持码人观看")}
+                    {data.locked
+                      ? t("Publish with password", "发布并保留密码保护")
+                      : t(
+                          "Publish for anyone with link",
+                          "发布给所有持码人观看",
+                        )}
                   </button>
                 )}
                 {data.published && (
@@ -480,11 +638,46 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                   {t("View QR destination", "查看扫码页")}
                 </a>
               )}
+              {data.files?.length > 0 && (
+                <details>
+                  <summary>
+                    {t("Download space files", "下载空间文件")} ·{" "}
+                    {data.files.length}
+                  </summary>
+                  <p>
+                    {t(
+                      "Save the HTML file and matching MP4 in the same folder for offline playback.",
+                      "将 HTML 和对应 MP4 文件保存到同一文件夹即可离线播放。",
+                    )}
+                  </p>
+                  {data.files.map(
+                    (f: { key: string; kind: string; created: string }) => (
+                      <button
+                        key={f.key}
+                        disabled={busy}
+                        className="outline"
+                        onClick={() => downloadFile(f.key)}
+                      >
+                        {f.kind === "video"
+                          ? t("Video", "成片")
+                          : f.kind === "html"
+                            ? "HTML"
+                            : t("Photo", "照片")}{" "}
+                        ·{" "}
+                        {new Date(f.created).toLocaleString(
+                          cn ? "zh-CN" : "en-US",
+                        )}{" "}
+                        ↓
+                      </button>
+                    ),
+                  )}
+                </details>
+              )}
               <h3>{t("Transfer management", "转交管理权")}</h3>
               <p>
                 {t(
-                  "Anyone accepting your one-time link within 24 hours will replace you as manager.",
-                  "一次性链接 24 小时内有效。对方打开链接后将接管回忆空间，请只发给收礼人。",
+                  "Anyone accepting your one-time link within 24 hours will manage the content. The purchaser keeps password and deletion controls.",
+                  "一次性链接 24 小时内有效。对方接管内容管理，购买人仍可修改查看密码或注销空间。请只发给收礼人。",
                 )}
               </p>
               <button className="outline" onClick={() => act("transfer")}>

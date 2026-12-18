@@ -28,10 +28,31 @@ import (
 const iapiBase = "https://iapi.si/v1"
 
 type modelConfig struct {
-	Text  string `json:"text"`
-	Image string `json:"image"`
-	Video string `json:"video"`
-	key   string
+	Text      string `json:"text"`
+	Image     string `json:"image"`
+	Video     string `json:"video"`
+	base, key string
+}
+
+func baseURL(raw string) (string, error) {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 512 || u.Scheme != "https" || u.User != nil || !strings.Contains(u.Hostname(), ".") || u.Port() != "" && u.Port() != "443" || strings.ContainsAny(raw, "?#%") || strings.Contains(u.Path, "..") || strings.Contains(u.Path, "//") || strings.HasSuffix(u.Hostname(), ".local") {
+		return "", errors.New("请输入公网 HTTPS 接口地址，不含凭据、参数或片段")
+	}
+	if ip := net.ParseIP(u.Hostname()); ip != nil && !publicIP(ip) {
+		return "", errors.New("不能使用内网地址")
+	}
+	u.Host = strings.ToLower(u.Host)
+	return u.String(), nil
+}
+func publicIP(ip net.IP) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return false
+	}
+	// Exclude shared address space, including cloud metadata services.
+	v := ip.To4()
+	return v == nil || v[0] != 100 || v[1] < 64 || v[1] >= 128
 }
 
 func keyCipher() (cipher.AEAD, error) {
@@ -46,11 +67,19 @@ func keyCipher() (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(block)
 }
 func models() (modelConfig, error) {
-	c := modelConfig{"gpt-5.6-terra", "nano-banana-3", "omni-flash-1.2", env("IAPI_KEY")}
+	c := modelConfig{"gpt-5.6-terra", "nano-banana-3", "omni-flash-1.2", iapiBase, env("IAPI_KEY")}
+	if raw := env("IAPI_BASE_URL"); raw != "" {
+		c.base = raw
+	}
 	var encrypted []byte
-	e := db.QueryRow(ctx, "SELECT text_model,image_model,video_model,secret FROM ai_settings WHERE singleton").Scan(&c.Text, &c.Image, &c.Video, &encrypted)
+	e := db.QueryRow(ctx, "SELECT text_model,image_model,video_model,base_url,secret FROM ai_settings WHERE singleton").Scan(&c.Text, &c.Image, &c.Video, &c.base, &encrypted)
 	if e != nil && e != pgx.ErrNoRows {
 		return c, errors.New("模型配置读取失败")
+	}
+	if clean, err := baseURL(c.base); err != nil {
+		return c, err
+	} else {
+		c.base = clean
 	}
 	if len(encrypted) > 0 {
 		g, e := keyCipher()
@@ -74,10 +103,23 @@ func adminAI(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "POST" {
 		var b struct {
 			Text, Image, Video, Key string
+			Base                    *string
 			Save                    bool
 		}
 		if !input(w, r, &b) {
 			return
+		}
+		if b.Base != nil {
+			clean, e := baseURL(*b.Base)
+			if e != nil {
+				fail(w, 400, e.Error())
+				return
+			}
+			if clean != c.base && strings.TrimSpace(b.Key) == "" {
+				fail(w, 400, "更改接口地址时请重新填写对应密钥")
+				return
+			}
+			c.base = clean
 		}
 		if strings.TrimSpace(b.Key) != "" {
 			c.key = strings.TrimSpace(b.Key)
@@ -113,20 +155,23 @@ func adminAI(w http.ResponseWriter, r *http.Request) {
 				}
 				secret = g.Seal(nil, nil, []byte(c.key), nil)
 			}
-			_, e := db.Exec(ctx, `INSERT INTO ai_settings(singleton,text_model,image_model,video_model,secret) VALUES(true,$1,$2,$3,$4)
-    ON CONFLICT(singleton) DO UPDATE SET text_model=$1,image_model=$2,video_model=$3,secret=coalesce($4,ai_settings.secret)`, c.Text, c.Image, c.Video, secret)
-			if e != nil {
+			tag, e := db.Exec(ctx, `INSERT INTO ai_settings(singleton,text_model,image_model,video_model,secret,base_url) VALUES(true,$1,$2,$3,$4,$5)
+    ON CONFLICT(singleton) DO UPDATE SET text_model=$1,image_model=$2,video_model=$3,secret=coalesce($4,ai_settings.secret),base_url=$5 WHERE ai_settings.base_url=$5 OR $4 IS NOT NULL`, c.Text, c.Image, c.Video, secret, c.base)
+			if e != nil || tag.RowsAffected() != 1 {
 				fail(w, 503, "保存失败")
 				return
 			}
 		}
 	}
-	send(w, M{"base": iapiBase, "models": c, "configured": err == nil && c.key != "", "verified": r.Method == "POST"})
+	send(w, M{"base": c.base, "models": c, "configured": err == nil && c.key != "", "verified": r.Method == "POST"})
 }
 
-var aiClient = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var aiClient = &http.Client{Transport: publicTransport, Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (c modelConfig) call(label, endpoint, ctype string, body io.Reader) (*http.Response, error) {
+	if _, err := baseURL(c.base); err != nil {
+		return nil, err
+	}
 	if c.key == "" {
 		return nil, errors.New("未配置 IAPI 密钥")
 	}
@@ -134,7 +179,7 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader) (*http.
 	if body != nil {
 		method = "POST"
 	}
-	req, e := http.NewRequest(method, iapiBase+endpoint, body)
+	req, e := http.NewRequest(method, c.base+endpoint, body)
 	if e != nil {
 		return nil, errors.New("接口配置错误")
 	}
@@ -190,7 +235,7 @@ func (c modelConfig) prompt(task string) (string, error) {
 
 // Result URLs can point at provider CDNs. Never forward the API key, follow
 // redirects to internal hosts or let a second DNS lookup change the address.
-var assetClient = &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transport{
+var publicTransport = &http.Transport{TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true,
 	DialContext: func(c context.Context, network, addr string) (net.Conn, error) {
 		host, port, e := net.SplitHostPort(addr)
 		if e != nil || port != "443" {
@@ -202,7 +247,7 @@ var assetClient = &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transp
 		}
 		dialer := net.Dialer{Timeout: 10 * time.Second}
 		for _, ip := range ips {
-			if !ip.IP.IsGlobalUnicast() || ip.IP.IsPrivate() || ip.IP.IsLoopback() || ip.IP.IsLinkLocalUnicast() {
+			if !publicIP(ip.IP) {
 				continue
 			}
 			if conn, e := dialer.DialContext(c, network, net.JoinHostPort(ip.IP.String(), port)); e == nil {
@@ -211,7 +256,8 @@ var assetClient = &http.Client{Timeout: 3 * time.Minute, Transport: &http.Transp
 		}
 		return nil, errors.New("invalid CDN host")
 	},
-}, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+}
+var assetClient = &http.Client{Timeout: 3 * time.Minute, Transport: publicTransport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 	if len(via) > 3 || r.URL.Scheme != "https" || r.URL.User != nil {
 		return http.ErrUseLastResponse
 	}

@@ -65,34 +65,53 @@ func TestAccountOwnership(t *testing.T) {
 	second := call("/auth/login", login, nil, "", 200).Result().Cookies()[0]
 	other := call("/auth/register", M{"login": "13800000000", "password": "example2"}, nil, "", 200).Result().Cookies()[0]
 	call("/auth/login", M{"login": "+86 138 0000 0000", "password": "example2"}, nil, "", 200)
-	for _, gift := range []bool{false, true} {
-		id, old, manager := token(14), token(32), token(32)
-		if !gift {
-			manager = old
+	var principal string
+	if e := db.QueryRow(ctx, "SELECT 'account:'||id FROM customers WHERE login=$1", login["login"]).Scan(&principal); e != nil {
+		t.Fatal(e)
+	}
+	for i := 0; i < 3; i++ {
+		id, manager := token(14), principal
+		if i > 0 {
+			manager = hash(token(32))
 		}
-		if _, e := db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,provider) VALUES($1,$2,'cn',8900,'cny','alipay')", id, hash(old)); e != nil {
+		if _, e := db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,provider) VALUES($1,$2,'cn',8900,'cny','alipay')", id, principal); e != nil {
 			t.Fatal(e)
 		}
-		if _, e := db.Exec(ctx, "INSERT INTO spaces(id,manager_hash) VALUES($1,$2)", id, hash(manager)); e != nil {
+		if _, e := db.Exec(ctx, "INSERT INTO spaces(id,manager_hash,downloads) VALUES($1,$2,2)", id, manager); e != nil {
 			t.Fatal(e)
 		}
-		claim := M{"id": id, "key": old}
-		call("/orders/"+id, nil, nil, old, 403)
-		call("/account/claim", claim, nil, "", 401)
-		call("/account/claim", M{"id": id, "key": token(32)}, first, "", 403)
-		call("/account/claim", claim, first, "", 200)
-		call("/account/claim", claim, other, "", 403)
 		call("/orders/"+id, nil, second, "", 200)
-		call("/orders/"+id, nil, other, old, 403)
+		call("/orders/"+id, nil, other, "", 403)
 		if !strings.Contains(call("/account", nil, second, "", 200).Body.String(), id) || strings.Contains(call("/account", nil, other, "", 200).Body.String(), id) {
 			t.Fatal("account order isolation")
 		}
-		if gift {
-			call("/spaces/"+id, nil, second, "", 403)
-			call("/spaces/"+id, nil, nil, manager, 200)
-		} else {
-			call("/spaces/"+id, nil, second, "", 200)
+		if i == 2 {
+			call("/orders/"+id+"/delete-space", M{"confirm": "DELETE"}, first, "", 200)
 		}
+	}
+	call("/admin/customers", nil, first, "", 403)
+	call("/admin/customers", M{}, nil, "", 403)
+	tk := env("ADMIN_TOKEN")
+	var list struct {
+		Total int
+		Users []struct {
+			Login                     string
+			Orders, Spaces, Downloads int
+		}
+	}
+	result := call("/admin/customers", M{"query": "TESTER@"}, nil, tk, 200)
+	if json.Unmarshal(result.Body.Bytes(), &list) != nil || list.Total != 1 || len(list.Users) != 1 || list.Users[0].Downloads != 6 || list.Users[0].Spaces != 2 || list.Users[0].Orders != 3 || strings.Contains(result.Body.String(), "password") {
+		t.Fatal("customer search or counts")
+	}
+	if json.Unmarshal(call("/admin/customers", nil, nil, tk, 200).Body.Bytes(), &list) != nil || list.Total != 2 || len(list.Users) != 2 {
+		t.Fatal("customer list")
+	}
+	if !strings.Contains(call("/admin/customers", M{"query": "138 0000"}, nil, tk, 200).Body.String(), "+8613800000000") {
+		t.Fatal("phone filter")
+	}
+	var dash struct{ Customers, Spaces int }
+	if json.Unmarshal(call("/admin/orders", nil, nil, tk, 200).Body.Bytes(), &dash) != nil || dash.Customers != 2 || dash.Spaces != 2 {
+		t.Fatal("dashboard totals")
 	}
 	call("/auth/logout", M{}, second, "", 200)
 	if strings.Contains(call("/account", nil, second, "", 200).Body.String(), "@") {

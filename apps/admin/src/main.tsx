@@ -72,8 +72,21 @@ function AISettings({
               check(e.currentTarget, true);
             }}
           >
+            <label>
+              接口地址（Base URL）
+              <input
+                type="url"
+                required
+                disabled={busy}
+                name="base"
+                defaultValue={data.base}
+                placeholder="https://iapi.si/v1"
+              />
+            </label>
             <p>
-              {data.base} ·
+              更改地址时请重新填写对应密钥。请使用兼容 IAPI 的公网 HTTPS 地址。
+            </p>
+            <p>
               文本生成提示词，图像生成肖像预览，视频生成可选片头。确认造型后仍由腾讯混元建模。
             </p>
             <div>
@@ -120,6 +133,159 @@ function AISettings({
     </article>
   );
 }
+type Buyer = {
+  id: string;
+  login: string;
+  created: string;
+  orders: number;
+  spaces: number;
+  downloads: number;
+  space_ids: string[];
+};
+function CustomerList({
+  api,
+  total,
+  spaces,
+  downloads,
+  show,
+}: {
+  downloads: number;
+  show: (id: string) => void;
+  api: (path: string, body?: unknown) => Promise<Response>;
+  total: number;
+  spaces: number;
+}) {
+  const [expanded, setExpanded] = useState(false),
+    [page, setPage] = useState(0),
+    [query, search] = useState(""),
+    [revision, reload] = useState(0);
+  const [list, setList] = useState<{ total: number; users: Buyer[] }>(),
+    [error, setError] = useState(false);
+  useEffect(() => {
+    if (!expanded) return;
+    let active = true;
+    setError(false);
+    setList(undefined);
+    api("admin/customers", { query, page })
+      .then((r) => r.json())
+      .then((data) => {
+        if (active) setList(data);
+      })
+      .catch(() => {
+        if (active) setError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [expanded, page, query, revision, total, spaces, downloads]);
+  return (
+    <article className="customers">
+      <details onToggle={(e) => setExpanded(e.currentTarget.open)}>
+        <summary>注册用户列表 · {total} 人</summary>
+        <p>
+          按注册时间倒序显示。有效空间按购买人统计，包含已转交的空间，已注销的空间不计入。上方空间总数包含微信小程序订单。累计下载数包括空间管理人和管理员成功下载的文件，注销后保留历史计数。播放与预览不计入。
+        </p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            search(
+              String(new FormData(e.currentTarget).get("query") || "").trim(),
+            );
+            setPage(0);
+            reload((n) => n + 1);
+          }}
+        >
+          <input
+            type="search"
+            aria-label="搜索注册用户"
+            placeholder="邮箱或手机号"
+            name="query"
+            maxLength={254}
+          />
+          <button>搜索</button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.form?.reset();
+              search("");
+              setPage(0);
+              reload((n) => n + 1);
+            }}
+          >
+            重置
+          </button>
+        </form>
+        {error ? (
+          <p role="alert">无法读取用户，请稍后重试。</p>
+        ) : !list ? (
+          <p>正在读取…</p>
+        ) : (
+          <>
+            {list.users.length === 0 ? (
+              <p>没有匹配的注册用户</p>
+            ) : (
+              <div className="user-table">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>注册账号</th>
+                      <th>注册时间</th>
+                      <th>订单数</th>
+                      <th>有效空间数</th>
+                      <th>累计下载数</th>
+                      <th>空间文件</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.users.map((u) => (
+                      <tr key={u.id}>
+                        <td>{u.login}</td>
+                        <td>{new Date(u.created).toLocaleString("zh-CN")}</td>
+                        <td>{u.orders}</td>
+                        <td>{u.spaces}</td>
+                        <td>{u.downloads}</td>
+                        <td>
+                          {u.space_ids?.length
+                            ? u.space_ids.map((id) => (
+                                <button
+                                  title={id}
+                                  key={id}
+                                  onClick={() => show(id)}
+                                >
+                                  …{id.slice(-8)}
+                                </button>
+                              ))
+                            : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p>
+              共 {list.total} 人　{page + 1} /{" "}
+              {Math.max(1, Math.ceil(list.total / 25))} 页
+            </p>
+            {list.total > 25 && (
+              <>
+                <button disabled={page === 0} onClick={() => setPage(page - 1)}>
+                  上一页
+                </button>
+                <button
+                  disabled={(page + 1) * 25 >= list.total}
+                  onClick={() => setPage(page + 1)}
+                >
+                  下一页
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </details>
+    </article>
+  );
+}
 function Admin() {
   const [key, auth] = useState(sessionStorage.getItem("adminKey") || ""),
     [data, set] = useState<any>(),
@@ -134,6 +300,21 @@ function Admin() {
     [saving, setSaving] = useState(false),
     [problem, setProblem] = useState(""),
     [notice, setNotice] = useState("");
+  const [space, setSpace] = useState<{
+    id: string;
+    downloads: number;
+    files: { kind: string; key: string; created: string; storage: string }[];
+  }>();
+  const library = useRef<HTMLDialogElement>(null);
+  async function openSpace(id: string) {
+    try {
+      const data = await (await api("spaces/" + id)).json();
+      setSpace(data);
+      library.current?.showModal();
+    } catch {
+      say("无法加载空间，请刷新后重试。");
+    }
+  }
   const modal = useRef<HTMLDialogElement>(null);
   function startPayment(o: { id: string; price: number; stage: string }) {
     selectOrder(o);
@@ -238,6 +419,10 @@ function Admin() {
       a.download = name;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
+      if (p.startsWith("downloads/")) {
+        setSpace((s) => (s ? { ...s, downloads: s.downloads + 1 } : s));
+        await refresh();
+      }
     } catch (e) {
       say(String(e));
     }
@@ -301,6 +486,10 @@ function Admin() {
       </article>
       <section>
         {[
+          ["注册用户", data.customers],
+          ["有效空间", data.spaces],
+          ["累计下载", data.downloads],
+          ["待同步文件", data.pendingStorage],
           ["开售登记", data.waiting],
           ["近期订单", data.orders.length],
           [
@@ -318,6 +507,47 @@ function Admin() {
           </article>
         ))}
       </section>
+      <CustomerList
+        api={api}
+        total={data.customers}
+        spaces={data.spaces}
+        downloads={data.downloads}
+        show={openSpace}
+      />
+      <dialog
+        ref={library}
+        className="library"
+        aria-label="空间文件"
+        onClose={() => setSpace(undefined)}
+      >
+        <button onClick={() => library.current?.close()}>关闭</button>
+        <h2>空间文件</h2>
+        <p>HTML 与对应 MP4 下载到同一文件夹即可离线播放。</p>
+        <p>
+          订单 {space?.id} · 累计下载 {space?.downloads} 次
+        </p>
+        {space?.files.length === 0 && <p>尚无可下载文件</p>}
+        {space?.files.map((f) => (
+          <div key={f.key}>
+            <button
+              onClick={() => asset("downloads/" + f.key, f.kind + "-" + f.key)}
+            >
+              {f.kind === "video"
+                ? "下载成片"
+                : f.kind === "html"
+                  ? "下载 HTML"
+                  : "下载照片"}
+            </button>{" "}
+            {new Date(f.created).toLocaleString("zh-CN")} ·{" "}
+            {f.storage === "s3"
+              ? "S3 Center"
+              : f.storage === "pending_s3"
+                ? "等待同步"
+                : "私有卷"}
+          </div>
+        ))}
+        <p role="alert">{msg}</p>
+      </dialog>
       <button
         onClick={() => asset("admin/waitlist", "launch-notifications.json")}
       >
@@ -423,8 +653,9 @@ function Admin() {
             　{o.currency.toUpperCase()} {o.price / 100}　{o.style}　铭牌{" "}
             {o.engraving}
             <p className="oid">
+              {o.space_deleted && "回忆空间已注销 · "}
               {o.buyer ||
-                (o.provider === "wechat" ? "微信用户" : "原订单待绑定")}{" "}
+                (o.provider === "wechat" ? "微信用户" : "账号不可用")}{" "}
               · {new Date(o.created).toLocaleString("zh-CN")}
               {o.checkout_id && " · 收银台单号 " + o.checkout_id}
             </p>
@@ -440,6 +671,11 @@ function Admin() {
                 o.checkout_id && (
                   <button onClick={() => startPayment(o)}>手动补单</button>
                 )}
+              {o.downloads != null && !o.space_deleted && (
+                <button onClick={() => openSpace(o.id)}>
+                  空间文件 · 已下载 {o.downloads} 次
+                </button>
+              )}
               {o.model && (
                 <button
                   onClick={() => asset("files/" + o.model, o.id + ".stl")}

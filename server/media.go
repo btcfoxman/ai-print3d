@@ -28,7 +28,7 @@ func link(key string) string {
 	return public() + "/api/v1/files/" + key + "?expires=" + expiry + "&sig=" + sign(key, expiry)
 }
 
-var safeFile = regexp.MustCompile("^[a-f0-9]{40}[.](jpg|mp4|stl|glb)$")
+var safeFile = regexp.MustCompile("^[a-f0-9]{40}[.](jpg|mp4|stl|glb|html)$")
 
 func file(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
@@ -41,20 +41,20 @@ func file(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Missing")
 		return
 	}
+	if kind == "html" {
+		fail(w, 403, "Download only")
+		return
+	}
 	q := r.URL.Query()
 	expiry := q.Get("expires")
 	n, _ := strconv.ParseInt(expiry, 10, 64)
-	signed := n > time.Now().Unix() && same(q.Get("sig"), sign(key, expiry)) && env("ADMIN_TOKEN") != ""
-	if !admin(r) && !signed && (kind == "model" || !permit(r, id, kind == "memory" || kind == "video")) {
+	signed := kind == "preview" && n > time.Now().Unix() && same(q.Get("sig"), sign(key, expiry)) && env("ADMIN_TOKEN") != ""
+	if kind == "video" {
+		signed = canWatch(r, id, key)
+	}
+	if !admin(r) && !signed && (kind == "model" || !permit(r, id, kind == "memory" || kind == "video" || kind == "intro")) {
 		fail(w, 403, "Denied")
 		return
-	}
-	if kind == "video" && signed {
-		var ok bool
-		if db.QueryRow(ctx, "select published=$1 from spaces where id=$2", key, id).Scan(&ok) != nil || !ok {
-			fail(w, 404, "Private")
-			return
-		}
 	}
 	if restore(key) != nil {
 		fail(w, 503, "Media temporarily unavailable")
@@ -63,16 +63,30 @@ func file(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, path(key))
 }
 func storeMedia(id, kind, key string) bool {
-	backend, e := persist(id, key)
+	// Serialize memory writes with closure, including results from in-flight jobs.
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		os.Remove(path(key))
+		return false
+	}
+	defer tx.Rollback(ctx)
+	if kind == "memory" || kind == "intro" || kind == "video" {
+		return storeSpaceFiles(tx, id, kind, key)
+	}
+	backend, e := persist(tx, id, key)
 	if e != nil {
 		os.Remove(path(key))
 		return false
 	}
-	_, e = db.Exec(ctx, "INSERT INTO media(key,oid,kind,backend) VALUES($1,$2,$3,$4)", key, id, kind, backend)
-	if e != nil {
-		os.Remove(path(key))
+	_, e = tx.Exec(ctx, "INSERT INTO media(key,oid,kind,backend) VALUES($1,$2,$3,$4)", key, id, kind, backend)
+	if e != nil || tx.Commit(ctx) != nil {
+		if e != nil {
+			tx.Rollback(ctx)
+			db.Exec(ctx, "INSERT INTO media_deletions(key,backend) VALUES($1,$2) ON CONFLICT DO NOTHING", key, backend)
+		}
+		return false
 	}
-	return e == nil
+	return true
 }
 func normalize(data []byte, key string) bool {
 	cfg, _, e := image.DecodeConfig(bytes.NewReader(data))

@@ -496,3 +496,56 @@ html:lang(zh) h2 {
   display: block;
   margin-top: 16px;
 }
+
+.space-privacy {
+  border-top: 1px solid #dedfd6;
+  margin-top: 26px;
+  padding-top: 12px;
+}
+.space-privacy h3 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.space-privacy .danger,
+.delete-box {
+  color: #983d2b;
+}
+.delete-box {
+  border-radius: 14px;
+  padding: 18px;
+  background: #fff1eb;
+}
+.delete-box .primary {
+  background: #983d2b;
+}
+.viewer {
+  text-align: center;
+  margin: 6vh auto;
+  min-height: 0;
+}
+.memory-icon {
+  display: grid;
+  place-items: center;
+  margin: 0 auto 20px;
+  background: #f3e8db;
+  color: #a4492f;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+}
+.viewer h2 {
+  font-size: 30px;
+}
+.pin-form input {
+  text-align: center;
+  letter-spacing: 0.4em;
+  padding-left: 1.1em;
+  font-size: 22px;
+}
+.pin-form .primary {
+  width: 100%;
+}
+.viewer [role="alert"] {
+  color: #983d2b;
+}

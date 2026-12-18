@@ -68,7 +68,7 @@ func permit(r *http.Request, id string, manager bool) bool {
 	}
 	q := "SELECT owner_hash,coalesce(provider='wechat',false) FROM orders WHERE id=$1"
 	if manager {
-		q = "SELECT manager_hash,coalesce(provider='wechat',false) OR manager_hash<>owner_hash FROM spaces JOIN orders USING(id) WHERE id=$1"
+		q = "SELECT manager_hash,coalesce(provider='wechat',false) OR manager_hash<>owner_hash FROM spaces JOIN orders USING(id) WHERE id=$1 AND deleted_at IS NULL"
 	}
 	var h string
 	var allowToken bool
@@ -94,6 +94,8 @@ func main() {
 			runner(false)
 			return
 		case "scheduler":
+			go purgeMedia()
+			go syncSpaces()
 			schedule()
 			return
 		}
@@ -127,7 +129,8 @@ func routes() http.Handler {
 	m.HandleFunc("POST /auth/login", authenticate)
 	m.HandleFunc("POST /auth/logout", logout)
 	m.HandleFunc("GET /account", myAccount)
-	m.HandleFunc("POST /account/claim", claimLegacy)
+	m.HandleFunc("GET /admin/customers", adminCustomers)
+	m.HandleFunc("POST /admin/customers", adminCustomers)
 	m.HandleFunc("GET /catalog", catalog)
 	m.HandleFunc("GET /admin/launch", catalog)
 	m.HandleFunc("GET /admin/ai", adminAI)
@@ -158,6 +161,7 @@ func routes() http.Handler {
 	m.HandleFunc("POST /orders/{id}/{action}", change)
 	m.HandleFunc("POST /uploads/{id}", upload)
 	m.HandleFunc("GET /files/{key}", file)
+	m.HandleFunc("GET /downloads/{key}", spaceDownload)
 	m.HandleFunc("GET /admin/orders", dashboard)
 	m.HandleFunc("POST /admin/orders/{id}/manual-payment", adminRecovery)
 	m.HandleFunc("GET /admin/waitlist", func(w http.ResponseWriter, r *http.Request) {
@@ -176,6 +180,9 @@ func routes() http.Handler {
 	m.HandleFunc("GET /spaces/{id}", detail)
 	m.HandleFunc("POST /spaces/{id}/{action}", change)
 	m.HandleFunc("GET /v/{code}", view)
+	m.HandleFunc("POST /v/{code}/unlock", view)
+	m.HandleFunc("POST /orders/{id}/space-password", spacePrivacy)
+	m.HandleFunc("POST /orders/{id}/delete-space", spacePrivacy)
 	m.HandleFunc("GET /qr/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !admin(r) {
 			fail(w, 403, "Denied")
@@ -229,12 +236,17 @@ func detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'price',price,'currency',currency,'preview',preview,'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
+	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'price',price,'currency',currency,'preview',preview,'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
 	if mgr {
-		query = `SELECT jsonb_build_object('id',id,'code',code,'draft',draft,'failed',(select state='failed' from jobs where oid=$1 and kind='video' order by jobs.id desc limit 1),'published',published,'busy',exists(select from jobs where oid=$1 and kind='video' and state in ('running','queued')),'admin',$2::boolean) FROM spaces WHERE id=$1`
+		query = `SELECT jsonb_build_object('id',id,'code',code,'locked',view_hash<>'','buyer',$3::boolean,'downloads',downloads,
+ 'files',coalesce((SELECT jsonb_agg(jsonb_build_object('key',m.key,'kind',m.kind,'created',m.created,'storage',m.backend) ORDER BY m.created DESC) FROM media m WHERE m.oid=$1 AND m.kind IN ('memory','video','html')),'[]'),'draft',draft,'failed',(select state='failed' from jobs where oid=$1 and kind='video' order by jobs.id desc limit 1),'published',published,'busy',exists(select from jobs where oid=$1 and kind='video' and state in ('running','queued')),'admin',$2::boolean) FROM spaces WHERE id=$1 AND deleted_at IS NULL`
 	}
 	var data json.RawMessage
-	if db.QueryRow(ctx, query, id, admin(r)).Scan(&data) != nil {
+	args := []any{id, admin(r)}
+	if mgr {
+		args = append(args, !admin(r) && permit(r, id, false))
+	}
+	if db.QueryRow(ctx, query, args...).Scan(&data) != nil {
 		fail(w, 404, "Not found")
 		return
 	}
@@ -246,27 +258,15 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data json.RawMessage
-	e := db.QueryRow(ctx, `SELECT jsonb_build_object('waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
+	e := db.QueryRow(ctx, `SELECT jsonb_build_object('pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
     (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
     (select substr(e.action,length('duplicate-alipay:')+1) from events e where e.oid=o.id and e.action like 'duplicate-alipay:%' order by e.id desc limit 1) as duplicate,
-    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
+    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
 	if e != nil {
 		fail(w, 503, "Database unavailable")
 		return
 	}
 	send(w, data)
-}
-func view(w http.ResponseWriter, r *http.Request) {
-	var key string
-	if db.QueryRow(ctx, "SELECT published FROM spaces WHERE code=$1", r.PathValue("code")).Scan(&key) != nil {
-		fail(w, 404, "Not found")
-		return
-	}
-	if key == "" {
-		send(w, M{"video": ""})
-		return
-	}
-	send(w, M{"video": link(key)})
 }
 
 type actionInput struct {
@@ -320,7 +320,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 	}
 	if mgr {
 		var manager, draft string
-		if tx.QueryRow(ctx, "SELECT manager_hash,draft FROM spaces WHERE id=$1 FOR UPDATE", id).Scan(&manager, &draft) != nil {
+		if tx.QueryRow(ctx, "SELECT manager_hash,draft FROM spaces WHERE id=$1 AND deleted_at IS NULL FOR UPDATE", id).Scan(&manager, &draft) != nil {
 			fail(w, 404, "Not ready")
 			return
 		}
@@ -346,10 +346,10 @@ func change(w http.ResponseWriter, r *http.Request) {
 			if draft == "" || b.Preview != draft {
 				e = conflict
 			} else {
-				_, e = tx.Exec(ctx, "UPDATE spaces SET published=draft WHERE id=$1", id)
+				_, e = tx.Exec(ctx, "UPDATE spaces SET published=draft,view_version=$2 WHERE id=$1", id, token(16))
 			}
 		case "unpublish":
-			_, e = tx.Exec(ctx, "UPDATE spaces SET published='' WHERE id=$1", id)
+			_, e = tx.Exec(ctx, "UPDATE spaces SET published='',view_version=$2 WHERE id=$1", id, token(16))
 		case "transfer":
 			v := token(24)
 			result["token"] = v

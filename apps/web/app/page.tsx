@@ -34,7 +34,6 @@ export default function Home() {
       login: string;
       orders: { id: string; stage: string; created: string }[];
     }>(),
-    [legacy, setLegacy] = useState<string[]>([]),
     [after, setAfter] = useState("orders");
   const login = account?.login;
   const sale = cn ? catalog.alipay : catalog.us;
@@ -52,10 +51,9 @@ export default function Home() {
       localStorage.lang === "zh" ||
         (!localStorage.lang && navigator.language.startsWith("zh")),
     );
-    const old = Object.keys(localStorage)
+    Object.keys(localStorage)
       .filter((k) => /^order-[0-9a-f]{28}$/.test(k))
-      .map((k) => k.slice(6));
-    setLegacy(old);
+      .forEach((k) => localStorage.removeItem(k));
     const [, section, id] = location.pathname.split("/");
     if (section === "orders" && location.hash)
       history.replaceState(null, "", location.pathname + location.search);
@@ -71,9 +69,9 @@ export default function Home() {
           setAccount(a);
           if (first && protectedPage) {
             if (!a.login) {
-              setAfter(old.includes(id) ? "orders" : "return");
+              setAfter("return");
               setDialog("login");
-            } else if (old.includes(id)) setDialog("orders");
+            }
           }
           first = false;
         })
@@ -109,12 +107,6 @@ export default function Home() {
         location.replace("/");
         return;
       }
-      if (action === "/account/claim") {
-        const id = (body as { id: string }).id;
-        localStorage.removeItem("order-" + id);
-        location.assign("/orders/" + id);
-        return;
-      }
       if (after === "return") {
         location.reload();
         return;
@@ -136,10 +128,6 @@ export default function Home() {
         login_failed: t(
           "Check your email or phone and password.",
           "账号或密码错误，请重试。",
-        ),
-        Denied: t(
-          "This order cannot be linked. Contact support.",
-          "无法绑定此订单，请联系客服。",
         ),
         cookies: t(
           "Allow cookies and try again.",
@@ -230,9 +218,7 @@ export default function Home() {
             <button
               className="primary"
               onClick={() => {
-                setAfter(
-                  legacy.includes(path.split("/")[2]) ? "orders" : "return",
-                );
+                setAfter("return");
                 open("login");
               }}
             >
@@ -367,8 +353,8 @@ export default function Home() {
                   ScanLine,
                   "Give a memory",
                   "赠送一段回忆",
-                  "Make a short film with 5–15 pictures. Publish when you’re ready to share it with anyone who scans the base.",
-                  "用 5–15 张照片合成短片。发布后，持码人扫码即可观看。",
+                  "Make a short film with 5–15 pictures. Publish when ready and choose whether viewers need a password.",
+                  "用 5–15 张照片合成短片。发布后可扫码观看，支持设置 6 位查看密码。",
                 ],
               ].map(([Icon, a, b, c, d]: any, i) => (
                 <article key={a}>
@@ -399,8 +385,8 @@ export default function Home() {
               [
                 "Who can watch my video?",
                 "谁可以观看视频？",
-                "Only you manage the film until you transfer control. Publishing makes the film visible to anyone with the link. You can unpublish it at any time.",
-                "购买人拥有管理权，可主动转交。发布后持链接者都能观看，随时可以取消发布。",
+                "Anyone with the QR code can watch a published film unless you set a six-digit password. Even after transferring content management, the purchaser can change the password or permanently delete the space.",
+                "发布后持码人可观看。购买人可设置 6 位查看密码，转交内容管理权后仍可修改密码或永久注销空间。",
               ],
               [
                 "What happens to my photos?",
@@ -536,7 +522,6 @@ export default function Home() {
                   </button>
                 </p>
                 {account?.orders.length === 0 &&
-                  !legacy.length &&
                   t("No orders yet.", "暂无订单。")}
                 {account?.orders.map(({ id, stage, created }) => (
                   <a className="order-entry" key={id} href={"/orders/" + id}>
@@ -548,31 +533,6 @@ export default function Home() {
                     <small>{id}</small>
                   </a>
                 ))}
-                {legacy.length > 0 && (
-                  <>
-                    <p>
-                      {t(
-                        "Orders from this browser can be linked to this account once. Check your login before proceeding.",
-                        "本机有注册前的订单。请确认上方账号，绑定后仅该账号可管理对应订单。",
-                      )}
-                    </p>
-                    {legacy.map((id) => (
-                      <button
-                        className="outline"
-                        key={id}
-                        disabled={busy}
-                        onClick={() =>
-                          accountAction("/account/claim", {
-                            id,
-                            key: localStorage.getItem("order-" + id),
-                          })
-                        }
-                      >
-                        {t("Link order", "绑定原订单")} · …{id.slice(-8)}
-                      </button>
-                    ))}
-                  </>
-                )}
                 <p role="alert">{msg}</p>
               </>
             ) : dialog === "thanks" ? (

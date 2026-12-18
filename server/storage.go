@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/jackc/pgx/v5"
 	"github.com/tencentyun/cos-go-sdk-v5"
 	"io"
 	"mime"
@@ -18,12 +19,14 @@ import (
 type signedRequest struct {
 	Method, URL string
 	Headers     http.Header
+	Expires     time.Time `json:"expires_at"`
 }
 type grant struct {
-	ID, Status      string
-	Logical         string `json:"logical_key"`
-	Size            int64  `json:"declared_bytes"`
-	Upload, Request signedRequest
+	ID, Status, Bucket, Key string
+	ObjectSize              int64  `json:"size_bytes"`
+	Logical                 string `json:"logical_key"`
+	Size                    int64  `json:"declared_bytes"`
+	Upload, Request         signedRequest
 }
 
 var storageErr = errors.New("private storage unavailable")
@@ -51,6 +54,9 @@ func control(method, route, key string, payload M) (g grant, err error) {
 		return g, storageErr
 	}
 	defer res.Body.Close()
+	if res.StatusCode == 404 && route == "/v1/objects/delete" {
+		return g, nil
+	}
 	if res.StatusCode/100 != 2 {
 		return g, storageErr
 	}
@@ -59,7 +65,14 @@ func control(method, route, key string, payload M) (g grant, err error) {
 	}
 	return g, json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&g)
 }
-func s3Put(key string) error {
+func validGrant(s signedRequest, method string) bool {
+	u, e := url.Parse(s.URL)
+	return e == nil && u.Scheme == "https" && u.User == nil && u.Hostname() != "" && s.Method == method && s.Expires.After(time.Now().Add(10*time.Second))
+}
+
+var abortedUpload = errors.New("upload aborted")
+
+func s3Put(key, bucket, name, idem string) error {
 	f, e := os.Open(path(key))
 	if e != nil {
 		return e
@@ -69,18 +82,22 @@ func s3Put(key string) error {
 	if e != nil || info.Size() > 256<<20 {
 		return storageErr
 	}
-	bucket := env("S3_CENTER_BUCKET")
-	name := "ai-print3d/" + key
+	if bucket == "" || !strings.HasPrefix(name, "ai-print3d/") {
+		return storageErr
+	}
 	typ := mime.TypeByExtension(filepath.Ext(key))
 	if typ == "" {
 		typ = "application/octet-stream"
 	}
-	g, e := control("POST", "/v1/uploads", hash(key), M{"bucket": bucket, "key": name, "size": info.Size(), "content_type": typ})
+	g, e := control("POST", "/v1/uploads", idem, M{"bucket": bucket, "key": name, "size": info.Size(), "content_type": typ})
 	if e != nil || g.ID == "" || g.Size != info.Size() {
 		return storageErr
 	}
-	if g.Status != "committed" {
-		if g.Upload.Method != "PUT" || !strings.HasPrefix(g.Upload.URL, "https://") {
+	route := "/v1/uploads/" + url.PathEscape(g.ID)
+	if g.Status == "committed" {
+		g, e = control("GET", route, "", nil)
+	} else {
+		if !validGrant(g.Upload, "PUT") {
 			return storageErr
 		}
 		r, e := http.NewRequest("PUT", g.Upload.URL, f)
@@ -93,9 +110,10 @@ func s3Put(key string) error {
 		if e == nil {
 			res.Body.Close()
 		}
-		route := "/v1/uploads/" + url.PathEscape(g.ID)
 		if e != nil || res.StatusCode/100 != 2 {
-			control("DELETE", route, "", nil)
+			if _, e := control("DELETE", route, "", nil); e == nil {
+				return abortedUpload
+			}
 			return storageErr
 		}
 		for i := 0; i < 3; i++ {
@@ -120,9 +138,9 @@ func chinaStorage() (*cos.Client, error) {
 }
 
 // Local files are normalized first. The original filename is never used as a key.
-func persist(id, key string) (string, error) {
+func persist(tx pgx.Tx, id, key string) (string, error) {
 	var region string
-	if db.QueryRow(ctx, "SELECT region FROM orders WHERE id=$1", id).Scan(&region) != nil {
+	if tx.QueryRow(ctx, "SELECT region FROM orders WHERE id=$1", id).Scan(&region) != nil {
 		return "", storageErr
 	}
 	if region == "cn" && env("COS_URL") != "" {
@@ -134,7 +152,7 @@ func persist(id, key string) (string, error) {
 		return "cos", e
 	}
 	if region == "us" && env("S3_CENTER_API") != "" {
-		return "s3", s3Put(key)
+		return "s3", s3Put(key, env("S3_CENTER_BUCKET"), "ai-print3d/"+key, hash(key))
 	}
 	return "disk", nil
 }
@@ -145,8 +163,8 @@ func restore(key string) error {
 	if _, e := os.Stat(path(key)); e == nil {
 		return nil
 	}
-	var backend string
-	if db.QueryRow(ctx, "SELECT backend FROM media WHERE key=$1", key).Scan(&backend) != nil {
+	var backend, bucket, name string
+	if db.QueryRow(ctx, "SELECT backend,bucket,object_key FROM media WHERE key=$1", key).Scan(&backend, &bucket, &name) != nil {
 		return storageErr
 	}
 	temp := path(key) + "." + token(8)
@@ -161,8 +179,14 @@ func restore(key string) error {
 			return storageErr
 		}
 	case "s3":
-		g, e := control("POST", "/v1/objects/presign", "", M{"bucket": env("S3_CENTER_BUCKET"), "key": "ai-print3d/" + key, "method": "GET", "expires_seconds": 300})
-		if e != nil || g.Request.Method != "GET" || !strings.HasPrefix(g.Request.URL, "https://") {
+		if bucket == "" {
+			bucket = env("S3_CENTER_BUCKET")
+		}
+		if name == "" {
+			name = "ai-print3d/" + key
+		}
+		g, e := control("POST", "/v1/objects/presign", "", M{"bucket": bucket, "key": name, "method": "GET", "expires_seconds": 300})
+		if e != nil || !validGrant(g.Request, "GET") || g.Bucket != bucket || g.Key != name || g.ObjectSize <= 0 || g.ObjectSize > 256<<20 {
 			return storageErr
 		}
 		r, e := http.NewRequest("GET", g.Request.URL, nil)
@@ -184,11 +208,19 @@ func restore(key string) error {
 		}
 		n, e := io.Copy(f, io.LimitReader(res.Body, (256<<20)+1))
 		f.Close()
-		if e != nil || n == 0 || n > 256<<20 {
+		if e != nil || n != g.ObjectSize {
 			return storageErr
 		}
 	default:
 		return storageErr
 	}
-	return os.Rename(temp, path(key))
+	if e := os.Rename(temp, path(key)); e != nil {
+		return e
+	}
+	var present bool
+	if e := db.QueryRow(ctx, "SELECT exists(SELECT FROM media WHERE key=$1)", key).Scan(&present); e != nil || !present {
+		os.Remove(path(key))
+		return storageErr
+	}
+	return nil
 }

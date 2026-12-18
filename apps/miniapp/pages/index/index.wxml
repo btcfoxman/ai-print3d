@@ -13,7 +13,22 @@
 <block wx:if="{{stage==='pending'}}"><view>正在确认付款，已付款请勿重复下单。未付款约 32 分钟后自动关单。</view><t-button block bind:tap="closeCheckout">关闭未付款订单</t-button></block>
 <t-button wx:if="{{stage==='paid'||stage==='preview'||stage==='paused'}}" bind:tap="cancelOrder">申请取消订单</t-button>
 <view wx:if="{{order.tracking}}">物流单号 {{order.tracking}}</view>
-<block wx:if="{{stage!=='pending' && stage!=='refund_review' && stage!=='refunded'}}"><view class="sub"><switch data-k="aiIntro" checked="{{aiIntro}}" bindchange="change"/>添加 5 秒 AI 花开片头，仅向 IAPI 发送文字。</view><t-button block data-kind="memory" bind:tap="upload">上传 5–15 张回忆照片</t-button><t-button block bind:tap="film">查看合成短片</t-button>
+<view wx:if="{{order.space.deleted}}" class="sub">回忆空间已永久注销，扫码仅显示注销提示。</view>
+<block wx:elif="{{order.space}}">
+<view class="sub">回忆空间隐私 · {{order.space.locked?'已加密，扫码须输入密码':'未加密'}}</view>
+<block wx:if="{{editing}}">
+<input type="number" password maxlength="6" placeholder="6 位数字查看密码" value="{{pin}}" data-k="pin" bindinput="change"/>
+<input type="number" password maxlength="6" placeholder="再次输入密码" value="{{repeat}}" data-k="repeat" bindinput="change"/>
+<t-button block theme="primary" data-action="set" bind:tap="privacy">保存密码</t-button>
+<t-button block bind:tap="togglePin">返回</t-button>
+</block>
+<block wx:else><t-button block bind:tap="togglePin">{{order.space.locked?'修改密码':'设置查看密码'}}</t-button>
+<t-button wx:if="{{order.space.locked}}" block data-action="clear" bind:tap="privacy">取消查看密码</t-button>
+<t-button block theme="danger" variant="text" data-action="delete" bind:tap="privacy">注销回忆空间</t-button></block>
+</block>
+<block wx:if="{{order.space.managed && !order.space.deleted && stage!=='refund_review' && stage!=='refunded'}}"><view class="sub"><switch data-k="aiIntro" checked="{{aiIntro}}" bindchange="change"/>添加 5 秒 AI 花开片头，仅向 IAPI 发送文字。</view><t-button block data-kind="memory" bind:tap="upload">上传 5–15 张回忆照片</t-button><t-button block bind:tap="film">查看合成短片</t-button>
+<t-button block bind:tap="listFiles">下载空间照片与成片</t-button>
+<t-button wx:for="{{files}}" wx:key="key" block data-index="{{index}}" disabled="{{saving}}" bind:tap="saveFile">保存{{item.kind==='video'?'成片':'照片'}} {{index+1}} 到相册</t-button>
 <t-button block data-action="unpublish" bind:tap="spaceAction">取消发布</t-button>
 <t-button block bind:tap="transfer">复制管理权转交链接</t-button>
 <t-button block data-action="revoke" bind:tap="spaceAction">撤销待接受的转交</t-button></block></block></block>
@@ -23,5 +38,7 @@
 <t-button wx:for="{{list}}" wx:key="id" block data-id="{{item.id}}" bind:tap="restoreOrder">{{item.id}} · {{item.stage}}</t-button>
 </block>
 <view wx:if="{{support}}" class="sub">客服邮箱 {{support}}</view>
-<video wx:if="{{video}}" src="{{video}}" controls/><view wx:elif="{{viewer}}">回忆尚未发布</view>
-<t-button wx:if="{{draft}}" theme="primary" block bind:tap="publish">发布给所有持码人观看</t-button></view>
+<view wx:if="{{viewer && deleted}}" class="sub">购买人已永久注销此回忆空间，内容已删除。感谢你的到访。</view>
+<block wx:elif="{{viewer && locked}}"><view class="sub">这段回忆已加密，请输入购买人分享的查看密码。</view><input type="number" password maxlength="6" placeholder="6 位数字查看密码" value="{{pin}}" data-k="pin" bindinput="change"/><t-button block theme="primary" loading="{{unlocking}}" bind:tap="unlock">查看回忆</t-button></block>
+<video wx:elif="{{video}}" src="{{video}}" controls/><view wx:elif="{{viewer}}">回忆尚未发布</view>
+<t-button wx:if="{{draft}}" theme="primary" block bind:tap="publish">{{order.space.locked?'发布并保留密码保护':'发布给所有持码人观看'}}</t-button></view>

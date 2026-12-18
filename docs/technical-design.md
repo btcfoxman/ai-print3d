@@ -6,14 +6,14 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 
 ## HTTP 行为
 
-请求基址为 `/api/v1`。独立站使用邮箱或手机号与密码注册登录，服务端校验 30 天有效的 HttpOnly 会话。暂未接入短信或邮件验证，联系方式只作账号名。网页支付必须先登录，微信小程序通过服务端换取 OpenID 确定买家。仅小程序、已转交的空间和运维接口使用 Bearer 凭证。
+请求基址为 `/api/v1`。独立站使用邮箱或手机号与密码注册登录，服务端校验 30 天有效的 HttpOnly 会话。暂未接入短信或邮件验证，联系方式只作账号名。网页支付必须先登录，微信小程序通过服务端换取 OpenID 确定买家。小程序、已转交的空间、受保护视频播放和运维接口使用 Bearer 凭证。
 
 |请求|作用|
 |---|---|
 |GET /catalog，POST /waitlist|查询开售状态，按邮箱去重登记|
 |POST /auth/register、/auth/login、/auth/logout|注册和登录提交 login、password。退出使当前会话失效|
-|GET /account、POST /account/claim|查询本人订单。历史网页订单用原浏览器 id 和 key 登录后一次性绑定，保持已转交的空间权限|
-|GET 或 POST /admin/ai|查看配置，提交 text、image、video 和可选 key 验证模型权限。save 为 true 时保存|
+|GET /account|查询本人订单|
+|GET 或 POST /admin/ai|查看配置，提交 base、text、image、video 和可选 key 验证模型权限。save 为 true 时保存|
 |POST /orders|提交 `region` 为 us 或 cn。国内独立站指定 provider=alipay，delivery 包含 name、phone、state（如浙江）、city 和 street。小程序使用登录 code 和收件信息。美国传入 delivery 对象，包含 name、street、city、state 和 zip，限定连续 48 州。返回订单 id 和结账 URL。微信小程序返回订单凭证和支付参数|
 |POST /orders/{id}/close-checkout|核对支付渠道后关闭未付订单。支付状态不确定时保留名额|
 |POST /wechat/orders|使用新 wx.login code 查询本人订单，附带 id 时重置对应购买凭证，不改变受赠人权限|
@@ -28,7 +28,11 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 |POST /orders/{id}/{action}|管理员执行审核、开打、完工、清床、质检绑码和发货|
 |GET /spaces/{id}|取得草稿与发布版本|
 |POST /spaces/{id}/{action}|支持 videos、publish、unpublish、transfer、revoke、accept|
-|GET /v/{code}|只返回已发布视频的临时观看地址|
+|GET /v/{code}、POST /v/{code}/unlock|扫码读取状态。已加密时提交 6 位数字 password，凭短期票据访问已发布视频。连续输错 8 次暂停至本轮 5 分钟结束|
+|POST /orders/{id}/space-password|仅购买人可设置 password 或传 disable=true 取消，修改后旧票据失效|
+|POST /orders/{id}/delete-space|仅购买人传 confirm=DELETE 永久注销。清除空间素材、草稿、授权和任务，保留注销标记、二维码、历史计数和独立的生产订单|
+|GET /downloads/{key}|仅管理人和管理员可下载空间照片、视频和离线 HTML。成功发送完整文件后计一次，预览和播放不计|
+|GET 或 POST /admin/customers|后台按注册时间查询用户、订单数、有效空间和历史下载数。POST 支持 query 和从 0 开始的 page，每页 25 人|
 |GET /files/{key} 或 /qr/{id}|按权限访问素材或下载贴片图|
 
 ## 生成与存储
@@ -37,7 +41,9 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 
 腾讯云 TokenHub 负责 [Hy3D 3.6](https://cloud.tencent.com/document/product/1823/141364)。图生 3D 使用已确认彩图、Geometry、50 万目标面数、STL 输出。先保存供应商任务 ID，恢复时沿用现有 ID。单色对比通过前端滤镜呈现。独立 FFmpeg 任务把 5–15 张照片合成为 1080×1920 静音短片。管理人主动发布前没有公开播放地址。
 
-本地私有卷保存处理后的文件。配置 COS 后大陆订单同步至私有桶。配置 S3 Center 后美国订单通过控制 API 分配直传地址，Worker 或 API 服务将处理完成的文件直接发给上游，确认 committed 状态、对象名及大小。缓存丢失时重新申请签名读取。凭据只在服务端。此版不支持大于 256 MiB 的文件或原始浏览器直传。
+回忆空间的照片、片头、成片及配套 HTML 先落私有卷，再由 Scheduler 根据数据库队列同步至 S3 Center。配置 `S3_CENTER_API`、`S3_CENTER_TOKEN`、`S3_CENTER_BUCKET=assets`，令牌仅限 `ai-print3d/` 前缀及上传、读取、删除。各地区共用该流程。私有卷保留缓存，缓存缺失时由服务端申请 GET 临时授权，校验桶、对象键及字节数。注销立即撤销访问并异步清理本地和远端文件。失败自动重试。保护策略不能撤回已下载的文件或历史备份。
+
+单文件上限 256 MiB。印制用肖像、确认稿和 STL 独立存放，国内仍使用原有私有卷或 COS。
 
 ## 开售前验收
 

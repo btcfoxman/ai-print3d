@@ -32,3 +32,19 @@ CREATE TABLE IF NOT EXISTS ai_settings(
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), text_model text NOT NULL,
  image_model text NOT NULL, video_model text NOT NULL, secret bytea);
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS failure text NOT NULL DEFAULT '';
+ALTER TABLE spaces ADD COLUMN IF NOT EXISTS view_hash text NOT NULL DEFAULT '';
+ALTER TABLE spaces ADD COLUMN IF NOT EXISTS view_version text NOT NULL DEFAULT '';
+ALTER TABLE spaces ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE spaces ADD COLUMN IF NOT EXISTS attempt_until timestamptz;
+ALTER TABLE spaces ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+CREATE TABLE IF NOT EXISTS media_deletions(
+ key text PRIMARY KEY, backend text NOT NULL, retry_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS base_url text NOT NULL DEFAULT 'https://iapi.si/v1';
+ALTER TABLE spaces ADD COLUMN IF NOT EXISTS downloads bigint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS space_media ON media(oid,kind,created DESC);
+ALTER TABLE media ADD COLUMN IF NOT EXISTS bucket text NOT NULL DEFAULT '';
+ALTER TABLE media ADD COLUMN IF NOT EXISTS object_key text NOT NULL DEFAULT '';
+ALTER TABLE media ADD COLUMN IF NOT EXISTS retry_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE media ADD COLUMN IF NOT EXISTS upload_attempt integer NOT NULL DEFAULT 0;
+ALTER TABLE media_deletions ADD COLUMN IF NOT EXISTS bucket text NOT NULL DEFAULT '';
+ALTER TABLE media_deletions ADD COLUMN IF NOT EXISTS object_key text NOT NULL DEFAULT '';

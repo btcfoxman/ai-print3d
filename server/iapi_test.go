@@ -46,7 +46,7 @@ func TestGenerationPipeline(t *testing.T) {
 	defer func() { aiClient = previous }()
 	videoCalls := 0
 	aiClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host != "iapi.si" || r.Header.Get("Authorization") != "Bearer mock-new-key" {
+		if r.URL.Host != "models.example.org" || r.Header.Get("Authorization") != "Bearer mock-new-key" {
 			t.Fatal("unexpected endpoint or key")
 		}
 		w := httptest.NewRecorder()
@@ -84,7 +84,7 @@ func TestGenerationPipeline(t *testing.T) {
 		return w.Result(), nil
 	})}
 	adminCall := func(key string, want int) {
-		r := httptest.NewRequest("POST", "/admin/ai", strings.NewReader(`{"save":true,"key":"mock-new-key","text":"gpt-5.6-terra","image":"nano-banana-3","video":"omni-flash-1.2"}`))
+		r := httptest.NewRequest("POST", "/admin/ai", strings.NewReader(`{"save":true,"base":"https://models.example.org/v1/","key":"mock-new-key","text":"gpt-5.6-terra","image":"nano-banana-3","video":"omni-flash-1.2"}`))
 		r.Header.Set("Authorization", "Bearer "+key)
 		w := httptest.NewRecorder()
 		routes().ServeHTTP(w, r)
@@ -96,6 +96,9 @@ func TestGenerationPipeline(t *testing.T) {
 	adminCall(env("ADMIN_TOKEN"), 200)
 	id := token(14)
 	if _, e := db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,provider,stage) VALUES($1,'test','cn',8900,'cny','alipay','drawing')", id); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := db.Exec(ctx, "INSERT INTO spaces(id,manager_hash) VALUES($1,'test')", id); e != nil {
 		t.Fatal(e)
 	}
 	j := job{Oid: id, Kind: "preview", Input: actionInput{Style: "clay", Photos: []string{photo}}}
@@ -131,5 +134,21 @@ func TestGenerationPipeline(t *testing.T) {
 		if _, e = j.process(); e != nil {
 			t.Fatal("montage", e)
 		}
+	}
+}
+
+func TestModelBaseAddress(t *testing.T) {
+	checkoutDatabase(t)
+	for _, raw := range []string{"http://models.example.org/v1", "https://127.0.0.1", "https://10.1.1.2", "https://100.100.100.200", "https://user:pwd@site.test/v1", "https://site.test/v1?x=y", "https://example.org:22"} {
+		if _, e := baseURL(raw); e == nil {
+			t.Fatal("unsafe model URL")
+		}
+	}
+	r := httptest.NewRequest("POST", "/admin/ai", strings.NewReader(`{"base":"https://new.example.org/v1"}`))
+	r.Header.Set("Authorization", "Bearer "+env("ADMIN_TOKEN"))
+	w := httptest.NewRecorder()
+	routes().ServeHTTP(w, r)
+	if w.Code != 400 {
+		t.Fatal("old secret reused after endpoint change")
 	}
 }

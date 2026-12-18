@@ -158,37 +158,41 @@ func myAccount(w http.ResponseWriter, r *http.Request) {
 	send(w, M{"login": a.Login, "orders": data})
 }
 
-// Old browsers hold a random pre-account credential. Bind it once, without
-// touching a gift recipient's separately transferred management rights.
-func claimLegacy(w http.ResponseWriter, r *http.Request) {
-	a := current(r)
-	if a.ID == "" {
-		fail(w, 401, "login_required")
+// Use the request body for search terms so contact details stay out of access logs.
+func adminCustomers(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
 		return
 	}
-	var b struct{ ID, Key string }
-	if !input(w, r, &b) {
+	var b struct {
+		Query string
+		Page  int
+	}
+	if r.Method == "POST" && !input(w, r, &b) {
 		return
 	}
-	if len(b.ID) != 28 || len(b.Key) != 64 {
-		fail(w, 400, "Invalid order")
+	q := strings.ToLower(strings.TrimSpace(b.Query))
+	if len(q) > 254 || b.Page < 0 || b.Page > 1000000 {
+		fail(w, 400, "Invalid page or filter")
 		return
 	}
-	tx, err := db.Begin(ctx)
+	if !strings.Contains(q, "@") {
+		q = strings.NewReplacer(" ", "", "-", "", "(", "", ")", "").Replace(q)
+	}
+	var data json.RawMessage
+	err := db.QueryRow(ctx, `WITH matched AS (
+ SELECT id,login,created FROM customers WHERE strpos(login,$1)>0
+ ), paged AS (SELECT * FROM matched ORDER BY created DESC,id LIMIT 25 OFFSET $2)
+ SELECT jsonb_build_object('total',(SELECT count(*) FROM matched),
+ 'users',coalesce((SELECT jsonb_agg(t ORDER BY t.created DESC,t.id) FROM (
+ SELECT p.id,p.login,p.created,count(o.id) AS orders,count(s.id) FILTER(WHERE s.deleted_at IS NULL) AS spaces,coalesce(sum(s.downloads),0) AS downloads,
+ coalesce(jsonb_agg(s.id ORDER BY o.created DESC) FILTER(WHERE s.id IS NOT NULL AND s.deleted_at IS NULL),'[]') AS space_ids
+ FROM paged p LEFT JOIN orders o ON o.owner_hash='account:'||p.id
+ LEFT JOIN spaces s ON s.id=o.id
+ GROUP BY p.id,p.login,p.created)t),'[]'))`, q, b.Page*25).Scan(&data)
 	if err != nil {
 		fail(w, 503, "Unavailable")
 		return
 	}
-	defer tx.Rollback(ctx)
-	old := hash(b.Key)
-	tag, err := tx.Exec(ctx, `UPDATE orders SET owner_hash=$2 WHERE id=$1 AND owner_hash=$3 AND provider IN ('stripe','alipay')`, b.ID, a.owner(), old)
-	if err != nil || tag.RowsAffected() != 1 {
-		fail(w, 403, "Denied")
-		return
-	}
-	if _, err = tx.Exec(ctx, "UPDATE spaces SET manager_hash=$2 WHERE id=$1 AND manager_hash=$3", b.ID, a.owner(), old); err != nil || event(tx, b.ID, "account_claim") != nil || tx.Commit(ctx) != nil {
-		fail(w, 503, "Unavailable")
-		return
-	}
-	send(w, M{"ok": true})
+	send(w, data)
 }
