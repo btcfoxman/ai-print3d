@@ -154,3 +154,23 @@ strong {
 h2 {
   margin-top: 42px;
 }
+
+summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.models {
+  padding: 0;
+  max-width: none;
+  margin: 16px 0 0;
+  border: 0;
+}
+.models div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 12px;
+}
+.models button {
+  width: auto;
+  margin-right: 12px;
+}

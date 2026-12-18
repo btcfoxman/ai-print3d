@@ -38,6 +38,11 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Unsupported payment channel")
 		return
 	}
+	owner := current(r).owner()
+	if b.Provider != "wechat" && owner == "" {
+		fail(w, 401, "login_required")
+		return
+	}
 	if !enabled(channel) {
 		fail(w, 503, "Pilot checkout is closed")
 		return
@@ -71,6 +76,7 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			buyer = hash(payer)
+			owner = hash(key)
 		}
 	}
 	tx, err := db.Begin(ctx)
@@ -91,12 +97,15 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Daily capacity reached")
 		return
 	}
-	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until,wx_buyer,provider) VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,''),$9)", id, hash(key), b.Region, price, currency, ship, deadline, buyer, b.Provider)
+	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until,wx_buyer,provider) VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,''),$9)", id, owner, b.Region, price, currency, ship, deadline, buyer, b.Provider)
 	if err != nil || tx.Commit(ctx) != nil {
 		fail(w, 503, "Unavailable")
 		return
 	}
-	result := M{"id": id, "key": key}
+	result := M{"id": id}
+	if b.Provider == "wechat" {
+		result["key"] = key
+	}
 	if b.Region == "us" {
 		form := url.Values{"mode": {"payment"}, "client_reference_id": {id}, "success_url": {public() + "/orders/" + id}, "cancel_url": {public() + "/orders/" + id}, "line_items[0][quantity]": {"1"}, "line_items[0][price_data][unit_amount]": {"4999"}, "line_items[0][price_data][currency]": {"usd"}, "line_items[0][price_data][product_data][name]": {"Solo • 12 cm custom sculpture"}, "expires_at": {strconv.FormatInt(deadline.Unix(), 10)}, "payment_method_types[]": {"card"}}
 		req, _ := http.NewRequest("POST", "https://api.stripe.com/v1/checkout/sessions", strings.NewReader(form.Encode()))
@@ -145,8 +154,11 @@ func wechatLogin(code string) string {
 		return ""
 	}
 	defer resp.Body.Close()
-	var payer struct{ Openid string }
-	if json.NewDecoder(resp.Body).Decode(&payer) != nil || payer.Openid == "" {
+	var payer struct {
+		Openid  string
+		Errcode int
+	}
+	if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&payer) != nil || payer.Errcode != 0 || strings.TrimSpace(payer.Openid) == "" {
 		return ""
 	}
 	return payer.Openid

@@ -1,0 +1,129 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestGenerationPipeline(t *testing.T) {
+	checkoutDatabase(t)
+	t.Setenv("MEDIA_DIR", t.TempDir())
+	t.Setenv("COS_URL", "")
+	var pic bytes.Buffer
+	if e := jpeg.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 320, 320)), nil); e != nil {
+		t.Fatal(e)
+	}
+	photo := token(20) + ".jpg"
+	if !normalize(pic.Bytes(), photo) {
+		t.Fatal("fixture")
+	}
+	var video []byte
+	_, fferr := exec.LookPath("ffmpeg")
+	if fferr == nil {
+		src := path("clip.mp4")
+		if e := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=white:s=320x240:d=1", "-c:v", "libx264", src).Run(); e != nil {
+			t.Fatal(e)
+		}
+		video, _ = os.ReadFile(src)
+	} else {
+		video = make([]byte, 600)
+	}
+	previous := aiClient
+	defer func() { aiClient = previous }()
+	videoCalls := 0
+	aiClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "iapi.si" || r.Header.Get("Authorization") != "Bearer mock-new-key" {
+			t.Fatal("unexpected endpoint or key")
+		}
+		w := httptest.NewRecorder()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/models":
+			send(w, M{"data": []M{{"id": "gpt-5.6-terra"}, {"id": "nano-banana-3"}, {"id": "omni-flash-1.2"}}})
+		case "POST /v1/chat/completions":
+			if field(decodePay(r.Body), "model") != "gpt-5.6-terra" {
+				t.Fatal("text model")
+			}
+			send(w, M{"choices": []M{{"message": M{"content": "studio lighting"}}}})
+		case "POST /v1/images/edits":
+			file, meta, err := r.FormFile("image")
+			if err != nil {
+				t.Fatal(err)
+			}
+			file.Close()
+			if meta.Header.Get("Content-Type") != "image/jpeg" || r.FormValue("model") != "nano-banana-3" || !strings.Contains(r.FormValue("prompt"), "studio lighting") {
+				t.Fatal("image request")
+			}
+			send(w, M{"data": []M{{"b64_json": base64.StdEncoding.EncodeToString(pic.Bytes())}}})
+		case "POST /v1/videos":
+			videoCalls++
+			if field(decodePay(r.Body), "model") != "omni-flash-1.2" {
+				t.Fatal("video model")
+			}
+			send(w, M{"id": "task-1"})
+		case "GET /v1/videos/task-1":
+			send(w, M{"status": "completed"})
+		case "GET /v1/videos/task-1/content":
+			w.Write(video)
+		default:
+			t.Fatal("unexpected path")
+		}
+		return w.Result(), nil
+	})}
+	adminCall := func(key string, want int) {
+		r := httptest.NewRequest("POST", "/admin/ai", strings.NewReader(`{"save":true,"key":"mock-new-key","text":"gpt-5.6-terra","image":"nano-banana-3","video":"omni-flash-1.2"}`))
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		routes().ServeHTTP(w, r)
+		if w.Code != want || strings.Contains(w.Body.String(), "mock-new-key") {
+			t.Fatal("admin AI authorization or secret handling", w.Code)
+		}
+	}
+	adminCall("bad", 403)
+	adminCall(env("ADMIN_TOKEN"), 200)
+	id := token(14)
+	if _, e := db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,provider,stage) VALUES($1,'test','cn',8900,'cny','alipay','drawing')", id); e != nil {
+		t.Fatal(e)
+	}
+	j := job{Oid: id, Kind: "preview", Input: actionInput{Style: "clay", Photos: []string{photo}}}
+	start := func() {
+		if e := db.QueryRow(ctx, "INSERT INTO jobs(oid,kind,payload,state) VALUES($1,$2,$3,'running') RETURNING id", id, j.Kind, j.Input).Scan(&j.ID); e != nil {
+			t.Fatal(e)
+		}
+	}
+	start()
+	result, e := j.process()
+	if e != nil || result == "" || restore(result) != nil || !j.complete(result, true) {
+		t.Fatal("preview failed", e)
+	}
+	start()
+	if _, e = db.Exec(ctx, "UPDATE orders SET stage='drawing' WHERE id=$1", id); e != nil || !j.complete("", false) {
+		t.Fatal("failure handling")
+	}
+	var ok bool
+	if db.QueryRow(ctx, "SELECT stage='preview' AND preview=$2 AND draws=1 FROM orders WHERE id=$1", id, result).Scan(&ok) != nil || !ok {
+		t.Fatal("failed redraw lost original or spent attempt")
+	}
+	j.Kind = "video"
+	j.Input.AIIntro = true
+	j.Input.Photos = []string{photo, photo, photo, photo, photo}
+	start()
+	if _, e = j.opening(); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = j.opening(); e != nil || videoCalls != 1 {
+		t.Fatal("duplicate video")
+	}
+	if fferr == nil {
+		if _, e = j.process(); e != nil {
+			t.Fatal("montage", e)
+		}
+	}
+}

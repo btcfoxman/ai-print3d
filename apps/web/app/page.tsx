@@ -16,7 +16,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import MainlandAddress from "./mainland-address";
-import Studio, { request } from "./studio";
+import Studio, { request, stages } from "./studio";
 export default function Home() {
   const [cn, setCn] = useState(false),
     [path, setPath] = useState("/"),
@@ -30,7 +30,13 @@ export default function Home() {
     }),
     [msg, setMsg] = useState(""),
     [busy, setBusy] = useState(false),
-    [orders, setOrders] = useState<string[]>([]);
+    [account, setAccount] = useState<{
+      login: string;
+      orders: { id: string; stage: string; created: string }[];
+    }>(),
+    [legacy, setLegacy] = useState<string[]>([]),
+    [after, setAfter] = useState("orders");
+  const login = account?.login;
   const sale = cn ? catalog.alipay : catalog.us;
   const ready = sale && catalog.remaining > 0;
   const soldOut = sale && catalog.remaining === 0;
@@ -46,15 +52,36 @@ export default function Home() {
       localStorage.lang === "zh" ||
         (!localStorage.lang && navigator.language.startsWith("zh")),
     );
-    setOrders(
-      Object.keys(localStorage)
-        .filter((k) => k.startsWith("order-"))
-        .map((x) => x.slice(6)),
-    );
-    const refresh = () =>
+    const old = Object.keys(localStorage)
+      .filter((k) => /^order-[0-9a-f]{28}$/.test(k))
+      .map((k) => k.slice(6));
+    setLegacy(old);
+    const [, section, id] = location.pathname.split("/");
+    if (section === "orders" && location.hash)
+      history.replaceState(null, "", location.pathname + location.search);
+    const protectedPage =
+      section === "orders" ||
+      (section === "studio" &&
+        !location.hash.startsWith("#accept=") &&
+        !localStorage.getItem("space-" + id));
+    let first = true;
+    const refresh = () => {
+      request("/account")
+        .then((a) => {
+          setAccount(a);
+          if (first && protectedPage) {
+            if (!a.login) {
+              setAfter(old.includes(id) ? "orders" : "return");
+              setDialog("login");
+            } else if (old.includes(id)) setDialog("orders");
+          }
+          first = false;
+        })
+        .catch(() => {});
       request("/catalog")
         .then(setCatalog)
         .catch(() => {});
+    };
     refresh();
     window.addEventListener("pageshow", refresh);
     const timer = setInterval(refresh, 60000);
@@ -65,7 +92,67 @@ export default function Home() {
   }, []);
   function open(d: string) {
     setMsg("");
-    setDialog(d);
+    if (!login && (d === "orders" || (d === "order" && ready))) {
+      setAfter(d);
+      setDialog(d === "order" ? "register" : "login");
+    } else setDialog(d);
+  }
+  async function accountAction(action: string, body: unknown = {}) {
+    setBusy(true);
+    setMsg("");
+    try {
+      await request(action, body);
+      if (action === "/auth/logout") {
+        Object.keys(sessionStorage)
+          .filter((k) => k.startsWith("pay-"))
+          .forEach((k) => sessionStorage.removeItem(k));
+        location.replace("/");
+        return;
+      }
+      if (action === "/account/claim") {
+        const id = (body as { id: string }).id;
+        localStorage.removeItem("order-" + id);
+        location.assign("/orders/" + id);
+        return;
+      }
+      if (after === "return") {
+        location.reload();
+        return;
+      }
+      const info = await request("/account");
+      if (!info.login) throw Error("cookies");
+      setAccount(info);
+      setDialog(after);
+    } catch (e) {
+      const errors: Record<string, string> = {
+        invalid_credentials: t(
+          "Enter an email or phone and a password of 8–72 bytes.",
+          "请填写邮箱或手机号，密码至少 8 个字符，最多 72 字节。",
+        ),
+        registered: t(
+          "Already registered. Sign in instead.",
+          "该账号已注册，请登录。",
+        ),
+        login_failed: t(
+          "Check your email or phone and password.",
+          "账号或密码错误，请重试。",
+        ),
+        Denied: t(
+          "This order cannot be linked. Contact support.",
+          "无法绑定此订单，请联系客服。",
+        ),
+        cookies: t(
+          "Allow cookies and try again.",
+          "请允许本站使用 Cookie 后重试。",
+        ),
+      };
+      setMsg(
+        errors[(e as Error).message] ||
+          t("Please try again later.", "操作未完成，请稍后重试。"),
+      );
+    } finally {
+      setBusy(false);
+    }
   }
   async function submit(form: FormData) {
     setBusy(true);
@@ -80,12 +167,18 @@ export default function Home() {
           provider: cn ? "alipay" : "stripe",
           delivery: Object.fromEntries(form),
         });
-        localStorage.setItem("order-" + o.id, o.key);
         if (cn) sessionStorage.setItem("pay-" + o.id, o.url);
         location.href = o.url;
       }
     } catch (e) {
       const detail = (e as Error).message;
+      if (detail === "login_required") {
+        setAccount(undefined);
+        setAfter("order");
+        setDialog("login");
+        setMsg(t("Sign in to continue.", "请重新登录后继续下单。"));
+        return;
+      }
       const failures: Record<string, string> = {
         "Daily capacity reached": "今日名额已满，请明天再试。",
         "Payment provider unavailable":
@@ -127,12 +220,32 @@ export default function Home() {
           </button>
           <button className="outline" onClick={() => open("orders")}>
             <Package size={17} />
-            {t("My orders", "我的订单")}
+            {login ? t("My orders", "我的订单") : t("Sign in", "登录 / 注册")}
           </button>
         </div>
       </header>
       {!isHome ? (
-        <Studio path={path} cn={cn} />
+        path.startsWith("/orders/") && !login ? (
+          <main className="studio">
+            <button
+              className="primary"
+              onClick={() => {
+                setAfter(
+                  legacy.includes(path.split("/")[2]) ? "orders" : "return",
+                );
+                open("login");
+              }}
+            >
+              {t("Sign in to view your order", "登录查看订单")}
+            </button>
+          </main>
+        ) : (
+          <Studio
+            key={path.startsWith("/studio/") ? "space" : login || "guest"}
+            path={path}
+            cn={cn}
+          />
+        )
       ) : (
         <main>
           <section className="hero">
@@ -292,8 +405,8 @@ export default function Home() {
               [
                 "What happens to my photos?",
                 "照片如何处理？",
-                "With your authorization, photos are processed with Tencent AI in China for production. Never upload portraits without permission. The waitlist only collects your email for launch news.",
-                "经你授权后，制作照片将由腾讯 AI 在中国处理。请确保已获得肖像授权。开售通知仅收集邮箱用于上线提醒。",
+                "With your permission, IAPI processes portraits for previews. Tencent AI converts the approved design into a model. Never upload portraits without permission. The waitlist only collects your email for launch news.",
+                "经你授权后，IAPI 处理肖像照片生成预览，腾讯 AI 使用确认后的造型建模。请确保已获得肖像授权。开售通知仅收集邮箱用于上线提醒。",
               ],
             ].map(([a, b, c, d]) => (
               <details key={a}>
@@ -331,17 +444,136 @@ export default function Home() {
             >
               <X />
             </button>
-            {dialog === "orders" ? (
+            {dialog === "login" || dialog === "register" ? (
+              <form
+                className="delivery"
+                key={dialog}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  accountAction(
+                    "/auth/" + dialog,
+                    Object.fromEntries(new FormData(e.currentTarget)),
+                  );
+                }}
+              >
+                <h2>
+                  {dialog === "register"
+                    ? t("Create account", "注册账号")
+                    : t("Sign in", "账号登录")}
+                </h2>
+                <p>
+                  {after === "order"
+                    ? t(
+                        "Sign in or register to continue to checkout.",
+                        "请先注册或登录，再填写收件信息。",
+                      )
+                    : t(
+                        "Access your orders on any device.",
+                        "登录后可在任意设备查看订单、继续定制。",
+                      )}
+                </p>
+                <label>
+                  {t("Email or mobile number", "邮箱或手机号")}
+                  <input
+                    name="login"
+                    required
+                    autoComplete="username"
+                    maxLength={254}
+                    placeholder={t(
+                      "Email or phone with country code",
+                      "邮箱或手机号，海外号码请加区号",
+                    )}
+                  />
+                </label>
+                <label>
+                  {t("Password", "密码")}
+                  <input
+                    name="password"
+                    type="password"
+                    autoComplete={
+                      dialog === "register"
+                        ? "new-password"
+                        : "current-password"
+                    }
+                    minLength={8}
+                    maxLength={72}
+                    placeholder={t("At least 8 characters", "至少 8 个字符")}
+                    required
+                  />
+                </label>
+                <p role="alert">{msg}</p>
+                <button className="primary" disabled={busy}>
+                  {busy
+                    ? "…"
+                    : dialog === "register"
+                      ? t("Register and continue", "注册并继续")
+                      : t("Sign in", "登录")}
+                </button>
+                <button
+                  className="text"
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    open(dialog === "login" ? "register" : "login")
+                  }
+                >
+                  {dialog === "login"
+                    ? t("New here? Create account", "没有账号？立即注册")
+                    : t("Already registered? Sign in", "已有账号？去登录")}
+                </button>
+              </form>
+            ) : dialog === "orders" ? (
               <>
                 <h2>{t("My orders", "我的订单")}</h2>
-                <p>{t("Orders saved on this device", "本机保存的订单")}</p>
-                {orders.length === 0
-                  ? t("No orders yet.", "暂无订单。")
-                  : orders.map((id) => (
-                      <a key={id} className="outline" href={"/orders/" + id}>
-                        {id} →
-                      </a>
+                <p>
+                  {login}{" "}
+                  <button
+                    className="text"
+                    disabled={busy}
+                    onClick={() => accountAction("/auth/logout")}
+                  >
+                    {t("Sign out", "退出登录")}
+                  </button>
+                </p>
+                {account?.orders.length === 0 &&
+                  !legacy.length &&
+                  t("No orders yet.", "暂无订单。")}
+                {account?.orders.map(({ id, stage, created }) => (
+                  <a className="order-entry" key={id} href={"/orders/" + id}>
+                    <b>{cn ? stages[stage] || stage : stage}</b> ·{" "}
+                    {new Date(created).toLocaleDateString(
+                      cn ? "zh-CN" : "en-US",
+                    )}{" "}
+                    →<br />
+                    <small>{id}</small>
+                  </a>
+                ))}
+                {legacy.length > 0 && (
+                  <>
+                    <p>
+                      {t(
+                        "Orders from this browser can be linked to this account once. Check your login before proceeding.",
+                        "本机有注册前的订单。请确认上方账号，绑定后仅该账号可管理对应订单。",
+                      )}
+                    </p>
+                    {legacy.map((id) => (
+                      <button
+                        className="outline"
+                        key={id}
+                        disabled={busy}
+                        onClick={() =>
+                          accountAction("/account/claim", {
+                            id,
+                            key: localStorage.getItem("order-" + id),
+                          })
+                        }
+                      >
+                        {t("Link order", "绑定原订单")} · …{id.slice(-8)}
+                      </button>
                     ))}
+                  </>
+                )}
+                <p role="alert">{msg}</p>
               </>
             ) : dialog === "thanks" ? (
               <>
@@ -385,7 +617,7 @@ export default function Home() {
                   <div className="delivery">
                     <MainlandAddress />
                     <p>
-                      即将前往支付宝收银台。支付完成后，请回到本浏览器的“我的订单”继续定制。客服{" "}
+                      即将前往支付宝收银台。支付完成后，请登录下单账号，在“我的订单”继续定制。客服{" "}
                       <a href={"mailto:" + catalog.support}>
                         {catalog.support}
                       </a>
@@ -452,7 +684,7 @@ export default function Home() {
                     </div>
                     <p>
                       We use this address for fulfillment in China. Pay securely
-                      with Stripe and return here on this device to upload your
+                      with Stripe and sign in to your account to upload your
                       photo. Questions?{" "}
                       <a href={"mailto:" + catalog.support}>
                         {catalog.support}

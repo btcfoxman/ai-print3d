@@ -66,12 +66,13 @@ func permit(r *http.Request, id string, manager bool) bool {
 	if admin(r) {
 		return true
 	}
-	q := "SELECT owner_hash FROM orders WHERE id=$1"
+	q := "SELECT owner_hash,coalesce(provider='wechat',false) FROM orders WHERE id=$1"
 	if manager {
-		q = "SELECT manager_hash FROM spaces WHERE id=$1"
+		q = "SELECT manager_hash,coalesce(provider='wechat',false) OR manager_hash<>owner_hash FROM spaces JOIN orders USING(id) WHERE id=$1"
 	}
 	var h string
-	return guard(r) != "" && db.QueryRow(ctx, q, id).Scan(&h) == nil && same(hash(guard(r)), h)
+	var allowToken bool
+	return db.QueryRow(ctx, q, id).Scan(&h, &allowToken) == nil && authorized(r, h, allowToken)
 }
 func main() {
 	var err error
@@ -89,7 +90,8 @@ func main() {
 			}
 			return
 		case "worker":
-			runner()
+			go runner(true)
+			runner(false)
 			return
 		case "scheduler":
 			schedule()
@@ -121,8 +123,15 @@ func main() {
 }
 func routes() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("POST /auth/register", authenticate)
+	m.HandleFunc("POST /auth/login", authenticate)
+	m.HandleFunc("POST /auth/logout", logout)
+	m.HandleFunc("GET /account", myAccount)
+	m.HandleFunc("POST /account/claim", claimLegacy)
 	m.HandleFunc("GET /catalog", catalog)
 	m.HandleFunc("GET /admin/launch", catalog)
+	m.HandleFunc("GET /admin/ai", adminAI)
+	m.HandleFunc("POST /admin/ai", adminAI)
 	m.HandleFunc("POST /orders/{id}/close-checkout", closeCheckout)
 	m.HandleFunc("POST /orders/{id}/sync-payment", syncPayment)
 	m.HandleFunc("POST /waitlist", func(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +203,14 @@ func routes() http.Handler {
 				return
 			}
 		}
-		m.ServeHTTP(w, r)
+		if r.Method == "POST" && !strings.HasPrefix(r.URL.Path, "/payments/") {
+			_, cookieErr := r.Cookie(sessionCookie)
+			if origin := r.Header.Get("Origin"); origin != "" && strings.TrimRight(public(), "/") != origin && (cookieErr == nil || strings.HasPrefix(r.URL.Path, "/auth/")) {
+				fail(w, 403, "Origin denied")
+				return
+			}
+		}
+		m.ServeHTTP(w, sessionRequest(r))
 	})
 }
 func event(tx pgx.Tx, id, action string) error {
@@ -213,9 +229,9 @@ func detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'price',price,'currency',currency,'preview',preview,'draws',draws,'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
+	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'price',price,'currency',currency,'preview',preview,'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
 	if mgr {
-		query = `SELECT jsonb_build_object('id',id,'code',code,'draft',draft,'published',published,'busy',exists(select from jobs where oid=$1 and kind='video' and state in ('running','queued')),'admin',$2::boolean) FROM spaces WHERE id=$1`
+		query = `SELECT jsonb_build_object('id',id,'code',code,'draft',draft,'failed',(select state='failed' from jobs where oid=$1 and kind='video' order by jobs.id desc limit 1),'published',published,'busy',exists(select from jobs where oid=$1 and kind='video' and state in ('running','queued')),'admin',$2::boolean) FROM spaces WHERE id=$1`
 	}
 	var data json.RawMessage
 	if db.QueryRow(ctx, query, id, admin(r)).Scan(&data) != nil {
@@ -233,7 +249,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 	e := db.QueryRow(ctx, `SELECT jsonb_build_object('waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
     (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
     (select substr(e.action,length('duplicate-alipay:')+1) from events e where e.oid=o.id and e.action like 'duplicate-alipay:%' order by e.id desc limit 1) as duplicate,
-    o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
+    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
 	if e != nil {
 		fail(w, 503, "Database unavailable")
 		return
@@ -254,6 +270,7 @@ func view(w http.ResponseWriter, r *http.Request) {
 }
 
 type actionInput struct {
+	AIIntro                                          bool
 	Delivery                                         json.RawMessage `json:"delivery,omitempty"`
 	Style, Engraving, Preview, Tracking, Code, Token string
 	Photos                                           []string
@@ -278,8 +295,8 @@ func change(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	var stage, prev, owner string
 	var draws int
-	var missingAddress bool
-	if tx.QueryRow(ctx, "SELECT stage,preview,draws,owner_hash,coalesce(payment_id like 'manual:%' AND shipping IS NULL,false) FROM orders WHERE id=$1 FOR UPDATE", id).Scan(&stage, &prev, &draws, &owner, &missingAddress) != nil {
+	var missingAddress, wxOrder bool
+	if tx.QueryRow(ctx, "SELECT stage,preview,draws,owner_hash,coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),coalesce(provider='wechat',false) FROM orders WHERE id=$1 FOR UPDATE", id).Scan(&stage, &prev, &draws, &owner, &missingAddress, &wxOrder) != nil {
 		fail(w, 404, "Not found")
 		return
 	}
@@ -307,7 +324,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 			fail(w, 404, "Not ready")
 			return
 		}
-		if a != "accept" && !same(hash(guard(r)), manager) {
+		if a != "accept" && !authorized(r, manager, wxOrder || owner != manager) {
 			fail(w, 403, "Denied")
 			return
 		}
@@ -317,7 +334,10 @@ func change(w http.ResponseWriter, r *http.Request) {
 		}
 		switch a {
 		case "videos":
-			if !photos("memory", 5, 15) {
+			var attempts int
+			if b.AIIntro && tx.QueryRow(ctx, "SELECT count(*) FROM jobs WHERE oid=$1 AND kind='video' AND external_id<>'' AND state='failed'", id).Scan(&attempts) != nil {
+				e = conflict
+			} else if attempts >= 3 || !photos("memory", 5, 15) {
 				e = conflict
 			} else {
 				e = enqueue("video")
@@ -345,13 +365,13 @@ func change(w http.ResponseWriter, r *http.Request) {
 			e = conflict
 		}
 	} else {
-		if !admin(r) && !same(hash(guard(r)), owner) {
+		if !admin(r) && !authorized(r, owner, wxOrder) {
 			fail(w, 403, "Denied")
 			return
 		}
 		next := ""
 		switch {
-		case a == "address" && missingAddress && (stage == "paid" || stage == "paused") && same(hash(guard(r)), owner):
+		case a == "address" && missingAddress && (stage == "paid" || stage == "paused") && authorized(r, owner, wxOrder):
 			var addr delivery
 			if json.Unmarshal(b.Delivery, &addr) != nil || !addr.mainland() {
 				fail(w, 400, "请填写完整的中国大陆收件地址和手机号")
@@ -362,9 +382,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 		case a == "previews" && !missingAddress && (stage == "paid" || stage == "preview") && draws < 3 && validText(b.Engraving) && (b.Style == "clay" || b.Style == "chibi") && photos("photo", 1, 3):
 			next = "drawing"
 			e = enqueue("preview")
-			if e == nil {
-				_, e = tx.Exec(ctx, "UPDATE orders SET style=$2,engraving=$3,photo=$4 WHERE id=$1", id, b.Style, b.Engraving, b.Photos[0])
-			}
+
 		case a == "confirm" && stage == "preview" && prev != "" && prev == b.Preview:
 			next = "modeling"
 			e = enqueue("model")

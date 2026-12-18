@@ -480,3 +480,19 @@ html:lang(zh) h2 {
     left: 12px;
   }
 }
+
+.order-entry {
+  display: block;
+  padding: 14px 0;
+  border-top: 1px solid #d8ded9;
+}
+.order-entry small {
+  overflow-wrap: anywhere;
+}
+.panel .text {
+  margin: 10px 0;
+}
+.intro-choice {
+  display: block;
+  margin-top: 16px;
+}

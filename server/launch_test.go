@@ -13,6 +13,10 @@ import (
 )
 
 func TestProductionGates(t *testing.T) {
+	t.Setenv("IAPI_KEY", "mock")
+	previous := db
+	db = nil
+	defer func() { db = previous }()
 	t.Setenv("PAYMENT_CHANNELS", "cn,us")
 	for k, v := range map[string]string{"SALES_ENABLED": "true", "TOKENHUB_KEY": "test", "PUBLIC_ORIGIN": "https://3d.kuaxixing.com", "STRIPE_SECRET": "sk_test_no", "STRIPE_WEBHOOK": "whsec_example", "SUPPORT_EMAIL": "support@example.org", "WX_KEY": "invalid"} {
 		t.Setenv(k, v)
@@ -39,6 +43,7 @@ type checkoutTransport func(*http.Request) (*http.Response, error)
 func (f checkoutTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func checkoutDatabase(t *testing.T) {
+	t.Setenv("IAPI_KEY", "mock")
 	t.Helper()
 	dsn := env("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -72,10 +77,14 @@ func TestCheckoutCapacity(t *testing.T) {
 	old := client
 	defer func() { client = old }()
 	h := routes()
+	cookie, _ := loginFixture(t)
 	call := func(method, path, key string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(method, path, strings.NewReader(`{"region":"us","delivery":{"name":"Mia","street":"Example St","city":"Fresno","state":"CA","zip":"93701"}}`))
 		req.Header.Set("Authorization", "Bearer "+key)
+		if key == "" {
+			req.AddCookie(cookie)
+		}
 		h.ServeHTTP(w, req)
 		return w
 	}
@@ -105,7 +114,7 @@ func TestCheckoutCapacity(t *testing.T) {
 			continue
 		}
 		var o order
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &o) != nil || o.ID == "" {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &o) != nil || o.ID == "" || o.Key != "" {
 			t.Fatal(w.Code, w.Body)
 		}
 		orders = append(orders, o)
@@ -149,7 +158,7 @@ func TestCheckoutCapacity(t *testing.T) {
 		t.Fatal("wrong inventory after expiration")
 	}
 	wxID, owner, buyer, manager := token(14), token(32), token(32), token(32)
-	if _, e := db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,wx_buyer) VALUES($1,$2,'cn',8900,'cny',$3)", wxID, hash(owner), buyer); e != nil {
+	if _, e := db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,wx_buyer,provider) VALUES($1,$2,'cn',8900,'cny',$3,'wechat')", wxID, hash(owner), buyer); e != nil {
 		t.Fatal(e)
 	}
 	if !settle(receipt{wxID, token(8), "cny", "cn", 8900, nil}) {

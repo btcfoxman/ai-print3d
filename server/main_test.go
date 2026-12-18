@@ -28,8 +28,9 @@ func TestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("ADMIN_TOKEN", token(32))
+	cookie, principal := loginFixture(t)
 	id, k := token(14), token(32)
-	if _, err = db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency) VALUES($1,$2,'us',4999,'usd')", id, hash(k)); err != nil {
+	if _, err = db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency) VALUES($1,$2,'us',4999,'usd')", id, principal); err != nil {
 		t.Fatal(err)
 	}
 	x := receipt{id, token(8), "usd", "us", 1, nil}
@@ -45,6 +46,9 @@ func TestIntegration(t *testing.T) {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+key)
 		w := httptest.NewRecorder()
+		if key == k {
+			r.AddCookie(cookie)
+		}
 		h.ServeHTTP(w, r)
 		if w.Code != status {
 			t.Fatalf("%s %s: got %d want %d %s", method, path, w.Code, status, w.Body.String())

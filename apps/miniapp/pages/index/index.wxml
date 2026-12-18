@@ -6,9 +6,9 @@
 <t-button wx:if="{{remaining>0}}" loading="{{busy}}" theme="primary" block shape="round" bind:tap="buy">选择收件地址并下单 · 剩余 {{remaining}} 件</t-button>
 <view wx:else>今日名额已满</view></block>
 <block wx:else><t-input placeholder="接收开售通知的邮箱" data-k="email" bind:change="change"/><t-button theme="primary" block shape="round" bind:tap="notify">开售提醒</t-button></block></block>
-<block wx:else><view class="sub">订单 {{order.id}} · {{stage}}</view><view>上传前请确保拥有照片授权，照片将在中国处理。</view>
+<block wx:else><view class="sub">订单 {{order.id}} · {{stage}}</view><view>请确保拥有照片授权。上传肖像即同意由 IAPI 生成预览，确认后由腾讯 AI 建模。</view>
 <block wx:if="{{stage==='paid'||stage==='preview'}}"><t-input placeholder="刻字（最多 18 字）" data-k="engraving" bind:change="change"/><t-radio-group value="{{style}}" data-k="style" bind:change="change"><t-radio value="clay" label="黏土风"/><t-radio value="chibi" label="Q 版"/></t-radio-group>
-<t-button wx:if="{{order.draws<3}}" block shape="round" bind:tap="upload">上传照片生成预览</t-button>
+<view wx:if="{{order.failed}}">上次预览失败，未扣次数，请重新上传。</view><t-button wx:if="{{order.draws<3}}" block shape="round" bind:tap="upload">上传照片生成预览</t-button>
 <block wx:if="{{stage==='preview'&&image}}"><image mode="widthFix" src="{{image}}"/><image mode="widthFix" class="white" src="{{image}}"/><view>AI 单色示意，刻字 {{order.engraving}}</view><t-button block theme="primary" bind:tap="confirm">确认造型并锁定生产</t-button></block></block>
 <block wx:if="{{stage==='pending'}}"><view>正在确认付款，已付款请勿重复下单。未付款约 32 分钟后自动关单。</view><t-button block bind:tap="closeCheckout">关闭未付款订单</t-button></block>
 <t-button wx:if="{{stage==='paid'||stage==='preview'||stage==='paused'}}" bind:tap="cancelOrder">申请取消订单</t-button>

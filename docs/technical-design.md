@@ -6,12 +6,15 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 
 ## HTTP 行为
 
-请求基址为 `/api/v1`。通过 `Authorization: Bearer <key>` 传入独立的订单凭证、空间凭证或运维令牌。创建接口返回的随机凭证只展示一次。当前用户端使用浏览器或小程序存储，跨设备恢复尚未接入。请在正式销售前补齐账号绑定和恢复。
+请求基址为 `/api/v1`。独立站使用邮箱或手机号与密码注册登录，服务端校验 30 天有效的 HttpOnly 会话。暂未接入短信或邮件验证，联系方式只作账号名。网页支付必须先登录，微信小程序通过服务端换取 OpenID 确定买家。仅小程序、已转交的空间和运维接口使用 Bearer 凭证。
 
 |请求|作用|
 |---|---|
 |GET /catalog，POST /waitlist|查询开售状态，按邮箱去重登记|
-|POST /orders|提交 `region` 为 us 或 cn。国内独立站指定 provider=alipay，delivery 包含 name、phone、state（如浙江）、city 和 street。小程序使用登录 code 和收件信息。美国传入 delivery 对象，包含 name、street、city、state 和 zip，限定连续 48 州。返回订单 id、访问凭证，以及结账 URL 或小程序支付参数|
+|POST /auth/register、/auth/login、/auth/logout|注册和登录提交 login、password。退出使当前会话失效|
+|GET /account、POST /account/claim|查询本人订单。历史网页订单用原浏览器 id 和 key 登录后一次性绑定，保持已转交的空间权限|
+|GET 或 POST /admin/ai|查看配置，提交 text、image、video 和可选 key 验证模型权限。save 为 true 时保存|
+|POST /orders|提交 `region` 为 us 或 cn。国内独立站指定 provider=alipay，delivery 包含 name、phone、state（如浙江）、city 和 street。小程序使用登录 code 和收件信息。美国传入 delivery 对象，包含 name、street、city、state 和 zip，限定连续 48 州。返回订单 id 和结账 URL。微信小程序返回订单凭证和支付参数|
 |POST /orders/{id}/close-checkout|核对支付渠道后关闭未付订单。支付状态不确定时保留名额|
 |POST /wechat/orders|使用新 wx.login code 查询本人订单，附带 id 时重置对应购买凭证，不改变受赠人权限|
 |GET /admin/launch|管理员查看按渠道划分的配置缺项、开关和共享名额|
@@ -30,7 +33,9 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 
 ## 生成与存储
 
-使用腾讯云 TokenHub 官方 [Hy 生图](https://cloud.tencent.com/document/product/1823/135745) 和 [Hy3D 3.6](https://cloud.tencent.com/document/product/1823/141364)。图生 3D 使用已确认彩图、Geometry、50 万目标面数、STL 输出。先保存供应商任务 ID，恢复时沿用现有 ID。单色对比通过前端滤镜呈现。独立 FFmpeg 任务把 5–15 张照片合成为 1080×1920 静音短片。管理人主动发布前没有公开播放地址。
+[IAPI](https://docs.iapi.si/api-reference/cn/openapi.json) 的 `/v1/chat/completions` 通过 `gpt-5.6-terra` 编写提示词，`/v1/images/edits` 通过 `nano-banana-3` 接收授权肖像。预览成功才更新样稿和扣次。回忆视频可选 `aiIntro=true`，用 `omni-flash-1.2` 提交 `/v1/videos` 文字生成片头，保存任务编号后轮询，按订单复用生成结果。回忆照片只用于本地合成。
+
+腾讯云 TokenHub 负责 [Hy3D 3.6](https://cloud.tencent.com/document/product/1823/141364)。图生 3D 使用已确认彩图、Geometry、50 万目标面数、STL 输出。先保存供应商任务 ID，恢复时沿用现有 ID。单色对比通过前端滤镜呈现。独立 FFmpeg 任务把 5–15 张照片合成为 1080×1920 静音短片。管理人主动发布前没有公开播放地址。
 
 本地私有卷保存处理后的文件。配置 COS 后大陆订单同步至私有桶。配置 S3 Center 后美国订单通过控制 API 分配直传地址，Worker 或 API 服务将处理完成的文件直接发给上游，确认 committed 状态、对象名及大小。缓存丢失时重新申请签名读取。凭据只在服务端。此版不支持大于 256 MiB 的文件或原始浏览器直传。
 

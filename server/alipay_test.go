@@ -40,10 +40,14 @@ func TestAlipayCheckout(t *testing.T) {
 		t.Fatal("wrong channels")
 	}
 	h := routes()
+	cookie, _ := loginFixture(t)
 	post := func(path, key, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+key)
+		if key == "" && strings.HasPrefix(path, "/orders") {
+			req.AddCookie(cookie)
+		}
 		h.ServeHTTP(w, req)
 		return w
 	}
@@ -86,7 +90,7 @@ func TestAlipayCheckout(t *testing.T) {
 	}
 	w := post("/orders", "", `{"region":"cn","provider":"alipay","price":1,"delivery":{"name":"测试","state":"浙江","city":"杭州市西湖区","street":"测试地址1号","phone":"13800000000"}}`)
 	var order struct{ ID, Key, URL string }
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &order) != nil || order.ID != id || order.URL != "https://cashier.example/start" || order.Key == "" {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &order) != nil || order.ID != id || order.URL != "https://cashier.example/start" || order.Key != "" {
 		t.Fatal("cashier missing", w.Code)
 	}
 	if settle(receipt{id, "wrong", "cny", "cn", 8900, nil}) {

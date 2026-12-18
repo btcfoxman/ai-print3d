@@ -1,8 +1,14 @@
+CREATE TABLE IF NOT EXISTS customers(
+ id text PRIMARY KEY, login text NOT NULL UNIQUE, password_hash text NOT NULL, created timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS customer_sessions(
+ digest text PRIMARY KEY, customer_id text NOT NULL REFERENCES customers ON DELETE CASCADE, expires timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS session_expiry ON customer_sessions(expires);
 CREATE TABLE IF NOT EXISTS orders(
  id text primary key, owner_hash text not null, region text not null, price integer not null, currency text not null,
  stage text not null default 'pending', shipping jsonb, payment_id text unique, style text default '', engraving text default '',
  photo text default '', preview text default '', draws int default 0, snapshot jsonb, model text default '', tracking text default '',
  created timestamptz default now(), updated timestamptz default now(), cost_cents int default 0);
+CREATE INDEX IF NOT EXISTS customer_orders ON orders(owner_hash,created DESC);
 CREATE TABLE IF NOT EXISTS spaces(
  id text primary key references orders, code text unique, manager_hash text not null,
  draft text default '', published text default '', transfer_hash text unique, expires timestamptz);
@@ -22,3 +28,7 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS checkout_binding ON orders(checkout_id);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_until timestamptz;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'disk';
+CREATE TABLE IF NOT EXISTS ai_settings(
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), text_model text NOT NULL,
+ image_model text NOT NULL, video_model text NOT NULL, secret bytea);
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS failure text NOT NULL DEFAULT '';

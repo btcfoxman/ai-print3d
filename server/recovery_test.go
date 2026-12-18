@@ -15,10 +15,11 @@ func TestManualTransfer(t *testing.T) {
 	t.Setenv("ALIPAY_SECRET", "example")
 	t.Setenv("ALIPAY_BASE_URL", "https://gateway.example")
 	t.Setenv("SALES_ENABLED", "false")
+	cookie, principal := loginFixture(t)
 	id, owner, adminKey := token(14), token(32), env("ADMIN_TOKEN")
 	create := func(id string) {
 		_, e := db.Exec(ctx, `INSERT INTO orders(id,owner_hash,region,price,currency,provider,checkout_id,shipping,checkout_until)
- VALUES($1,$2,'cn',8900,'cny','alipay',$3,'{"name":"test"}',now()+interval '2 hours')`, id, hash(owner), "ref"+id)
+ VALUES($1,$2,'cn',8900,'cny','alipay',$3,'{"name":"test"}',now()+interval '2 hours')`, id, principal, "ref"+id)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -29,6 +30,9 @@ func TestManualTransfer(t *testing.T) {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+key)
 		w := httptest.NewRecorder()
+		if key == owner {
+			req.AddCookie(cookie)
+		}
 		h.ServeHTTP(w, req)
 		return w
 	}

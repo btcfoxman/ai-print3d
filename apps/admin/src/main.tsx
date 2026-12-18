@@ -13,6 +13,113 @@ const actions: Record<string, string[]> = {
   model_failed: ["retry", "重试建模"],
   refund_review: ["refunded", "确认已原路退款"],
 };
+function AISettings({
+  api,
+  refresh,
+}: {
+  api: (path: string, body?: unknown) => Promise<Response>;
+  refresh: () => Promise<void>;
+}) {
+  const [data, set] = useState<{
+    configured: boolean;
+    base: string;
+    models: Record<string, string>;
+  }>();
+  const [message, say] = useState(""),
+    [busy, lock] = useState(false);
+  useEffect(() => {
+    api("admin/ai")
+      .then((r) => r.json())
+      .then(set)
+      .catch(() => say("无法读取模型配置"));
+  }, []);
+  async function check(form: HTMLFormElement, save: boolean) {
+    lock(true);
+    say("正在核对模型权限…");
+    try {
+      const response = await api("admin/ai", {
+        ...Object.fromEntries(new FormData(form)),
+        save,
+      });
+      if (save) {
+        set(await response.json());
+        form.querySelector<HTMLInputElement>("[name=key]")!.value = "";
+        await refresh();
+      }
+      say(
+        save
+          ? "已保存，后续任务将使用新配置。"
+          : "三个模型均在可用列表中。未发起生成，配置尚未保存。",
+      );
+    } catch (e) {
+      say((e as Error).message);
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <article>
+      <details>
+        <summary>
+          AI 模型设置 · IAPI　
+          {data ? (data.configured ? "已配置" : "待配置") : message || "读取中"}
+        </summary>
+        {data && (
+          <form
+            className="models"
+            onSubmit={(e) => {
+              e.preventDefault();
+              check(e.currentTarget, true);
+            }}
+          >
+            <p>
+              {data.base} ·
+              文本生成提示词，图像生成肖像预览，视频生成可选片头。确认造型后仍由腾讯混元建模。
+            </p>
+            <div>
+              {[
+                ["text", "文本模型"],
+                ["image", "图像模型"],
+                ["video", "视频模型"],
+              ].map(([name, title]) => (
+                <label key={name}>
+                  {title}
+                  <input
+                    disabled={busy}
+                    name={name}
+                    required
+                    defaultValue={data.models[name]}
+                  />
+                </label>
+              ))}
+            </div>
+            <label>
+              IAPI 密钥
+              <input
+                type="password"
+                disabled={busy}
+                name="key"
+                autoComplete="off"
+                placeholder={
+                  data.configured ? "留空保留原密钥" : "填写 API Key"
+                }
+              />
+            </label>
+            <button
+              disabled={busy}
+              type="button"
+              onClick={(e) => check(e.currentTarget.form!, false)}
+            >
+              检查模型权限
+            </button>
+            <button disabled={busy}>验证并保存</button>
+            <p role="status">{message}</p>
+          </form>
+        )}
+      </details>
+    </article>
+  );
+}
 function Admin() {
   const [key, auth] = useState(sessionStorage.getItem("adminKey") || ""),
     [data, set] = useState<any>(),
@@ -73,7 +180,7 @@ function Admin() {
     if (!r.ok) {
       const info = await r.json().catch(() => ({}));
       throw Error(
-        path.endsWith("/manual-payment") && info.error
+        (path.endsWith("/manual-payment") || path === "admin/ai") && info.error
           ? info.error
           : "权限不足、数据不匹配或状态已变化",
       );
@@ -167,6 +274,7 @@ function Admin() {
           退出
         </button>
       </header>
+      <AISettings api={api} refresh={refresh} />
       <article>
         <b>
           今日剩余 {data.launch.remaining} / 2 个名额 ·{" "}
@@ -287,7 +395,7 @@ function Admin() {
         ))}
       <input
         value={query}
-        placeholder="订单号、收银台单号或状态"
+        placeholder="账号、订单号、收银台单号或状态"
         onChange={(e) => search(e.target.value)}
       />
       <p>{msg}</p>
@@ -296,6 +404,7 @@ function Admin() {
         .filter((o: any) =>
           [
             o.id,
+            o.buyer,
             o.checkout_id,
             o.stage,
             o.remark ? "手动补单" : "",
@@ -314,7 +423,9 @@ function Admin() {
             　{o.currency.toUpperCase()} {o.price / 100}　{o.style}　铭牌{" "}
             {o.engraving}
             <p className="oid">
-              {new Date(o.created).toLocaleString("zh-CN")}
+              {o.buyer ||
+                (o.provider === "wechat" ? "微信用户" : "原订单待绑定")}{" "}
+              · {new Date(o.created).toLocaleString("zh-CN")}
               {o.checkout_id && " · 收银台单号 " + o.checkout_id}
             </p>
             {o.remark && (
@@ -373,7 +484,9 @@ function Admin() {
       <h2>最近任务</h2>
       {data.jobs.map((j: any) => (
         <article key={j.id}>
-          {j.oid}　{j.kind}　{j.state}　消耗 {j.credits} 积分
+          {j.oid}　{j.kind}　{j.state}　
+          {j.kind === "model" && "消耗 " + j.credits + " 积分"}
+          {j.failure && <p className="warning">{j.failure}</p>}
         </article>
       ))}
     </main>

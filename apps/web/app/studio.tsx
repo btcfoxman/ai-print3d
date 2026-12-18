@@ -8,7 +8,7 @@ export async function request(path: string, body?: unknown, key = "") {
     method: body ? "POST" : "GET",
     body: multipart ? body : body ? JSON.stringify(body) : undefined,
     headers: {
-      Authorization: "Bearer " + key,
+      ...(key ? { Authorization: "Bearer " + key } : {}),
       ...(multipart ? {} : { "Content-Type": "application/json" }),
     },
     cache: "no-store",
@@ -19,27 +19,27 @@ export async function request(path: string, body?: unknown, key = "") {
     );
   return r.json();
 }
+export const stages: Record<string, string> = {
+  pending: "待付款",
+  paid: "待上传照片",
+  drawing: "正在生成造型",
+  preview: "待确认造型",
+  modeling: "正在建模",
+  model_failed: "建模异常，等待人工处理",
+  review: "模型审核中",
+  queued: "等待打印",
+  printing: "打印中",
+  clear_bed: "打印完成",
+  quality: "质检中",
+  packing: "打包中",
+  shipped: "已发货",
+  refund_review: "退款审核中",
+  refunded: "已退款",
+  paused: "已暂停",
+  expired: "已关闭",
+};
 export default function Studio({ path, cn }: { path: string; cn: boolean }) {
   const t = (en: string, zh: string) => (cn ? zh : en);
-  const stages: Record<string, string> = {
-    pending: "待付款",
-    paid: "待上传照片",
-    drawing: "正在生成造型",
-    preview: "待确认造型",
-    modeling: "正在建模",
-    model_failed: "建模异常，等待人工处理",
-    review: "模型审核中",
-    queued: "等待打印",
-    printing: "打印中",
-    clear_bed: "打印完成",
-    quality: "质检中",
-    packing: "打包中",
-    shipped: "已发货",
-    refund_review: "退款审核中",
-    refunded: "已退款",
-    paused: "已暂停",
-    expired: "已关闭",
-  };
   const [, section, id] = path.split("/"),
     view = section === "v",
     memory = section === "studio";
@@ -49,15 +49,13 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     [percent, slide] = useState(50),
     [busy, lock] = useState(false),
     [transfer, link] = useState("");
-  const secret = () =>
-    (memory && localStorage.getItem("space-" + id)) ||
-    localStorage.getItem("order-" + id) ||
-    "";
+  const managerKey = () =>
+    (memory && localStorage.getItem("space-" + id)) || "";
   const url = (view ? "/v/" : memory ? "/spaces/" : "/orders/") + id;
   async function refreshBeforePayment() {
     lock(true);
     try {
-      const current = await request(url + "/sync-payment", {}, secret());
+      const current = await request(url + "/sync-payment", {}, managerKey());
       set(current);
       const link = sessionStorage.getItem("pay-" + id);
       if (current.stage === "pending" && link?.startsWith("https://"))
@@ -74,7 +72,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     }
   }
   async function refresh() {
-    const d = await request(url, undefined, secret());
+    const d = await request(url, undefined, managerKey());
     set(d);
   }
   useEffect(() => {
@@ -82,28 +80,13 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
       msg("Open the studio from My orders.");
       return;
     }
-    if (
-      section === "orders" &&
-      /^[a-f0-9]{28}$/.test(id) &&
-      /^#restore=[a-f0-9]{64}$/.test(location.hash)
-    ) {
-      const restore = location.hash.slice(9);
-      history.replaceState(null, "", path);
-      request(url, undefined, restore)
-        .then(() => {
-          localStorage.setItem("order-" + id, restore);
-          location.reload();
-        })
-        .catch(() => msg("Invalid order link."));
-      return;
-    }
     const run = () =>
       refresh().catch((e) =>
         msg(
           e.message === "Denied"
             ? t(
-                "Open this order in the browser used for checkout.",
-                "请回到下单时使用的浏览器，从“我的订单”继续定制。",
+                "Sign in with the purchasing account or check your access.",
+                "请使用下单账号登录，或确认你仍有管理权。",
               )
             : e.message,
         ),
@@ -120,11 +103,10 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     }
     if (
       section === "orders" &&
-      new URLSearchParams(location.search).get("from") === "alipay" &&
-      secret()
+      new URLSearchParams(location.search).get("from") === "alipay"
     ) {
       history.replaceState(null, "", path);
-      request(url + "/sync-payment", {}, secret())
+      request(url + "/sync-payment", {}, managerKey())
         .then(set)
         .catch(run);
     } else run();
@@ -146,7 +128,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     if (!media) return;
     let object = "";
     fetch("/api/v1/files/" + media, {
-      headers: { Authorization: "Bearer " + secret() },
+      headers: { Authorization: "Bearer " + managerKey() },
     })
       .then((r) => {
         if (!r.ok) throw Error("Access denied");
@@ -179,7 +161,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
             await request(
               "/uploads/" + id + "?kind=" + (memory ? "memory" : "photo"),
               fd,
-              secret(),
+              managerKey(),
             )
           ).key,
         );
@@ -188,11 +170,12 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
         url + "/" + a,
         {
           photos,
+          aiIntro: memory && b.has("aiIntro"),
           style: b.get("style"),
           engraving: b.get("engraving"),
           preview: media,
         },
-        secret(),
+        managerKey(),
       );
       if (a === "transfer")
         link(location.origin + "/studio/" + id + "#accept=" + res.token);
@@ -238,6 +221,20 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                 ? t("Published", "已发布")
                 : t("Private", "仅自己可见"))}
           </p>
+          {data.failed &&
+            (memory || ["paid", "preview"].includes(data.stage)) && (
+              <p role="alert">
+                {memory
+                  ? t(
+                      "Film rendering failed. Retry without the intro or contact support.",
+                      "短片制作失败，可关闭 AI 片头后重试，或联系客服。",
+                    )
+                  : t(
+                      "Preview failed. No attempt was deducted. Choose your photos again to retry.",
+                      "上次生成失败，未扣次数。请重新选择照片后重试。",
+                    )}
+              </p>
+            )}
           {data.manual &&
             !["refunded", "refund_review"].includes(data.stage) && (
               <p role="status">
@@ -258,7 +255,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                 lock(true);
                 msg("");
                 try {
-                  await request(url + "/address", { delivery }, secret());
+                  await request(url + "/address", { delivery }, managerKey());
                   await refresh();
                 } catch (e) {
                   msg((e as Error).message);
@@ -324,31 +321,6 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
               {t("Checkout closed · Return to shop", "订单已关闭 · 返回商店")}
             </a>
           )}
-          {!memory &&
-            !["pending", "expired", "refunded"].includes(data.stage) && (
-              <button
-                className="outline"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(
-                      location.origin + path + "#restore=" + secret(),
-                    );
-                    msg(
-                      t(
-                        "Private order link copied. Save it securely. Anyone with it can manage your order.",
-                        "已复制私密订单链接。请妥善保存，持有链接的人可管理此订单。",
-                      ),
-                    );
-                  } catch {
-                    msg(
-                      "Unable to copy. Keep this browser’s site data to retain order access.",
-                    );
-                  }
-                }}
-              >
-                {t("Copy private order link", "复制私密订单链接")}
-              </button>
-            )}
           {data.tracking && (
             <p>
               {t("Shipment", "物流单号")} · {data.tracking}
@@ -439,12 +411,26 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                   />
                 </>
               )}
+              {memory && (
+                <label className="intro-choice">
+                  <input name="aiIntro" type="checkbox" style={{ width: 18 }} />{" "}
+                  {t(
+                    "Add a 5-second AI flower opening. Only text is sent to IAPI.",
+                    "添加 5 秒 AI 花开片头，仅向 IAPI 发送文字。",
+                  )}
+                </label>
+              )}
               <p>
                 <input required type="checkbox" style={{ width: 18 }} />{" "}
-                {t(
-                  "I have permission to use these photos and agree to processing in China for this order.",
-                  "我已获照片使用授权，同意在中国境内为此订单处理照片。",
-                )}
+                {memory
+                  ? t(
+                      "I have permission to use these photos in the film.",
+                      "我已获照片授权，同意用这些照片合成短片。",
+                    )
+                  : t(
+                      "I have portrait rights and agree to IAPI processing these photos for previews and Tencent AI modeling the approved design.",
+                      "我已获肖像授权，同意将照片提交至 IAPI 生成预览，并由腾讯 AI 对确认稿建模。",
+                    )}
               </p>
               <button className="primary" disabled={busy}>
                 {busy

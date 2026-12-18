@@ -30,6 +30,13 @@ func missing(region string) []string {
 		return []string{"region"}
 	}
 	bad := []string{}
+	if db == nil {
+		if env("IAPI_KEY") == "" {
+			bad = append(bad, "IAPI_KEY")
+		}
+	} else if c, err := models(); err != nil || c.key == "" {
+		bad = append(bad, "IAPI_KEY")
+	}
 	for _, k := range names {
 		v := env(k)
 		valid := strings.TrimSpace(v) != ""
