@@ -219,10 +219,11 @@ jobs:
           bash -n deploy/release.sh
           git show "$REV:docker-compose.prod.yml" > compose.yml
           umask 077
-          mkdir -p ~/.ssh
-          echo "$DEPLOY_SSH_KEY" > ~/.ssh/deploy
-          echo "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          opts=(-i ~/.ssh/deploy -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30)
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/print3d-deploy.XXXXXXXX")
+          trap 'rm -f "$ssh_dir/deploy" "$ssh_dir/known_hosts"; rmdir "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" | tr -d '\r' > "$ssh_dir/deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$ssh_dir/known_hosts"
+          opts=(-F /dev/null -i "$ssh_dir/deploy" -o "UserKnownHostsFile=$ssh_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30)
           host="$DEPLOY_USER@$DEPLOY_HOST"
           for app in api web admin; do
             src="ghcr.io/btcfoxman/ai-print3d-$app:$REV"
