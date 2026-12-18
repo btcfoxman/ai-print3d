@@ -32,6 +32,7 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 	}
 	id, key := token(14), token(32)
 	deadline := time.Now().UTC().Add(32 * time.Minute)
+	var payer, buyer string
 	var ship any = b.Delivery
 	if b.Region == "us" && !b.Delivery.valid() {
 		fail(w, 400, "Enter a complete shipping address in the contiguous US")
@@ -45,6 +46,12 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "Shipping address required")
 			return
 		}
+		payer = wechatLogin(b.Code)
+		if payer == "" {
+			fail(w, 401, "Sign in with WeChat again")
+			return
+		}
+		buyer = hash(payer)
 	}
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -64,7 +71,7 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Daily capacity reached")
 		return
 	}
-	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until) VALUES($1,$2,$3,$4,$5,$6,$7)", id, hash(key), b.Region, price, currency, ship, deadline)
+	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until,wx_buyer) VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,''))", id, hash(key), b.Region, price, currency, ship, deadline, buyer)
 	if err != nil || tx.Commit(ctx) != nil {
 		fail(w, 503, "Unavailable")
 		return
@@ -85,7 +92,7 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 				result["checkout"] = s.ID
 			}
 		}
-	} else if data := wechatPay(id, b.Code, deadline); data != nil {
+	} else if data := wechatPay(id, payer, deadline); data != nil {
 		result["wx"] = data
 		result["checkout"] = id
 	}
@@ -102,23 +109,30 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 	expireCheckout(id, "")
 	fail(w, 502, "Payment provider unavailable")
 }
-func wechatPay(id, code string, deadline time.Time) *jsapi.PrepayWithRequestPaymentResponse {
-	app, mch := env("WX_APPID"), env("WX_MCHID")
+func wechatLogin(code string) string {
+	app := env("WX_APPID")
+	if code == "" || len(code) > 256 || app == "" || env("WX_SECRET") == "" {
+		return ""
+	}
 	v := url.Values{"appid": {app}, "secret": {env("WX_SECRET")}, "js_code": {code}, "grant_type": {"authorization_code"}}
 	resp, e := client.Get("https://api.weixin.qq.com/sns/jscode2session?" + v.Encode())
 	if e != nil {
-		return nil
+		return ""
 	}
 	defer resp.Body.Close()
 	var payer struct{ Openid string }
 	if json.NewDecoder(resp.Body).Decode(&payer) != nil || payer.Openid == "" {
-		return nil
+		return ""
 	}
+	return payer.Openid
+}
+func wechatPay(id, openid string, deadline time.Time) *jsapi.PrepayWithRequestPaymentResponse {
+	app, mch := env("WX_APPID"), env("WX_MCHID")
 	svc := wechatService()
 	if svc == nil {
 		return nil
 	}
-	data, _, e := svc.PrepayWithRequestPayment(ctx, jsapi.PrepayRequest{TimeExpire: &deadline, Appid: &app, Mchid: &mch, Description: core.String("单人雕塑定制"), OutTradeNo: &id, NotifyUrl: core.String(public() + "/api/v1/payments/webhooks/wechat"), Payer: &jsapi.Payer{Openid: &payer.Openid}, Amount: &jsapi.Amount{Total: core.Int64(8900)}})
+	data, _, e := svc.PrepayWithRequestPayment(ctx, jsapi.PrepayRequest{TimeExpire: &deadline, Appid: &app, Mchid: &mch, Description: core.String("单人雕塑定制"), OutTradeNo: &id, NotifyUrl: core.String(public() + "/api/v1/payments/webhooks/wechat"), Payer: &jsapi.Payer{Openid: &openid}, Amount: &jsapi.Amount{Total: core.Int64(8900)}})
 	if e != nil {
 		return nil
 	}

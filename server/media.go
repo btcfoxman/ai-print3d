@@ -98,7 +98,7 @@ func upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ok bool
-	if db.QueryRow(ctx, `SELECT stage not in ('pending','refunded','refund_review') and (select count(*) from media where oid=$1 and kind=$2)<60 FROM orders WHERE id=$1`, id, kind).Scan(&ok) != nil || !ok {
+	if db.QueryRow(ctx, `SELECT payment_id IS NOT NULL AND stage not in ('pending','expired','refunded','refund_review') and (select count(*) from media where oid=$1 and kind=$2)<60 FROM orders WHERE id=$1`, id, kind).Scan(&ok) != nil || !ok {
 		fail(w, 409, "Upload unavailable")
 		return
 	}

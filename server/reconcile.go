@@ -15,7 +15,7 @@ import (
 )
 
 func expireCheckout(id, ref string) bool {
-	tag, e := db.Exec(ctx, `UPDATE orders SET stage='expired',updated=now(), shipping=NULL
+	tag, e := db.Exec(ctx, `UPDATE orders SET stage='expired',updated=now(), shipping=NULL, wx_buyer=NULL
  WHERE id=$1 AND coalesce(checkout_id,'')=$2 AND stage='pending' AND payment_id IS NULL`, id, ref)
 	if e == nil && tag.RowsAffected() == 1 {
 		signal(id)

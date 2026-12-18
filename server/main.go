@@ -142,6 +142,7 @@ func routes() http.Handler {
 		send(w, M{"ok": true})
 	})
 	m.HandleFunc("POST /orders", checkout)
+	m.HandleFunc("POST /wechat/orders", wechatOrders)
 	m.HandleFunc("POST /payments/webhooks/{provider}", payment)
 	m.HandleFunc("GET /orders/{id}", detail)
 	m.HandleFunc("POST /orders/{id}/{action}", change)
@@ -301,6 +302,10 @@ func change(w http.ResponseWriter, r *http.Request) {
 		}
 		if a != "accept" && !same(hash(guard(r)), manager) {
 			fail(w, 403, "Denied")
+			return
+		}
+		if stage == "refunded" || stage == "refund_review" {
+			fail(w, 409, "Order cancelled")
 			return
 		}
 		switch a {

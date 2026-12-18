@@ -11,7 +11,10 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 |请求|作用|
 |---|---|
 |GET /catalog，POST /waitlist|查询开售状态，按邮箱去重登记|
-|POST /orders|提交 `region` 为 us 或 cn。国内附上登录 code 和收件信息。返回订单 id、访问凭证，以及结账 URL 或小程序支付参数|
+|POST /orders|提交 `region` 为 us 或 cn。国内附上登录 code 和收件信息。美国传入 delivery 对象，包含 name、street、city、state 和 zip，限定连续 48 州。返回订单 id、访问凭证，以及结账 URL 或小程序支付参数|
+|POST /orders/{id}/close-checkout|核对支付渠道后关闭未付订单。支付状态不确定时保留名额|
+|POST /wechat/orders|使用新 wx.login code 查询本人订单，附带 id 时重置对应购买凭证，不改变受赠人权限|
+|GET /admin/launch|管理员查看按渠道划分的配置缺项、开关和共享名额|
 |POST /payments/webhooks/stripe 或 wechat|验签并核对渠道、金额、币种和交易号，首次成功创建空间|
 |GET /orders/{id}|查询阶段、刻字、预览、追踪号|
 |POST /uploads/{id}?kind=photo 或 memory|multipart 字段 file 上传单张图片。核验像素和容量，重新编码后返回 key|

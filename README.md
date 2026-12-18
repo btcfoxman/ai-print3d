@@ -6,6 +6,7 @@
 - [技术设计与联调](docs/technical-design.md)
 - [生产操作与异常处理](docs/production-sop.md)
 - [生产发布和回滚](docs/DEPLOY.md)
+- [开售配置和验收](docs/launch.md)
 
 ## 本地开发
 

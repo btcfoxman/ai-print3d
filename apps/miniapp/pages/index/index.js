@@ -55,6 +55,46 @@ Page({
     const c = await call("/catalog");
     this.setData({ sale: c.cn, remaining: c.remaining, support: c.support });
   },
+  async findOrders() {
+    try {
+      const { code } = await wx.login();
+      const list = await call("/wechat/orders", { code });
+      this.setData({ list });
+      if (!list.length) wx.showToast({ title: "暂无订单", icon: "none" });
+    } catch {
+      alertError();
+    }
+  },
+  async restoreOrder(e) {
+    const id = e.currentTarget.dataset.id;
+    const yes = await wx.showModal({
+      title: "在本机管理这笔订单？",
+      content:
+        "此前的订单访问凭证和未接受的本人转交链接将失效。已转交的回忆空间仍由收礼人管理。",
+    });
+    if (!yes.confirm) return;
+    try {
+      const { code } = await wx.login();
+      const o = await call("/wechat/orders", { id, code });
+      wx.setStorageSync("id", o.id);
+      wx.setStorageSync("key", o.key);
+      wx.reLaunch({ url: "/pages/index/index" });
+    } catch {
+      alertError();
+    }
+  },
+  shop() {
+    wx.showModal({
+      title: "返回商店",
+      content: "可通过“我的微信订单”重新打开历史订单。",
+      success: (r) => {
+        if (!r.confirm) return;
+        wx.removeStorageSync("id");
+        wx.removeStorageSync("key");
+        wx.reLaunch({ url: "/pages/index/index" });
+      },
+    });
+  },
   async closeCheckout() {
     try {
       await call("/orders/" + this.data.order.id + "/close-checkout", {});
@@ -221,6 +261,34 @@ Page({
         header: { Authorization: "Bearer " + key() },
         success: (r) => this.setData({ video: r.tempFilePath, draft: d.draft }),
       });
+    } catch {
+      alertError();
+    }
+  },
+  async transfer() {
+    const yes = await wx.showModal({
+      title: "转交回忆空间",
+      content:
+        "将复制一条 24 小时内有效的链接。请仅发送给收礼人，对方用浏览器打开后将接管短片管理权。",
+    });
+    if (!yes.confirm) return;
+    try {
+      const id = this.data.order.id;
+      const v = await call("/spaces/" + id + "/transfer", {});
+      wx.setClipboardData({
+        data: "https://3d.kuaxixing.com/studio/" + id + "#accept=" + v.token,
+      });
+    } catch {
+      alertError();
+    }
+  },
+  async spaceAction(e) {
+    try {
+      await call(
+        "/spaces/" + this.data.order.id + "/" + e.currentTarget.dataset.action,
+        {},
+      );
+      wx.showToast({ title: "操作成功" });
     } catch {
       alertError();
     }

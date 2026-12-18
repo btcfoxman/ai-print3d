@@ -10,7 +10,7 @@ site=/etc/nginx/conf.d/3d.kuaxixing.com.conf
 cp 3d.kuaxixing.com.conf "$tmp/site"
 cp lego-linux.tar.gz "$tmp/archive"
 echo "7cc659e72831edb002a772269b8c23eddb258f620ab2b3406bda52ea3223aa24  $tmp/archive" | sha256sum -c -
-echo "b199736d54bf1bab93152d07f8b4e006f31fcc3b744113137622410f26920952  $tmp/site" | sha256sum -c -
+echo "7237f19ee7a5a35949ea11f95fc11f5c62b7ce801b48f3da2249139cac83d348  $tmp/site" | sha256sum -c -
 test ! -e "$site" || cmp "$tmp/site" "$site"
 tar -xOzf "$tmp/archive" lego > "$tmp/lego"
 install -m 755 "$tmp/lego" /usr/local/bin/print3d-lego
