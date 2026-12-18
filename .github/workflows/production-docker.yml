@@ -93,6 +93,28 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.app }}
           provenance: false
           sbom: false
+  mirror-app:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      packages: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [api, web, admin]
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.TCR_REGISTRY }}
+          username: ${{ secrets.TCR_USERNAME }}
+          password: ${{ secrets.TCR_PASSWORD }}
       - name: Mirror GHCR to TCR
         run: |
           src="ghcr.io/btcfoxman/ai-print3d-${{ matrix.app }}:$REV"
@@ -101,6 +123,9 @@ jobs:
           docker tag "$src" "$dest"
           timeout 12m docker push "$dest" || timeout 12m docker push "$dest"
   deploy:
+    permissions:
+      packages: read
+      contents: read
     concurrency:
       group: ai-print3d-production
       cancel-in-progress: false
@@ -112,9 +137,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Deploy release
         shell: bash
         env:
+          GH_READ: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
@@ -138,5 +169,10 @@ jobs:
           echo "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
           opts=(-i ~/.ssh/deploy -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30)
           host="$DEPLOY_USER@$DEPLOY_HOST"
+          for app in api web admin; do
+            src="ghcr.io/btcfoxman/ai-print3d-$app:$REV"
+            docker manifest inspect "$src" | jq -er '.config.digest' >> image-ids
+          done
           scp -P "$DEPLOY_PORT" "${opts[@]}" compose.yml "$host:$DEPLOY_PATH/releases/$REV.yml"
-          { printf '%s\n' "$DEPLOY_PATH" "$TARGET" "$REV" "$TCR_USERNAME" "$TCR_PASSWORD"; cat deploy/release.sh; } | ssh -p "$DEPLOY_PORT" "${opts[@]}" "$host" 'IFS= read -r dir && IFS= read -r target && IFS= read -r rev && IFS= read -r user && IFS= read -r pass && export DOCKER_CONFIG=$(mktemp -d) && printf "%s" "$pass" | docker login "${target%%/*}" --username "$user" --password-stdin >/dev/null && exec bash -s -- "$dir" "$target" "$rev"'
+          scp -P "$DEPLOY_PORT" "${opts[@]}" image-ids "$host:$DEPLOY_PATH/releases/$REV.ids"
+          { printf '%s\n' "$DEPLOY_PATH" "$TARGET" "$REV" "$TCR_USERNAME" "$TCR_PASSWORD" "$GITHUB_ACTOR" "$GH_READ"; cat deploy/release.sh; } | ssh -p "$DEPLOY_PORT" "${opts[@]}" "$host" 'IFS= read -r dir && IFS= read -r target && IFS= read -r rev && IFS= read -r user && IFS= read -r pass && IFS= read -r actor && IFS= read -r token && export DOCKER_CONFIG=$(mktemp -d) && printf "%s" "$pass" | docker login "${target%%/*}" --username "$user" --password-stdin >/dev/null && printf "%s" "$token" | docker login ghcr.io --username "$actor" --password-stdin >/dev/null && exec bash -s -- "$dir" "$target" "$rev"'

@@ -1,1 +1,82 @@
-*{box-sizing:border-box}body{background:#f3f5f2;color:#203e35;font:15px system-ui}form,article{background:white;border:1px solid #dee4dc;border-radius:14px;padding:24px;margin:12px 0;overflow-wrap:anywhere}form{max-width:410px;margin:16vh auto;padding:40px}h1{font-size:24px}p{color:#64786c}button,input{padding:12px 18px;border:1px solid #d4dfd7;border-radius:9px;background:white;margin:6px;font:inherit}button{background:#194f44;color:white;cursor:pointer}button:hover{background:#9c4e36}form input,form button{width:100%;margin:8px 0}main{margin:auto;max-width:1240px;padding:30px}header,section{display:flex;align-items:center;gap:15px}header{font-weight:bold;font-size:20px;margin-bottom:26px}header button{margin-left:auto;font-size:14px}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}strong{display:block;font-size:36px;margin-top:10px}h2{margin-top:42px}
+* {
+  box-sizing: border-box;
+}
+body {
+  background: #f3f5f2;
+  color: #203e35;
+  font: 15px system-ui;
+}
+form,
+article {
+  background: white;
+  border: 1px solid #dee4dc;
+  border-radius: 14px;
+  padding: 24px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+form {
+  max-width: 410px;
+  margin: 16vh auto;
+  padding: 40px;
+}
+h1 {
+  font-size: 24px;
+}
+p {
+  color: #64786c;
+}
+button,
+input {
+  padding: 12px 18px;
+  border: 1px solid #d4dfd7;
+  border-radius: 9px;
+  background: white;
+  margin: 6px;
+  font: inherit;
+}
+button {
+  background: #194f44;
+  color: white;
+  cursor: pointer;
+}
+button:hover {
+  background: #9c4e36;
+}
+form input,
+form button {
+  width: 100%;
+  margin: 8px 0;
+}
+main {
+  margin: auto;
+  max-width: 1240px;
+  padding: 30px;
+}
+header,
+section {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+}
+header {
+  font-weight: bold;
+  font-size: 20px;
+  margin-bottom: 26px;
+}
+header button {
+  margin-left: auto;
+  font-size: 14px;
+}
+section {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+strong {
+  display: block;
+  font-size: 36px;
+  margin-top: 10px;
+}
+h2 {
+  margin-top: 42px;
+}

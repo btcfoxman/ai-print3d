@@ -10,11 +10,25 @@ export COMPOSE_FILE="releases/$IMAGE_TAG.yml"
 compose(){ docker compose --project-directory "$PWD" --env-file .env -f "$COMPOSE_FILE" "$@"; }
 compose config --quiet
 previous=$(cat releases/current 2>/dev/null || true)
-for attempt in 1 2 3; do
-  if timeout 360 docker compose --project-directory "$PWD" --env-file .env -f "$COMPOSE_FILE" pull -q; then break; fi
-  test "$attempt" -lt 3 || exit 1
-  sleep 8
+mapfile -t hashes < "releases/$IMAGE_TAG.ids"
+test "${#hashes[@]}" = 3
+idx=0
+for service in api web admin; do
+  dst="$REGISTRY_IMAGE:ai-print3d-$service-$IMAGE_TAG"
+  src="ghcr.io/btcfoxman/ai-print3d-$service:$IMAGE_TAG"
+  expected="${hashes[$idx]}"
+  if ! timeout 75 docker pull -q "$dst"; then
+    echo "TCR is still mirroring $service, pulling the same release from GHCR"
+    timeout 240 docker pull -q "$src" || timeout 180 docker pull -q "$dst"
+    if docker image inspect "$src" >/dev/null 2>&1; then
+      test "$(docker image inspect --format '{{.Id}}' "$src")" = "$expected"
+      docker tag "$src" "$dst"
+    fi
+  fi
+  test "$(docker image inspect --format '{{.Id}}' "$dst")" = "$expected"
+  idx=$((idx+1))
 done
+compose pull -q postgres redis
 compose up -d --no-build --pull never --wait postgres redis
 if [ -n "$previous" ]; then
   compose exec -T postgres pg_dump -U print3d -Fc print3d > "backups/$(date +%Y%m%d-%H%M%S).dump"

@@ -224,7 +224,7 @@ func montage(keys []string) (string, error) {
 	}
 	defer os.RemoveAll(dir)
 	for i, k := range keys {
-		if !safeFile.MatchString(k) {
+		if !safeFile.MatchString(k) || restore(k) != nil {
 			return "", errors.New("invalid key")
 		}
 		if e = os.Symlink(path(k), filepath.Join(dir, fmt.Sprintf("%02d.jpg", i))); e != nil {

@@ -56,10 +56,19 @@ func file(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if restore(key) != nil {
+		fail(w, 503, "Media temporarily unavailable")
+		return
+	}
 	http.ServeFile(w, r, path(key))
 }
 func storeMedia(id, kind, key string) bool {
-	_, e := db.Exec(ctx, "INSERT INTO media(key,oid,kind) VALUES($1,$2,$3)", key, id, kind)
+	backend, e := persist(id, key)
+	if e != nil {
+		os.Remove(path(key))
+		return false
+	}
+	_, e = db.Exec(ctx, "INSERT INTO media(key,oid,kind,backend) VALUES($1,$2,$3,$4)", key, id, kind, backend)
 	if e != nil {
 		os.Remove(path(key))
 	}

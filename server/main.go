@@ -148,6 +148,19 @@ func routes() http.Handler {
 	m.HandleFunc("POST /uploads/{id}", upload)
 	m.HandleFunc("GET /files/{key}", file)
 	m.HandleFunc("GET /admin/orders", dashboard)
+	m.HandleFunc("GET /admin/waitlist", func(w http.ResponseWriter, r *http.Request) {
+		if !admin(r) {
+			fail(w, 403, "Denied")
+			return
+		}
+		var data json.RawMessage
+		if db.QueryRow(ctx, "SELECT coalesce(jsonb_agg(t),'[]') FROM (SELECT email,created FROM reservations ORDER BY created DESC)t").Scan(&data) != nil {
+			fail(w, 503, "Unavailable")
+			return
+		}
+		w.Header().Set("Content-Disposition", "attachment; filename=launch-notifications.json")
+		send(w, data)
+	})
 	m.HandleFunc("GET /spaces/{id}", detail)
 	m.HandleFunc("POST /spaces/{id}/{action}", change)
 	m.HandleFunc("GET /v/{code}", view)
