@@ -17,7 +17,9 @@ for service in api web admin; do
   dst="$REGISTRY_IMAGE:ai-print3d-$service-$IMAGE_TAG"
   src="ghcr.io/btcfoxman/ai-print3d-$service:$IMAGE_TAG"
   expected="${hashes[$idx]}"
-  if ! timeout 75 docker pull -q "$dst"; then
+  if [[ "$(docker image inspect --format '{{.Id}}' "$src" 2>/dev/null || true)" == "$expected" ]]; then
+    docker tag "$src" "$dst"
+  elif ! timeout 75 docker pull -q "$dst"; then
     echo "TCR is still mirroring $service, pulling the same release from GHCR"
     timeout 240 docker pull -q "$src" || timeout 180 docker pull -q "$dst"
     if docker image inspect "$src" >/dev/null 2>&1; then

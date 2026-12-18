@@ -1,0 +1,56 @@
+name: Stage existing GHCR image over SSH
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full SHA of an already built release
+        type: string
+        required: true
+      component:
+        type: choice
+        options: [web, api, admin]
+        required: true
+permissions:
+  contents: read
+  packages: read
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with: {fetch-depth: 0}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Load and verify prebuilt image without restarting services
+        shell: bash
+        env:
+          REV: ${{ inputs.revision }}
+          APP: ${{ inputs.component }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USERNAME: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT }}
+          PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$REV" =~ ^[0-9a-f]{40}$ && "$APP" =~ ^(web|api|admin)$ ]]
+          git merge-base --is-ancestor "$REV" origin/main
+          image="ghcr.io/btcfoxman/ai-print3d-$APP:$REV"
+          expected=$(docker manifest inspect "$image" | jq -er '.config.digest')
+          [[ "$expected" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker pull --platform linux/amd64 "$image"
+          umask 077
+          mkdir -p ~/.ssh
+          echo "$PRIVATE_KEY" > ~/.ssh/stage
+          echo "$HOST_KEYS" > ~/.ssh/known_hosts
+          remote=(ssh -i ~/.ssh/stage -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=30 -p "$PORT" "$USERNAME@$HOST")
+          if [[ "$("${remote[@]}" "docker image inspect --format '{{.Id}}' '$image' 2>/dev/null || true")" != "$expected" ]]; then
+            docker save "$image" | gzip -1 | "${remote[@]}" 'docker load -q'
+          fi
+          [[ "$("${remote[@]}" "docker image inspect --format '{{.Id}}' '$image'")" == "$expected" ]]
