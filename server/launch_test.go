@@ -149,7 +149,7 @@ func TestCheckoutCapacity(t *testing.T) {
 		t.Fatal("wrong inventory after expiration")
 	}
 	wxID, owner, buyer, manager := token(14), token(32), token(32), token(32)
-	if _, e = db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,wx_buyer) VALUES($1,$2,'cn',8900,'cny',$3)", wxID, hash(owner), buyer); e != nil {
+	if _, e := db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,wx_buyer) VALUES($1,$2,'cn',8900,'cny',$3)", wxID, hash(owner), buyer); e != nil {
 		t.Fatal(e)
 	}
 	if !settle(receipt{wxID, token(8), "cny", "cn", 8900, nil}) {
@@ -158,7 +158,7 @@ func TestCheckoutCapacity(t *testing.T) {
 	if recoverOrder(wxID, "wrong", hash("bad")) || !recoverOrder(wxID, buyer, hash("new")) || call("GET", "/spaces/"+wxID, "new").Code != 200 || call("GET", "/orders/"+wxID, owner).Code != 403 {
 		t.Fatal("owner recovery")
 	}
-	if _, e = db.Exec(ctx, "UPDATE spaces SET manager_hash=$2 WHERE id=$1", wxID, hash(manager)); e != nil {
+	if _, e := db.Exec(ctx, "UPDATE spaces SET manager_hash=$2 WHERE id=$1", wxID, hash(manager)); e != nil {
 		t.Fatal(e)
 	}
 	if !recoverOrder(wxID, buyer, hash("again")) || call("GET", "/spaces/"+wxID, "again").Code != 403 || call("GET", "/spaces/"+wxID, manager).Code != 200 {
