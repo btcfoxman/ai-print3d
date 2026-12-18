@@ -18,6 +18,7 @@ Page({
   data: {
     stage: "",
     style: "clay",
+    aiIntro: false,
     engraving: "",
     sale: false,
     order: {},
@@ -228,7 +229,12 @@ Page({
             memory
               ? "/spaces/" + id + "/videos"
               : "/orders/" + id + "/previews",
-            { photos, style: this.data.style, engraving: this.data.engraving },
+            {
+              photos,
+              style: this.data.style,
+              engraving: this.data.engraving,
+              aiIntro: memory && this.data.aiIntro,
+            },
           );
           await this.refresh();
           wx.showToast({ title: "已提交" });
@@ -254,6 +260,8 @@ Page({
     try {
       const id = this.data.order.id,
         d = await call("/spaces/" + id);
+      if (d.failed && !d.draft)
+        return wx.showToast({ title: "合成失败，请重试", icon: "none" });
       if (!d.draft || d.busy)
         return wx.showToast({ title: "短片尚未就绪", icon: "none" });
       wx.downloadFile({

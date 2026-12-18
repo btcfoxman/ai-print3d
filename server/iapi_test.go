@@ -28,6 +28,12 @@ func TestGenerationPipeline(t *testing.T) {
 	var video []byte
 	_, fferr := exec.LookPath("ffmpeg")
 	if fferr == nil {
+		data, err := referenceImage([]string{photo, photo, photo})
+		cfg, decodeErr := jpeg.DecodeConfig(bytes.NewReader(data))
+		if err != nil || decodeErr != nil || cfg.Width != 2304 || cfg.Height != 1024 {
+			t.Fatal("multiple references", err, decodeErr)
+		}
+
 		src := path("clip.mp4")
 		if e := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=white:s=320x240:d=1", "-c:v", "libx264", src).Run(); e != nil {
 			t.Fatal(e)

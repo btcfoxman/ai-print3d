@@ -17,6 +17,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -137,6 +138,7 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader) (*http.
 	if e != nil {
 		return nil, errors.New("接口配置错误")
 	}
+	req.Header.Set("User-Agent", "Print3D/1.0 (+https://3d.kuaxixing.com)")
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
@@ -232,9 +234,44 @@ func aiAsset(raw string) (io.ReadCloser, error) {
 	return r.Body, nil
 }
 
+// The edit API accepts a single image. Keep every angle on one reference sheet.
+func referenceImage(photos []string) ([]byte, error) {
+	for _, k := range photos {
+		if !safeFile.MatchString(k) || !strings.HasSuffix(k, ".jpg") || restore(k) != nil {
+			return nil, errors.New("参考照片不可用")
+		}
+	}
+	if len(photos) == 1 {
+		data, e := os.ReadFile(path(photos[0]))
+		if e != nil {
+			return nil, errors.New("无法读取参考照片")
+		}
+		return data, nil
+	}
+	args := []string{"-nostdin", "-loglevel", "error", "-filter_complex_threads", "1"}
+	var filters, inputs string
+	for i, k := range photos {
+		args = append(args, "-i", path(k))
+		filters += fmt.Sprintf("[%d:v]scale=768:1024:force_original_aspect_ratio=decrease,pad=768:1024:(ow-iw)/2:(oh-ih)/2:white,setsar=1[ref%d];", i, i)
+		inputs += fmt.Sprintf("[ref%d]", i)
+	}
+	args = append(args, "-filter_complex", filters+inputs+fmt.Sprintf("hstack=inputs=%d", len(photos)), "-frames:v", "1", "-q:v", "2", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
+	timeout, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	data, e := exec.CommandContext(timeout, "ffmpeg", args...).Output()
+	if e != nil || len(data) == 0 {
+		return nil, errors.New("多角度照片合成失败")
+	}
+	return data, nil
+}
+
 func (c modelConfig) edit(photos []string, style string) (string, error) {
 	if len(photos) < 1 || len(photos) > 3 {
 		return "", errors.New("请上传 1–3 张照片")
+	}
+	reference, e := referenceImage(photos)
+	if e != nil {
+		return "", e
 	}
 	prompt, e := c.prompt("Describe studio lighting and composition for a single 3D printable " + style + " full-body portrait figurine. No other subjects or background objects.")
 	if e != nil {
@@ -246,23 +283,11 @@ func (c modelConfig) edit(photos []string, style string) (string, error) {
 	for k, v := range map[string]string{"model": c.Image, "prompt": prompt, "n": "1", "resolution": "1k", "response_format": "b64_json"} {
 		form.WriteField(k, v)
 	}
-	for i, k := range photos {
-		if !safeFile.MatchString(k) || restore(k) != nil {
-			return "", errors.New("参考照片不可用")
-		}
-		f, err := os.Open(path(k))
-		if err != nil {
-			return "", errors.New("无法读取参考照片")
-		}
-		part, err := form.CreatePart(textproto.MIMEHeader{"Content-Disposition": {fmt.Sprintf(`form-data; name="image"; filename="portrait-%d.jpg"`, i+1)}, "Content-Type": {"image/jpeg"}})
-		if err == nil {
-			_, err = io.Copy(part, f)
-		}
-		f.Close()
-		if err != nil {
-			return "", errors.New("无法上传参考照片")
-		}
+	part, err := form.CreatePart(textproto.MIMEHeader{"Content-Disposition": {`form-data; name="image"; filename="portrait.jpg"`}, "Content-Type": {"image/jpeg"}})
+	if err != nil {
+		return "", errors.New("参考照片编码失败")
 	}
+	part.Write(reference)
 	form.Close()
 	res, err := c.call("图像", "/images/edits", form.FormDataContentType(), &body)
 	if err != nil {
