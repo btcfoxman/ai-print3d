@@ -341,22 +341,39 @@ select {
 .studio .row {
   flex-wrap: wrap;
 }
-.preview-modes {
+.comparison-control {
   display: flex;
-  gap: 4px;
-  width: fit-content;
-  background: #e9eae3;
-  border-radius: 24px;
-  margin: 10px auto;
+  align-items: center;
+  gap: 16px;
+  max-width: 60vh;
+  margin: auto;
 }
-.preview-modes button {
-  margin: 3px;
-  padding: 10px 24px;
-  border-radius: 20px;
+.comparison-control input[type="range"] {
+  width: 100%;
+  min-width: 60px;
+  flex: 1;
+  accent-color: #234539;
+  padding: 0;
+  margin: 0;
+  cursor: ew-resize;
 }
-.preview-modes [aria-pressed="true"] {
-  background: #234539;
-  color: white;
+.comparison-control button {
+  font-weight: 600;
+  font-size: 15px;
+}
+.comparison img + img {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.comparison i {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  width: 2px;
+  background: #fff;
+  box-shadow: 0 0 4px #0004;
+  pointer-events: none;
 }
 .comparison {
   position: relative;
@@ -368,9 +385,6 @@ select {
   display: block;
   width: 100%;
   height: auto;
-}
-.silhouette img {
-  image-rendering: pixelated;
 }
 .comparison span {
   position: absolute;
@@ -622,20 +636,79 @@ html:lang(zh) h2 {
 .editions + .price {
   margin: 18px 0;
 }
-.group-study + figcaption {
-  bottom: 2%;
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  background: transparent;
-  color: #41584c;
-  text-shadow: none;
+figure img {
+  height: auto;
+  aspect-ratio: 1;
+}
+.address-book {
+  margin: 18px 0 12px;
+  display: grid;
+  gap: 12px;
+}
+.address-book .address-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid #d8ded9;
+  border-radius: 14px;
+  padding: 14px;
+  background: white;
+  cursor: pointer;
+}
+.address-line:has(:checked) {
+  border-color: #234539;
+  background: #f0f5ef;
+}
+.address-book input:is([type="radio"], [type="checkbox"]) {
+  accent-color: #234539;
+  width: 16px;
+  flex-shrink: 0;
+  height: 16px;
+  margin: 3px 0 0;
   padding: 0;
 }
-.group-study {
+.address-book small {
+  font-weight: 400;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
   display: block;
+}
+.address-line b {
+  color: #9a4029;
+  font-size: 12px;
+  margin-left: 10px;
+}
+.address-actions,
+.address-default {
+  display: flex !important;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+}
+.address-actions button {
+  font-size: 14px;
+  border-bottom: 1px solid #cfd8cf;
+  padding: 4px 0;
+}
+.address-actions button:last-child {
+  margin-left: auto;
+}
+.address-book fieldset {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.address-book .primary {
   width: 100%;
-  border-radius: 24px;
+  justify-content: center;
+}
+.address-book .row label {
+  min-width: 0;
+}
+.address-book [role="alert"] {
+  color: #983d2b;
 }
 @media (max-width: 780px) {
   .editions {

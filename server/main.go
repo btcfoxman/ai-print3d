@@ -129,6 +129,8 @@ func routes() http.Handler {
 	m.HandleFunc("POST /auth/login", authenticate)
 	m.HandleFunc("POST /auth/logout", logout)
 	m.HandleFunc("GET /account", myAccount)
+	m.HandleFunc("GET /account/addresses", addresses)
+	m.HandleFunc("POST /account/addresses", addresses)
 	m.HandleFunc("GET /admin/customers", adminCustomers)
 	m.HandleFunc("POST /admin/customers", adminCustomers)
 	m.HandleFunc("GET /catalog", catalog)
@@ -249,7 +251,9 @@ func detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'people',people,'price',price,'currency',currency,'preview',preview,'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
+	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'people',people,'price',price,'currency',currency,'preview',preview,'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),
+    'retryPreview',(select case when state='failed' and failure like '图像接口 HTTP 502%' and external_id='' then jobs.id end from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),
+    'frontIssue',(select case when state='failed' and failure like '正面检查未通过%' then failure end from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
 	if mgr {
 		query = `SELECT jsonb_build_object('id',id,'code',code,'locked',view_hash<>'','buyer',$3::boolean,'downloads',downloads,
  'files',coalesce((SELECT jsonb_agg(jsonb_build_object('key',m.key,'kind',m.kind,'created',m.created,'storage',m.backend) ORDER BY m.created DESC) FROM media m WHERE m.oid=$1 AND m.kind IN ('memory','video','html')),'[]'),'draft',draft,'failed',(select state='failed' from jobs where oid=$1 and kind='video' order by jobs.id desc limit 1),'published',published,'busy',exists(select from jobs where oid=$1 and kind='video' and state in ('running','queued')),'admin',$2::boolean) FROM spaces WHERE id=$1 AND deleted_at IS NULL`
@@ -285,6 +289,8 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 type actionInput struct {
+	RetryPreview                                     int64
+	CameraConfirmed                                  bool
 	AIIntro                                          bool
 	People                                           int
 	Delivery                                         json.RawMessage `json:"delivery,omitempty"`
@@ -392,6 +398,14 @@ func change(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		next := ""
+		if a == "retry-preview" {
+			var saved actionInput
+			if b.RetryPreview <= 0 || tx.QueryRow(ctx, `SELECT payload FROM jobs WHERE oid=$1 AND id=$2 AND kind='preview' AND state='failed' AND external_id='' AND failure LIKE '图像接口 HTTP 502%' AND id=(SELECT max(id) FROM jobs WHERE oid=$1 AND kind='preview')`, id, b.RetryPreview).Scan(&saved) != nil {
+				fail(w, 409, "Preview changed")
+				return
+			}
+			b = actionInput{People: people, Style: saved.Style, Engraving: saved.Engraving, Photos: saved.Photos}
+		}
 		switch {
 		case a == "address" && missingAddress && (stage == "paid" || stage == "paused") && authorized(r, owner, wxOrder):
 			var addr delivery
@@ -401,11 +415,14 @@ func change(w http.ResponseWriter, r *http.Request) {
 			}
 			next = "paid"
 			_, e = tx.Exec(ctx, "UPDATE orders SET shipping=$2 WHERE id=$1", id, addr)
-		case a == "previews" && !missingAddress && (stage == "paid" || stage == "preview") && draws < 3 && validText(b.Engraving) && (b.Style == "clay" || b.Style == "chibi") && validPortraitCount(people, len(b.Photos)) && photos("photo", 1, len(products)):
+			if e == nil {
+				e = rememberShipping(tx, owner, addr)
+			}
+		case (a == "previews" || a == "retry-preview") && !missingAddress && (stage == "paid" || stage == "preview") && draws < 3 && validText(b.Engraving) && (b.Style == "clay" || b.Style == "chibi") && validPortraitCount(people, len(b.Photos)) && photos("photo", 1, len(products)):
 			next = "drawing"
 			e = enqueue("preview")
 
-		case a == "confirm" && stage == "preview" && prev != "" && prev == b.Preview:
+		case a == "confirm" && b.CameraConfirmed && stage == "preview" && prev != "" && prev == b.Preview:
 			next = "modeling"
 			e = enqueue("model")
 			if e == nil {

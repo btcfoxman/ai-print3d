@@ -41,6 +41,11 @@ func TestGenerationPipeline(t *testing.T) {
 				t.Fatal("group reference layout", n, err, decodeErr, cfg)
 			}
 		}
+		small, resizeErr := previewJPEG(data, 1792)
+		size, decodeErr := jpeg.DecodeConfig(bytes.NewReader(small))
+		if resizeErr != nil || decodeErr != nil || size.Width != 1792 {
+			t.Fatal("reference downsize", resizeErr, decodeErr, size)
+		}
 		src := path("clip.mp4")
 		if e := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=white:s=320x240:d=1", "-c:v", "libx264", src).Run(); e != nil {
 			t.Fatal(e)
@@ -63,6 +68,7 @@ func TestGenerationPipeline(t *testing.T) {
 		w.Write(pic.Bytes())
 		return w.Result(), nil
 	})}
+	verdict := "PASS"
 	videoCalls := 0
 	aiClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "models.example.org" || r.Header.Get("Authorization") != "Bearer mock-new-key" {
@@ -76,14 +82,14 @@ func TestGenerationPipeline(t *testing.T) {
 			if field(decodePay(r.Body), "model") != "gpt-5.6-terra" {
 				t.Fatal("text model")
 			}
-			send(w, M{"choices": []M{{"message": M{"content": "studio lighting"}}}})
+			send(w, M{"choices": []M{{"message": M{"content": verdict}}}})
 		case "POST /v1/images/edits":
 			file, meta, err := r.FormFile("image")
 			if err != nil {
 				t.Fatal(err)
 			}
 			file.Close()
-			if r.FormValue("response_format") != "url" || r.FormValue("n") != "1" || r.FormValue("resolution") != "1k" || meta.Header.Get("Content-Type") != "image/jpeg" || r.FormValue("model") != "nano-banana-3" || !strings.Contains(r.FormValue("prompt"), "studio lighting") {
+			if r.FormValue("response_format") != "url" || r.FormValue("n") != "1" || r.FormValue("resolution") != "1k" || meta.Header.Get("Content-Type") != "image/jpeg" || r.FormValue("model") != "nano-banana-3" || !strings.Contains(r.FormValue("prompt"), frontRules) {
 				t.Fatal("image request")
 			}
 			send(w, M{"data": []M{{"url": assetURL}}})
@@ -131,12 +137,23 @@ func TestGenerationPipeline(t *testing.T) {
 	if e != nil || result == "" || restore(result) != nil || !j.complete(result, true) {
 		t.Fatal("preview failed", e)
 	}
+	cfg, err := models()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]error{"ANGLE": errAngle, "COUNT": errCount, "PASS": nil, "UNSURE": nil} {
+		verdict = value
+		if got := cfg.reviewFront(result, 1); got != want {
+			t.Fatal("front review", value, got)
+		}
+	}
+	verdict = "PASS"
 	var logged string
 	if downloads != 1 || db.QueryRow(ctx, "SELECT row_to_json(a)::text FROM ai_calls a WHERE job_id=$1 AND operation='图像'", j.ID).Scan(&logged) != nil || strings.Contains(logged, "private-test-signature") || !strings.Contains(logged, "response_format=url") {
 		t.Fatal("unexpected asset download or unsafe log")
 	}
 	var calls int
-	if e := db.QueryRow(ctx, "SELECT count(*) FROM ai_calls WHERE job_id=$1 AND failure='' AND http_status=200 AND operation IN ('文本','图像')", j.ID).Scan(&calls); e != nil || calls != 2 {
+	if e := db.QueryRow(ctx, "SELECT count(*) FROM ai_calls WHERE job_id=$1 AND failure='' AND http_status=200 AND operation IN ('正面检查','图像')", j.ID).Scan(&calls); e != nil || calls != 2 {
 		t.Fatal("missing preview calls", calls, e)
 	}
 	start()

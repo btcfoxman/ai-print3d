@@ -192,7 +192,7 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader, options
 	}
 	a := aiRecord{jobID: c.jobID, operation: label, endpoint: endpoint, options: options, prompt: prompt}
 	switch label {
-	case "文本":
+	case "文本", "正面检查":
 		a.model = c.Text
 	case "图像":
 		a.model = c.Image
@@ -364,16 +364,16 @@ func (c modelConfig) edit(j *job) (string, error) {
 	if e != nil {
 		return "", e
 	}
+	reference, e = previewJPEG(reference, 1792)
+	if e != nil {
+		return "", e
+	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(reference))
 	if err != nil {
 		return "", errors.New("无法解析 JPEG 参考图")
 	}
 	composition := portraitComposition(people, len(photos))
-	prompt, e := c.prompt("Suggest a short pose description for a printable " + style + " sculpture. " + composition + " No accessories or scenery. Do not describe backgrounds, lighting or additional people.")
-	if e != nil {
-		return "", e
-	}
-	prompt = fmt.Sprintf("Create ONE full-body %s sculpture in color. %s Preserve each identity, relative age, hairstyle and clothing. All faces visible, front view, sturdy connected limbs. Keep shoes on the same ground plane and show the whole group with a narrow clear margin. Pure solid white background, no cast shadow or scenery. Isolate figures only for mounting on a separately rendered shared pedestal. No platform, text, watermark or collage. Pose inspiration: %s", style, composition, prompt)
+	prompt := fmt.Sprintf("Create ONE full-body %s sculpture in color. %s %s Preserve each identity, relative age, hairstyle and clothing. Keep each person identifiable without changing their orientation. %s Show the full composition from hair to shoes with a narrow clear margin. Ground the sculpture at natural support points for mounting. Solid white background, no cast shadow or scenery. Isolate figures only for mounting on a separately rendered shared pedestal. No platform, text, watermark or collage.", style, composition, frontRules, poseRules)
 	details := fmt.Sprintf("%d 人 · %d 张 · image/jpeg · %d×%d · %d B · 1k", people, len(photos), cfg.Width, cfg.Height, len(reference))
 	if background {
 		return c.submitPreview(j, reference, prompt, details)

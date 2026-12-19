@@ -1,4 +1,8 @@
-export default function MainlandAddress() {
+export default function MainlandAddress({
+  value,
+}: {
+  value?: Record<string, string>;
+}) {
   return (
     <>
       {" "}
@@ -7,6 +11,7 @@ export default function MainlandAddress() {
           收件人
           <input
             name="name"
+            defaultValue={value?.Name || ""}
             autoComplete="shipping name"
             required
             maxLength={40}
@@ -16,6 +21,7 @@ export default function MainlandAddress() {
           手机号码
           <input
             name="phone"
+            defaultValue={value?.Phone || ""}
             type="tel"
             inputMode="numeric"
             autoComplete="shipping tel"
@@ -31,8 +37,9 @@ export default function MainlandAddress() {
           省份
           <select
             name="state"
+            defaultValue={value?.State || ""}
             autoComplete="shipping address-level1"
-            defaultValue=""
+
             required
           >
             <option value="" disabled>
@@ -49,6 +56,7 @@ export default function MainlandAddress() {
           市、区县
           <input
             name="city"
+            defaultValue={value?.City || ""}
             autoComplete="shipping address-level2"
             placeholder="如 杭州市西湖区"
             required
@@ -60,6 +68,7 @@ export default function MainlandAddress() {
         详细地址
         <input
           name="street"
+          defaultValue={value?.Street || ""}
           autoComplete="shipping street-address"
           placeholder="街道、小区和门牌号"
           minLength={4}

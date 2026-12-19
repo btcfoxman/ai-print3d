@@ -15,8 +15,8 @@ import {
   Sparkles,
   ChevronDown,
 } from "lucide-react";
-import { EditionPicker, GroupStudy, type Edition } from "./collection";
-import MainlandAddress from "./mainland-address";
+import { EditionPicker, type Edition } from "./collection";
+import AddressBook, { type Shipping } from "./address-book";
 import Studio, { request, stages } from "./studio";
 export default function Home() {
   const [cn, setCn] = useState(false),
@@ -153,7 +153,7 @@ export default function Home() {
       setBusy(false);
     }
   }
-  async function submit(form: FormData) {
+  async function submit(form: FormData, shipping?: Shipping) {
     setBusy(true);
     try {
       if (soldOut) throw Error(t("Today’s slots are full", "今日名额已满"));
@@ -166,7 +166,7 @@ export default function Home() {
           people,
           sku: item?.sku,
           provider: cn ? "alipay" : "stripe",
-          delivery: Object.fromEntries(form),
+          ...shipping,
         });
         if (cn) sessionStorage.setItem("pay-" + o.id, o.url);
         location.href = o.url;
@@ -185,6 +185,7 @@ export default function Home() {
         "Payment provider unavailable":
           "支付宝收银台暂时无法连接，请稍后重试。",
         "Pilot checkout is closed": "当前未开放下单。",
+        "Invalid address": "地址已变更或信息不完整，请重新打开订单核对地址。",
         "Invalid email": "请检查邮箱地址。",
       };
       setMsg(cn ? failures[detail] || detail : detail);
@@ -312,24 +313,23 @@ export default function Home() {
               </div>
             </div>
             <figure>
-              {item && item.people > 1 ? (
-                <GroupStudy item={item} cn={cn} />
-              ) : (
-                <img
-                  src="/mia.png"
-                  alt={t(
-                    "AI concept showing Mia’s portrait and an ivory sculpture holding daisies",
-                    "AI 示意图，手捧雏菊的白色肖像雕塑与原照",
-                  )}
-                />
-              )}
+              <img
+                key={people}
+                src={"/portrait-" + people + ".webp"}
+                width="1254"
+                height="1254"
+                alt={t(
+                  "Portrait and matching white sculpture for " +
+                    people +
+                    " on a shared base",
+                  people + " 人原照与刻字底座白色摆件对比示意",
+                )}
+              />
               <figcaption>
-                {people > 1
-                  ? t("Layout study · Shared base", "站位示意 · 共用刻字底座")
-                  : t(
-                      "AI concept · Solo in matte white",
-                      "AI 效果示意 · 哑光白单人款",
-                    )}
+                {t(
+                  "AI concept · Photo to sculpture",
+                  "AI 效果示意 · 原照与摆件对比",
+                )}
               </figcaption>
             </figure>
           </section>
@@ -379,14 +379,14 @@ export default function Home() {
                   "Choose a photo",
                   "选一张照片",
                   "Upload a group photo or one portrait per person. Choose a style and add a name or date.",
-                  "付款后上传清晰合照，或每人一张单人照，选择风格并填写名字或纪念日。",
+                  "上传全身照或合照，保留坐姿、牵手和拥抱等动作。也可每人上传一张单人照。",
                 ],
                 [
                   Sparkles,
                   "Approve the design",
                   "确认造型",
                   "Compare the color and white previews. You get two free redraws before printing.",
-                  "对比彩图与单色示意图，可免费重绘两次，确认后才制作。",
+                  "拖动对比彩图和单色打印仿真图，可免费重绘两次，确认后才制作。",
                 ],
                 [
                   ScanLine,
@@ -431,7 +431,7 @@ export default function Home() {
                 "What happens to my photos?",
                 "照片如何处理？",
                 "With your permission, IAPI processes portraits for previews. Tencent AI converts the approved design into a model. Never upload portraits without permission. The waitlist only collects your email for launch news.",
-                "经你授权后，IAPI 处理肖像照片生成预览，腾讯 AI 使用确认后的造型建模。请确保已获得肖像授权。开售通知仅收集邮箱用于上线提醒。",
+                "经你授权后，IAPI 处理肖像照片生成预览，腾讯 AI 使用确认后的造型建模。请确保已获得肖像授权。下单时保存收货地址，之后可在“我的订单”修改或删除。开售通知仅收集邮箱用于上线提醒。",
               ],
             ].map(([a, b, c, d]) => (
               <details key={a}>
@@ -560,6 +560,9 @@ export default function Home() {
                     {t("Sign out", "退出登录")}
                   </button>
                 </p>
+                <button className="outline" onClick={() => open("addresses")}>
+                  {t("Manage shipping addresses", "管理收货地址")}
+                </button>
                 {account?.orders.length === 0 &&
                   t("No orders yet.", "暂无订单。")}
                 {account?.orders.map(({ id, stage, created, people: n }) => (
@@ -575,6 +578,14 @@ export default function Home() {
                 ))}
                 <p role="alert">{msg}</p>
               </>
+            ) : dialog === "addresses" ? (
+              <>
+                <button className="text" onClick={() => open("orders")}>
+                  ← {t("My orders", "我的订单")}
+                </button>
+                <h2>{t("US addresses", "收货地址")}</h2>
+                <AddressBook key={String(cn) + login} cn={cn} />
+              </>
             ) : dialog === "thanks" ? (
               <>
                 <Check />
@@ -587,12 +598,7 @@ export default function Home() {
                 </p>
               </>
             ) : (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  submit(new FormData(e.currentTarget));
-                }}
-              >
+              <>
                 <h2>
                   {ready
                     ? (cn ? item?.zh : item?.en) + " · " + amount
@@ -613,106 +619,50 @@ export default function Home() {
                 </p>
                 {soldOut ? (
                   <strong>{t("Today's slots are full", "今日名额已满")}</strong>
-                ) : ready && cn ? (
-                  <div className="delivery">
-                    <MainlandAddress />
-                    <p>
-                      即将前往支付宝收银台。支付完成后，请登录下单账号，在“我的订单”继续定制。客服{" "}
-                      <a href={"mailto:" + catalog.support}>
-                        {catalog.support}
-                      </a>
-                    </p>
-                  </div>
                 ) : ready ? (
-                  <div className="delivery">
-                    <label>
-                      Recipient
-                      <input
-                        required
-                        name="name"
-                        autoComplete="shipping name"
-                        maxLength={80}
-                      />
-                    </label>
-                    <label>
-                      Street and apartment
-                      <input
-                        required
-                        name="street"
-                        autoComplete="shipping street-address"
-                        maxLength={120}
-                      />
-                    </label>
-                    <label>
-                      City
-                      <input
-                        required
-                        name="city"
-                        autoComplete="shipping address-level2"
-                        maxLength={80}
-                      />
-                    </label>
-                    <div className="row">
-                      <label>
-                        State
-                        <select
-                          name="state"
-                          required
-                          defaultValue=""
-                          autoComplete="shipping address-level1"
-                        >
-                          <option value="" disabled>
-                            Select
-                          </option>
-                          {"AL AZ AR CA CO CT DE FL GA ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY"
-                            .split(" ")
-                            .map((s) => (
-                              <option key={s}>{s}</option>
-                            ))}
-                        </select>
-                      </label>
-                      <label>
-                        ZIP code
-                        <input
-                          required
-                          name="zip"
-                          autoComplete="shipping postal-code"
-                          pattern="[0-9]{5}(-[0-9]{4})?"
-                          maxLength={10}
-                        />
-                      </label>
-                    </div>
+                  <>
+                    <AddressBook
+                      key={String(cn) + login}
+                      cn={cn}
+                      busy={busy}
+                      onUse={(shipping) => submit(new FormData(), shipping)}
+                      action={t(
+                        "Stripe Checkout · " + amount,
+                        "去支付宝支付 " + amount,
+                      )}
+                    />
                     <p>
-                      We use this address for fulfillment in China. Pay securely
-                      with Stripe and sign in to your account to upload your
-                      photo. Questions?{" "}
+                      {t(
+                        "Fulfilled in China. Questions? ",
+                        "付款后请在「我的订单」继续定制。客服 ",
+                      )}
                       <a href={"mailto:" + catalog.support}>
                         {catalog.support}
                       </a>
                     </p>
-                  </div>
+                  </>
                 ) : (
-                  <input
-                    required
-                    type="email"
-                    name="email"
-                    placeholder="you@example.com"
-                    maxLength={254}
-                  />
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      submit(new FormData(e.currentTarget));
+                    }}
+                  >
+                    <input
+                      required
+                      type="email"
+                      name="email"
+                      placeholder="you@example.com"
+                      maxLength={254}
+                    />
+                    <button className="primary" disabled={busy}>
+                      {busy ? "…" : t("Notify me", "登记通知")}{" "}
+                      <ArrowRight size={18} />
+                    </button>
+                  </form>
                 )}
-                <button className="primary" disabled={busy || soldOut}>
-                  {busy
-                    ? "…"
-                    : ready
-                      ? t(
-                          "Stripe Checkout · " + amount,
-                          "去支付宝支付 " + amount,
-                        )
-                      : t("Notify me", "登记通知")}{" "}
-                  <ArrowRight size={18} />
-                </button>
                 <p role="alert">{msg}</p>
-              </form>
+              </>
             )}
           </div>
         </div>

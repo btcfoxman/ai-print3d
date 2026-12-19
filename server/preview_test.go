@@ -29,7 +29,7 @@ func TestBackgroundPreviewResumesWithoutResubmission(t *testing.T) {
 	cfg := modelConfig{Image: "nano-banana-3", Text: "text", key: "test-secret", base: "https://api.iapi.si/v1", jobID: j.ID}
 	old, assets := aiClient, assetClient
 	defer func() { aiClient, assetClient = old, assets }()
-	submissions, prompts, polls := 0, 0, 0
+	submissions, polls := 0, 0
 	const source = "https://assets.example.org/preview.png?sig=sensitive"
 	const id = "resp_example"
 	assetClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
@@ -43,9 +43,6 @@ func TestBackgroundPreviewResumesWithoutResubmission(t *testing.T) {
 	aiClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		switch r.Method + " " + r.URL.Path {
-		case "POST /v1/chat/completions":
-			prompts++
-			send(w, M{"choices": []M{{"message": M{"content": "studio lighting"}}}})
 		case "POST /v1/responses":
 			submissions++
 			var req struct {
@@ -73,7 +70,7 @@ func TestBackgroundPreviewResumesWithoutResubmission(t *testing.T) {
 				t.Fatal("group composition missing")
 			}
 			data, _ := os.ReadFile(path(photo))
-			if parts[0].Type != "input_text" || !strings.Contains(parts[0].Text, "studio lighting") || parts[1].Type != "input_image" || parts[1].Image != "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(data) {
+			if parts[0].Type != "input_text" || !strings.Contains(parts[0].Text, frontRules) || !strings.Contains(parts[0].Text, poseRules) || parts[1].Type != "input_image" || parts[1].Image != "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(data) {
 				t.Fatal("bad inputs")
 			}
 			send(w, M{"id": id, "status": "queued"})
@@ -100,7 +97,7 @@ func TestBackgroundPreviewResumesWithoutResubmission(t *testing.T) {
 		}
 		j.Input.Photos = nil
 	}
-	if _, err := cfg.edit(&j); !errors.Is(err, errTaskFailed) || polls != 3 || submissions != 1 || prompts != 1 {
+	if _, err := cfg.edit(&j); !errors.Is(err, errTaskFailed) || polls != 3 || submissions != 1 {
 		t.Fatal("unexpected resubmission or poll", err)
 	}
 	var logged string

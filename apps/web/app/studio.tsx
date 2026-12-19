@@ -2,25 +2,10 @@
 import { useState, useEffect } from "react";
 import { SpacePrivacy, ViewingPassword } from "./space-privacy";
 import { LockKeyhole, Heart } from "lucide-react";
-import MainlandAddress from "./mainland-address";
+import AddressBook from "./address-book";
 import { io } from "socket.io-client";
-export async function request(path: string, body?: unknown, key = "") {
-  const multipart = body instanceof FormData;
-  const r = await fetch("/api/v1" + path, {
-    method: body ? "POST" : "GET",
-    body: multipart ? body : body ? JSON.stringify(body) : undefined,
-    headers: {
-      ...(key ? { Authorization: "Bearer " + key } : {}),
-      ...(multipart ? {} : { "Content-Type": "application/json" }),
-    },
-    cache: "no-store",
-  });
-  if (!r.ok)
-    throw Error(
-      (await r.json().catch(() => ({}))).error || "Service unavailable",
-    );
-  return r.json();
-}
+import { request } from "./api";
+export { request } from "./api";
 export const stages: Record<string, string> = {
   pending: "待付款",
   paid: "待上传照片",
@@ -48,7 +33,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
   const [data, set] = useState<any>({}),
     [error, msg] = useState(""),
     [image, show] = useState(""),
-    [mono, setMono] = useState(false),
+    [printImage, setPrintImage] = useState(""),
+    [percent, slide] = useState(50),
     [loaded, setLoaded] = useState(""),
     [busy, lock] = useState(false),
     [transfer, link] = useState("");
@@ -146,37 +132,40 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
   useEffect(() => {
     setLoaded("");
     show("");
+    setPrintImage("");
+    slide(50);
     if (!media) return;
-    let object = "",
-      active = true;
-    fetch(
-      "/api/v1/files/" +
-        media +
-        (memory ? "" : mono ? "?view=mono" : "?view=color"),
-      {
+    const controller = new AbortController(),
+      urls: string[] = [];
+    async function load(view: string) {
+      const r = await fetch("/api/v1/files/" + media + view, {
         headers: { Authorization: "Bearer " + managerKey() },
-      },
-    )
-      .then((r) => {
-        if (!r.ok) throw Error("Access denied");
-        return r.blob();
-      })
-      .then((b) => {
-        if (!active) return;
-        object = URL.createObjectURL(b);
-        setLoaded(media + (memory ? "" : String(mono)));
-        show(object);
+        signal: controller.signal,
+      });
+      if (!r.ok) throw Error("Preview unavailable");
+      const blob = await r.blob();
+      if (controller.signal.aborted) return "";
+      const object = URL.createObjectURL(blob);
+      urls.push(object);
+      return object;
+    }
+    Promise.all(memory ? [load("")] : [load("?view=color"), load("?view=mono")])
+      .then(([color, white]) => {
+        if (controller.signal.aborted) return;
+        setLoaded(media);
+        show(color);
+        setPrintImage(white || "");
       })
       .catch((e) => {
-        if (active) msg(e.message);
+        if (!controller.signal.aborted) msg(e.message);
       });
     return () => {
-      active = false;
-      URL.revokeObjectURL(object);
+      controller.abort();
+      urls.forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [media, mono, memory]);
+  }, [media, memory]);
   const people = data.people || 1;
-  const readyImage = image && loaded === media + (memory ? "" : String(mono));
+  const readyImage = image && loaded === media;
   const photoHint =
     people === 1
       ? t("1–3 portraits of the same person", "同一人的 1–3 张清晰照片")
@@ -227,6 +216,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
           style: b.get("style"),
           engraving: b.get("engraving"),
           preview: media,
+          retryPreview: a === "retry-preview" ? data.retryPreview : undefined,
+          cameraConfirmed: a === "confirm",
         },
         managerKey(),
       );
@@ -399,11 +390,32 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                       "Film rendering failed. Retry without the intro or contact support.",
                       "短片制作失败，可关闭 AI 片头后重试，或联系客服。",
                     )
-                  : t(
-                      "Preview failed. No attempt was deducted. Choose your photos again to retry.",
-                      "上次生成失败，未扣次数。请重新选择照片后重试。",
-                    )}
+                  : data.retryPreview
+                    ? t(
+                        "The image gateway did not respond correctly. No preview was deducted.",
+                        "生图网关返回 502，未扣预览次数。请稍后再试。",
+                      )
+                    : data.frontIssue
+                      ? t(
+                          "Camera angle or figure count check failed. No preview was deducted.",
+                          data.frontIssue + "，未扣预览次数。",
+                        )
+                      : t(
+                          "Preview failed. No attempt was deducted. Choose your photos again to retry.",
+                          "上次生成失败，未扣次数。请重新选择照片后重试。",
+                        )}
               </p>
+            )}
+          {!memory &&
+            data.retryPreview &&
+            ["paid", "preview"].includes(data.stage) && (
+              <button
+                className="outline"
+                disabled={busy}
+                onClick={() => act("retry-preview")}
+              >
+                {t("Retry with the same photos", "用原照片重试")}
+              </button>
             )}
           {data.manual &&
             !["refunded", "refund_review"].includes(data.stage) && (
@@ -415,32 +427,27 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
               </p>
             )}
           {data.needsAddress && ["paid", "paused"].includes(data.stage) && (
-            <form
-              className="delivery"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const delivery = Object.fromEntries(
-                  new FormData(e.currentTarget),
-                );
-                lock(true);
-                msg("");
-                try {
-                  await request(url + "/address", { delivery }, managerKey());
-                  await refresh();
-                } catch (e) {
-                  msg((e as Error).message);
-                } finally {
-                  lock(false);
-                }
-              }}
-            >
+            <>
               <h3>补填收件信息</h3>
-              <p>原订单关闭后已清除地址，请重新填写，保存后即可继续定制。</p>
-              <MainlandAddress />
-              <button className="primary" disabled={busy}>
-                保存收件信息
-              </button>
-            </form>
+              <p>原订单关闭后已清除订单地址，请核对后保存。</p>
+              <AddressBook
+                cn
+                busy={busy}
+                action="保存收件信息"
+                onUse={async ({ delivery }) => {
+                  lock(true);
+                  msg("");
+                  try {
+                    await request(url + "/address", { delivery }, managerKey());
+                    await refresh();
+                  } catch (e) {
+                    msg((e as Error).message);
+                  } finally {
+                    lock(false);
+                  }
+                }}
+              />
+            </>
           )}
           {data.stage === "pending" && data.provider === "alipay" && (
             <>
@@ -496,35 +503,25 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
               {t("Shipment", "物流单号")} · {data.tracking}
             </p>
           )}
-          {!memory && media && (
-            <div className="preview-modes">
-              <button
-                type="button"
-                aria-pressed={!mono}
-                onClick={() => setMono(false)}
-              >
-                {t("Color", "彩图")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={mono}
-                onClick={() => setMono(true)}
-              >
-                {t("White silhouette", "纯白剪影")}
-              </button>
-            </div>
-          )}
           {readyImage &&
             (memory ? (
               <video controls src={image} />
             ) : (
               <>
-                <div className={mono ? "comparison silhouette" : "comparison"}>
+                <div className="comparison">
                   <img
                     src={image}
                     alt={t("Figurine with shared base", "含底座造型预览")}
                   />
-                  {!mono && data.engraving && (
+                  <img
+                    src={printImage}
+                    style={{ clipPath: "inset(0 0 0 " + percent + "%)" }}
+                    alt={t("Matte white print simulation", "哑光白打印仿真图")}
+                  />
+                  {percent > 0 && percent < 100 && (
+                    <i aria-hidden="true" style={{ left: percent + "%" }} />
+                  )}
+                  {data.engraving && (
                     <span
                       style={{
                         fontSize:
@@ -537,20 +534,34 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                     </span>
                   )}
                 </div>
+                <div className="comparison-control">
+                  <button type="button" onClick={() => slide(100)}>
+                    {t("Color", "彩图")}
+                  </button>
+                  <input
+                    type="range"
+                    aria-label={t(
+                      "Compare color and print",
+                      "对比彩图和单色打印效果",
+                    )}
+                    aria-valuetext={t(
+                      percent + "% color",
+                      "彩图 " + percent + "%",
+                    )}
+                    min="0"
+                    max="100"
+                    value={percent}
+                    onChange={(e) => slide(Number(e.target.value))}
+                  />
+                  <button type="button" onClick={() => slide(0)}>
+                    {t("White print", "白模")}
+                  </button>
+                </div>
                 <p>
-                  {mono
-                    ? t(
-                        "Shape only. Check details in color. Engraving",
-                        "剪影只看外形，请切回彩图确认细节。底座刻字",
-                      )
-                    : t(
-                        people === 1
-                          ? "Check the portrait before approval. Base engraving"
-                          : "Check all " +
-                              people +
-                              " people before approval. Base engraving",
-                        "请确认 " + people + " 人均完整且没有重复。底座刻字",
-                      )}{" "}
+                  {t(
+                    "Drag to compare colors with the simulated white print. Check the camera, pose and number of people. Engraving",
+                    "拖动对比彩图与单色打印仿真图。请核对镜头是否正对摆件，以及人物姿态和人数。底座刻字",
+                  )}{" "}
                   {data.engraving || t("None", "无")}
                 </p>
               </>
@@ -558,8 +569,18 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
           {!memory && data.stage === "preview" && (
             <button
               className="primary"
-              disabled={busy || !readyImage || mono}
-              onClick={() => act("confirm")}
+              disabled={busy || !readyImage}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    t(
+                      "Is the camera square to the sculpture and are the original poses correct? Approving locks this design.",
+                      "请确认镜头正对摆件、人物姿态符合原照，确认后将锁定生产。",
+                    ),
+                  )
+                )
+                  act("confirm");
+              }}
             >
               {t("Approve design & lock for production", "确认造型并锁定生产")}
             </button>
@@ -584,6 +605,15 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                   : t("Personalize your portrait", "定制造型与底座")}
               </h3>
               <label>
+                {!memory && (
+                  <small>
+                    {t(
+                      "Use a full-body reference. Your first photo sets the pose, including head tilt and gaze. Use a group photo for interactions.",
+                      "建议使用全身照，按首图保留姿势、歪头和视线。想保留拥抱、牵手等互动，请用合照。",
+                    )}
+                    <br />
+                  </small>
+                )}
                 {memory ? t("5–15 pictures", "5–15 张照片") : photoHint} · JPG /
                 PNG
                 <input

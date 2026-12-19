@@ -21,6 +21,8 @@ var client = &http.Client{Timeout: 25 * time.Second}
 func checkout(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Region, Provider, Code, Shipping, SKU string
+		AddressID                             string
+		MakeDefault                           bool
 		People                                *int
 		Delivery                              delivery
 	}
@@ -106,6 +108,17 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 	if left < 1 {
 		fail(w, 409, "Daily capacity reached")
 		return
+	}
+	if b.Provider != "wechat" {
+		_, err = updateBook(tx, current(r), b.Region, addressChange{Action: "checkout", ID: b.AddressID, Delivery: b.Delivery, MakeDefault: b.MakeDefault})
+		if err == errAddress {
+			fail(w, 409, "Invalid address")
+			return
+		}
+		if err != nil {
+			fail(w, 503, "Unavailable")
+			return
+		}
 	}
 	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until,wx_buyer,provider,people) VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,''),$9,$10)", id, owner, b.Region, price, currency, ship, deadline, buyer, b.Provider, people)
 	if err != nil || tx.Commit(ctx) != nil {

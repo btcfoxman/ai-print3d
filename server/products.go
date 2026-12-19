@@ -48,15 +48,15 @@ func validPortraitCount(people, images int) bool {
 }
 func portraitComposition(people, images int) string {
 	if people == 1 {
-		return "Show exactly 1 person. All references show the same person."
+		return "Show exactly 1 person. All references show the same person. Match the first photo for the pose and use additional views for likeness only."
 	}
-	ref := "Use all people in the single group photo."
+	ref := "Use all people in the single group photo. Match the original arrangement, height relationships, interactions and gestures."
 	if images == people {
-		ref = "Each reference panel is a different person, in reading order left to right then top to bottom. Ignore blank cells."
+		ref = "Each panel is a different person, in reading order left to right then top to bottom. Preserve each pose and bring them together in a cohesive group. Ignore blank cells."
 	}
-	layout := "Arrange the figures close together in a shallow arc, each standing upright."
+	layout := "Adjust spacing only as needed to show all faces and keep the group compact."
 	if people == 6 {
-		layout = "Use two staggered rows of three with shorter people in front and clear sightlines between heads."
+		layout = "Fit two staggered rows of three with clear sightlines while retaining individual gestures and contact."
 	}
 	return fmt.Sprintf("Show exactly %d distinct people. %s No duplicates or omissions. %s", people, ref, layout)
 }

@@ -183,6 +183,12 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 		}
 		if msg == "" {
 			msg = "上游未提供可显示的错误说明"
+			if status == 502 && a.operation == "图像" {
+				msg = "网关未返回有效的生图响应，暂时无法确认是否受理。请先核对任务记录，避免重复提交"
+				if code == "" {
+					code = "bad_gateway"
+				}
+			}
 		}
 		if code != "" {
 			msg = code + " · " + msg

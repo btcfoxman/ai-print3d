@@ -34,6 +34,12 @@ export function CallResult({
       {message && (
         <div className="warning">
           {message}
+          {message.startsWith("图像接口 HTTP 502") && (
+            <p>
+              提交阶段网关响应异常。请按订单核对是否已有后续成功或运行中的任务，避免重复生图。请求
+              ID 可能仅为边缘节点追踪号。
+            </p>
+          )}
           {legacy && "。旧版未保存上游错误详情，无法仅凭状态码判断具体原因。"}
         </div>
       )}

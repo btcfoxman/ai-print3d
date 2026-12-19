@@ -183,6 +183,13 @@ func (j *job) process() (string, error) {
 		}
 		c.jobID = j.ID
 		key, e := c.edit(j)
+		if e == nil {
+			e = c.reviewFront(key, j.Input.People)
+			if e != nil {
+				_ = os.Remove(path(key))
+				key = ""
+			}
+		}
 		if e != nil {
 			j.Failure = e.Error()
 		}

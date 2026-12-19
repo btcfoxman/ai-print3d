@@ -1,5 +1,8 @@
 CREATE TABLE IF NOT EXISTS customers(
  id text PRIMARY KEY, login text NOT NULL UNIQUE, password_hash text NOT NULL, created timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS address_books(
+ customer_id text REFERENCES customers ON DELETE CASCADE, region text CHECK(region IN ('cn','us')),
+ entries jsonb NOT NULL CHECK(jsonb_typeof(entries)='array'), PRIMARY KEY(customer_id,region));
 CREATE TABLE IF NOT EXISTS customer_sessions(
  digest text PRIMARY KEY, customer_id text NOT NULL REFERENCES customers ON DELETE CASCADE, expires timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS session_expiry ON customer_sessions(expires);

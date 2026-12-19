@@ -29,38 +29,35 @@ func TestPortraitProducts(t *testing.T) {
 	}
 }
 
-func TestPortraitSilhouette(t *testing.T) {
+func TestPrintComparison(t *testing.T) {
 	src := image.NewRGBA(image.Rect(0, 0, 100, 100))
 	fill := func(rect image.Rectangle, c color.Color) {
 		draw.Draw(src, rect, image.NewUniform(c), image.Point{}, draw.Src)
 	}
 	white := color.RGBA{255, 255, 255, 255}
-	green := color.RGBA{32, 60, 53, 255}
+
 	fill(src.Bounds(), white)
 	fill(image.Rect(15, 10, 85, 90), color.RGBA{144, 48, 32, 255})
 	fill(image.Rect(25, 35, 75, 55), color.Black)
 	fill(image.Rect(35, 40, 65, 50), white)
 	for _, n := range []int{1, 6} {
 		view := portraitView(src, portrait(n), true)
+		full := portraitView(src, portrait(n), false)
+		shades := map[uint8]bool{}
 		for y := 0; y < viewSize; y++ {
 			for x := 0; x < viewSize; x++ {
-				c := view.At(x, y)
-				if c != green && c != white {
-					t.Fatal("unexpected tint", c)
+				c := view.At(x, y).(color.RGBA)
+				if c == full.At(x, y) {
+					continue
 				}
+				if y >= 824 || c.R != c.G || c.G != c.B || c.A != 255 {
+					t.Fatal("changed base or retained pigment", x, y)
+				}
+				shades[c.R] = true
 			}
 		}
-		for y := 420; y <= 930; y++ {
-			if view.At(500, y) != white {
-				t.Fatal("line or gap in figure/base", y)
-			}
-		}
-		if view.At(50, 100) != green || view.At(710, 890) != white {
-			t.Fatal("missing silhouette or base")
-		}
-		full := portraitView(src, portrait(n), false)
-		if full.At(500, 890) == full.At(500, 980) || full.At(500, 700) == white {
-			t.Fatal("missing color detail or base")
+		if len(shades) < 4 || view.At(50, 100) != full.At(50, 100) || view.At(500, 700) == full.At(500, 700) || view.At(500, 890) == view.At(500, 980) {
+			t.Fatal("lost relief, backdrop or shared base")
 		}
 	}
 }

@@ -25,6 +25,7 @@ Page({
     products: [],
     edition: {},
     mono: "",
+    percent: 50,
     order: {},
     email: "",
     video: "",
@@ -240,7 +241,7 @@ Page({
         this.setData({ video: "", draft: "", files: [] });
       if (order.preview && order.preview !== this.preview) {
         this.preview = order.preview;
-        this.setData({ image: "", mono: "" });
+        this.setData({ image: "", mono: "", percent: 50 });
         for (const view of ["color", "mono"])
           wx.downloadFile({
             url: base() + "/files/" + order.preview + "?view=" + view,
@@ -383,10 +384,36 @@ Page({
       },
     });
   },
+  compare(e) {
+    this.setData({ percent: e.detail.value });
+  },
+  async retryPreview() {
+    if (this.data.busy) return;
+    this.setData({ busy: true });
+    try {
+      const order = this.data.order;
+      await call("/orders/" + order.id + "/retry-preview", {
+        retryPreview: order.retryPreview,
+      });
+      await this.refresh();
+    } catch {
+      alertError();
+    } finally {
+      this.setData({ busy: false });
+    }
+  },
   async confirm() {
+    const ref = this.data.order.preview;
+    const check = await wx.showModal({
+      title: "确认造型",
+      content:
+        "请确认镜头正对摆件、人数正确，人物姿势与原照相符。确认后将锁定生产。",
+    });
+    if (!check.confirm || this.data.order.preview !== ref) return;
     try {
       await call("/orders/" + this.data.order.id + "/confirm", {
-        preview: this.data.order.preview,
+        preview: ref,
+        cameraConfirmed: true,
       });
       this.refresh();
     } catch {

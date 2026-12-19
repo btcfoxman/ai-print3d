@@ -106,6 +106,10 @@ func testAlipayCheckout(t *testing.T, people int, expected, selection string) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &order) != nil || order.ID != id || order.URL != "https://cashier.example/start" || order.Key != "" {
 		t.Fatal("cashier missing", w.Code)
 	}
+	var book []addressEntry
+	if err := db.QueryRow(ctx, "SELECT entries FROM address_books WHERE region='cn'").Scan(&book); err != nil || len(book) != 1 || book[0].Delivery.State != "浙江" {
+		t.Fatal("missing saved address", err)
+	}
 	var saved, price int
 	if err := db.QueryRow(ctx, "SELECT people,price FROM orders WHERE id=$1", id).Scan(&saved, &price); err != nil || saved != people || price != cents(expected) {
 		t.Fatal("product mismatch", err)

@@ -719,7 +719,7 @@ function Admin() {
                       )
                     }
                   >
-                    纯白剪影
+                    白模仿真图
                   </button>
                   <button
                     onClick={() => asset("files/" + o.preview, o.id + ".jpg")}

@@ -119,9 +119,8 @@ func portraitView(src image.Image, spec product, mono bool) image.Image {
 	pic, bg, crop := portraitMask(src)
 	dst := image.NewRGBA(image.Rect(0, 0, viewSize, viewSize))
 	paper, top, front, ink := color.RGBA{242, 241, 235, 255}, color.RGBA{255, 253, 245, 255}, color.RGBA{228, 224, 209, 255}, color.RGBA{173, 170, 155, 255}
-	white := color.RGBA{255, 255, 255, 255}
 	if mono {
-		paper, top, front, ink = color.RGBA{32, 60, 53, 255}, white, white, white
+		whitePLA(pic, bg)
 	}
 	draw.Draw(dst, dst.Bounds(), image.NewUniform(paper), image.Point{}, draw.Src)
 	radius := min(460, 370*spec.Width/(spec.Height-12))
@@ -150,11 +149,49 @@ func portraitView(src image.Image, spec product, mono bool) image.Image {
 				continue
 			}
 			c := pic.RGBAAt(sx, sy)
-			if mono {
-				c = white
-			}
 			dst.SetRGBA(500-width/2+x, 824-height+y, c)
 		}
 	}
 	return dst
+}
+
+// Compress pigment differences but retain relief, highlights and local shadows.
+// A summed-area table keeps the illumination estimate independent of blur radius.
+func whitePLA(pic *image.RGBA, background []bool) {
+	w, h := pic.Rect.Dx(), pic.Rect.Dy()
+	stride := w + 1
+	sums := make([]int32, stride*(h+1))
+	counts := make([]int32, len(sums))
+	luma := func(x, y int) int32 {
+		c := pic.RGBAAt(x, y)
+		return (54*int32(c.R) + 183*int32(c.G) + 19*int32(c.B)) >> 8
+	}
+	for y := range h {
+		var sum, n int32
+		for x := range w {
+			i := (y+1)*stride + x + 1
+			if !background[y*w+x] {
+				sum += luma(x, y)
+				n++
+			}
+			sums[i] = sums[i-stride] + sum
+			counts[i] = counts[i-stride] + n
+		}
+	}
+	radius := max(2, max(w, h)/44)
+	for y := range h {
+		for x := range w {
+			if background[y*w+x] {
+				continue
+			}
+			x1, x2 := max(0, x-radius), min(w, x+radius+1)
+			y1, y2 := max(0, y-radius)*stride, min(h, y+radius+1)*stride
+			box := func(a []int32) int32 { return a[y2+x2] - a[y1+x2] - a[y2+x1] + a[y1+x1] }
+			local := float64(box(sums)) / float64(box(counts))
+			l := float64(luma(x, y))
+			shade := int(202 + 45*math.Sqrt(l/255) + 50*math.Tanh((l-local)/62))
+			v := uint8(max(130, min(252, shade)))
+			pic.SetRGBA(x, y, color.RGBA{v, v, v, 255})
+		}
+	}
 }
