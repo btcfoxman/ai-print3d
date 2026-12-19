@@ -13,6 +13,12 @@ from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 
+PRODUCTS = {
+    p["people"]: p
+    for p in json.loads((Path(__file__).resolve().parents[1] / "server" / "products.json").read_text("utf-8"))
+}
+
+
 class Outline(BasePen):
     def __init__(self, glyphs):
         super().__init__(glyphs)
@@ -36,7 +42,7 @@ class Outline(BasePen):
             )
 
 
-def letters(text, font):
+def letters(text, font, width, front):
     if len(text) > 18:
         raise ValueError("At most 18 characters")
     face = TTFont(font, fontNumber=0)
@@ -57,7 +63,7 @@ def letters(text, font):
         offset += glyph.width
     label = unary_union(shapes)
     x, y, right, top = label.bounds
-    ratio = min(42 / (right - x), 7 / (top - y))
+    ratio = min(min(104, width * 0.55) / (right - x), 7 / (top - y))
     if ratio * (top - y) < 3:
         raise ValueError("Text too small for the base")
     label = scale(
@@ -67,38 +73,44 @@ def letters(text, font):
     for poly in getattr(label, "geoms", [label]):
         mesh = tm.creation.extrude_polygon(poly, 1, engine="earcut")
         mesh.apply_transform(tm.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
-        mesh.apply_translation([0, -29.8, 6])
+        mesh.apply_translation([0, 0.2 - front, 6])
         result.append(mesh)
     return result
 
 
-def prepare(person, text="", font=None, up="z"):
+def prepare(person, text="", font=None, up="z", people=1):
+    spec = PRODUCTS[people]
+    width, depth, height = spec["width"], spec["depth"], spec["height"]
+    front = round(depth * 0.395)
     if up == "y":
         person.apply_transform(tm.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
     person.process(validate=True)
     person.fill_holes()
     person.fix_normals(multibody=True)
-    if not person.is_volume or person.body_count != 1:
+    if not person.is_volume or not 1 <= person.body_count <= people:
         raise ValueError("Inspect disconnected or non-manifold mesh manually")
-    person.apply_scale(108.3 / person.extents[2])
+    person.apply_scale((height - 11.7) / person.extents[2])
     center = person.bounds.mean(axis=0)
     person.apply_translation([-center[0], -center[1], 11.7 - person.bounds[0, 2]])
-    if max(person.extents[:2]) > 120:
-        raise ValueError("Check orientation or simplify silhouette")
-    base = tm.creation.cylinder(radius=38, height=12, sections=160).apply_translation(
-        [0, 0, 6]
-    )
-    flat = tm.creation.box([90, 20, 20]).apply_translation([0, -40, 6])
+    if max(person.extents[:2]) > 230:
+        raise ValueError("Too wide for the production margin. Review the group layout")
+    feet = person.vertices[person.vertices[:, 2] <= 12]
+    if not len(feet) or np.any((feet[:, 0] / (width/2 - 1))**2 + (feet[:, 1] / (depth/2 - 1))**2 >= 1) or feet[:, 1].min() < 1 - front:
+        raise ValueError("Reposition the feet inside the shared base")
+    base = tm.creation.cylinder(radius=1, height=12, sections=160)
+    base.apply_scale([width/2, depth/2, 1])
+    base.apply_translation([0, 0, 6])
+    flat = tm.creation.box([width + 8, depth, 20]).apply_translation([0, -front - depth/2, 6])
     recess = tm.creation.cylinder(
         radius=14.15, height=2.2, sections=120
     ).apply_translation([0, 0, 0.1])
     base = tm.boolean.difference([base, flat, recess], engine="manifold")
-    parts = letters(text, font) if text.strip() else []
+    parts = letters(text, font, width, front) if text.strip() else []
     merged = tm.boolean.union([person, base, *parts], engine="manifold")
     if (
         not merged.is_volume
         or merged.body_count != 1
-        or abs(merged.extents[2] - 120) > 0.01
+        or abs(merged.extents[2] - height) > 0.01
     ):
         raise ValueError("Check feet, lettering and base connection manually")
     return merged
@@ -108,6 +120,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path)
     cli.add_argument("target", type=Path)
+    cli.add_argument("--people", type=int, choices=sorted(PRODUCTS), default=1)
     cli.add_argument("--text", default="")
     cli.add_argument("--font", type=Path)
     cli.add_argument("--up", choices=["z", "y"], default="z")
@@ -117,11 +130,13 @@ if __name__ == "__main__":
     if args.text and not args.font:
         cli.error("A licensed font is required")
     model = tm.load_mesh(args.source, process=True)
-    mesh = prepare(model, args.text, args.font, args.up)
+    mesh = prepare(model, args.text, args.font, args.up, args.people)
     mesh.export(args.target)
     print(
         json.dumps(
             {
+                "people": args.people,
+                "sku": PRODUCTS[args.people]["sku"],
                 "dimensions_mm": mesh.extents.round(2).tolist(),
                 "triangles": len(mesh.faces),
                 "manual_review_required": True,

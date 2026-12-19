@@ -21,6 +21,10 @@ Page({
     aiIntro: false,
     engraving: "",
     sale: false,
+    people: 1,
+    products: [],
+    edition: {},
+    mono: "",
     order: {},
     email: "",
     video: "",
@@ -142,7 +146,19 @@ Page({
   },
   async catalog() {
     const c = await call("/catalog");
-    this.setData({ sale: c.cn, remaining: c.remaining, support: c.support });
+    const products = c.products || [];
+    this.setData({
+      sale: c.cn,
+      remaining: c.remaining,
+      support: c.support,
+      products,
+      edition: products[this.data.people - 1] || {},
+    });
+  },
+  chooseEdition(e) {
+    if (this.data.busy) return;
+    const people = Number(e.currentTarget.dataset.people);
+    this.setData({ people, edition: this.data.products[people - 1] });
   },
   async findOrders() {
     try {
@@ -224,11 +240,25 @@ Page({
         this.setData({ video: "", draft: "", files: [] });
       if (order.preview && order.preview !== this.preview) {
         this.preview = order.preview;
-        wx.downloadFile({
-          url: base() + "/files/" + order.preview,
-          header: { Authorization: "Bearer " + key() },
-          success: (r) => this.setData({ image: r.tempFilePath }),
-        });
+        this.setData({ image: "", mono: "" });
+        for (const view of ["color", "mono"])
+          wx.downloadFile({
+            url: base() + "/files/" + order.preview + "?view=" + view,
+            header: { Authorization: "Bearer " + key() },
+            success: (r) => {
+              if (
+                this.data.order.preview === order.preview &&
+                r.statusCode === 200
+              )
+                this.setData({
+                  [view === "color" ? "image" : "mono"]: r.tempFilePath,
+                });
+              else this.preview = "";
+            },
+            fail: () => {
+              this.preview = "";
+            },
+          });
       }
     } catch {
       alertError();
@@ -238,7 +268,7 @@ Page({
     this.setData({ [e.currentTarget.dataset.k]: e.detail.value });
   },
   notify() {
-    call("/waitlist", { email: this.data.email })
+    call("/waitlist", { email: this.data.email, people: this.data.people })
       .then(() => wx.showToast({ title: "已登记" }))
       .catch(alertError);
   },
@@ -255,6 +285,8 @@ Page({
             try {
               const o = await call("/orders", {
                 region: "cn",
+                people: this.data.people,
+                sku: this.data.edition.sku,
                 code: l.code,
                 shipping: [
                   a.userName,
@@ -288,12 +320,27 @@ Page({
     const memory = e.currentTarget.dataset.kind === "memory",
       id = this.data.order.id;
     wx.chooseMedia({
-      count: memory ? 15 : 3,
+      count: memory
+        ? 15
+        : this.data.order.people > 1
+          ? this.data.order.people
+          : 3,
       mediaType: ["image"],
       success: async (r) => {
         try {
           if (memory && r.tempFiles.length < 5)
             return wx.showToast({ title: "请至少选择五张", icon: "none" });
+          const n = this.data.order.people;
+          if (
+            !memory &&
+            n > 1 &&
+            r.tempFiles.length !== 1 &&
+            r.tempFiles.length !== n
+          )
+            return wx.showToast({
+              title: "请选择一张合照或每人一张",
+              icon: "none",
+            });
           const photos = [];
           wx.showLoading({ title: "正在上传" });
           for (const x of r.tempFiles)

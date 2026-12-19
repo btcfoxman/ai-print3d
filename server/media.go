@@ -60,6 +60,14 @@ func file(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "Media temporarily unavailable")
 		return
 	}
+	if view := q.Get("view"); view != "" {
+		if kind != "preview" || (view != "color" && view != "mono") {
+			fail(w, 400, "Invalid view")
+			return
+		}
+		servePortrait(w, id, key, view == "mono")
+		return
+	}
 	http.ServeFile(w, r, path(key))
 }
 func storeMedia(id, kind, key string) bool {

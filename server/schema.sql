@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS orders(
  stage text not null default 'pending', shipping jsonb, payment_id text unique, style text default '', engraving text default '',
  photo text default '', preview text default '', draws int default 0, snapshot jsonb, model text default '', tracking text default '',
  created timestamptz default now(), updated timestamptz default now(), cost_cents int default 0);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS people integer NOT NULL DEFAULT 1 CHECK(people BETWEEN 1 AND 6);
 CREATE INDEX IF NOT EXISTS customer_orders ON orders(owner_hash,created DESC);
 CREATE TABLE IF NOT EXISTS spaces(
  id text primary key references orders, code text unique, manager_hash text not null,
@@ -19,6 +20,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active ON jobs(oid,kind) WHERE state IN ('
 CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action text, created timestamptz default now());
 CREATE TABLE IF NOT EXISTS media(key text primary key, oid text references orders, kind text, created timestamptz default now());
 CREATE TABLE IF NOT EXISTS reservations(email text primary key, created timestamptz default now());
+ALTER TABLE reservations ADD COLUMN IF NOT EXISTS products integer[] NOT NULL DEFAULT '{1}';
 CREATE UNIQUE INDEX IF NOT EXISTS single_x2d_bed ON orders ((true)) WHERE stage IN ('printing','clear_bed');
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS wx_buyer text;
 CREATE INDEX IF NOT EXISTS wx_orders ON orders(wx_buyer,created DESC) WHERE wx_buyer IS NOT NULL;

@@ -628,7 +628,7 @@ function Admin() {
         ))}
       <input
         value={query}
-        placeholder="账号、订单号、收银台单号或状态"
+        placeholder="账号、订单号、人数或状态"
         onChange={(e) => search(e.target.value)}
       />
       <p>{msg}</p>
@@ -638,6 +638,7 @@ function Admin() {
           [
             o.id,
             o.buyer,
+            (o.people || 1) + "人",
             o.checkout_id,
             o.stage,
             o.remark ? "手动补单" : "",
@@ -655,6 +656,13 @@ function Admin() {
             </b>
             　{o.currency.toUpperCase()} {o.price / 100}　{o.style}　铭牌{" "}
             {o.engraving}
+            <p className="oid">
+              <b>{o.people || 1} 人款</b>
+              {o.people === 6 ? " · 前后各三人错排" : ""} · 高{" "}
+              {data.launch.products?.[(o.people || 1) - 1]?.height} mm · 底座宽{" "}
+              {data.launch.products?.[(o.people || 1) - 1]?.width} mm · 切片参数{" "}
+              <code>--people {o.people || 1}</code>
+            </p>
             <p className="oid">
               {o.space_deleted && "回忆空间已注销 · "}
               {o.buyer ||
@@ -681,17 +689,44 @@ function Admin() {
               )}
               {o.model && (
                 <button
-                  onClick={() => asset("files/" + o.model, o.id + ".stl")}
+                  onClick={() =>
+                    asset(
+                      "files/" + o.model,
+                      o.id + "-" + (o.people || 1) + "p.stl",
+                    )
+                  }
                 >
                   下载 STL
                 </button>
               )}
               {o.preview && (
-                <button
-                  onClick={() => asset("files/" + o.preview, o.id + ".jpg")}
-                >
-                  查看确认图
-                </button>
+                <>
+                  <button
+                    onClick={() =>
+                      asset(
+                        "files/" + o.preview + "?view=color",
+                        o.id + "-color.png",
+                      )
+                    }
+                  >
+                    含底座彩图
+                  </button>
+                  <button
+                    onClick={() =>
+                      asset(
+                        "files/" + o.preview + "?view=mono",
+                        o.id + "-mono.png",
+                      )
+                    }
+                  >
+                    纯白剪影
+                  </button>
+                  <button
+                    onClick={() => asset("files/" + o.preview, o.id + ".jpg")}
+                  >
+                    建模原图
+                  </button>
+                </>
               )}
               {o.code && (
                 <button onClick={() => asset("qr/" + o.id, o.id + ".png")}>

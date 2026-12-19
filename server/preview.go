@@ -32,10 +32,16 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 		{"type": "input_text", "text": prompt},
 		{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(reference)},
 	}
+	aspect := "3:4"
+	if j.Input.People == 2 {
+		aspect = "1:1"
+	} else if j.Input.People >= 3 {
+		aspect = "4:3"
+	}
 	body, err := json.Marshal(M{
 		"model": c.Image, "background": true,
 		"tools":    []M{{"type": "image_generation"}},
-		"metadata": M{"resolution": "1k"},
+		"metadata": M{"resolution": "1k", "aspect_ratio": aspect},
 		"input":    []M{{"role": "user", "content": input}},
 	})
 	if err != nil {

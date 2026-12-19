@@ -86,7 +86,7 @@ func catalog(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "Unavailable")
 		return
 	}
-	out := M{"alipay": enabled("alipay"), "us": enabled("us"), "cn": enabled("cn"), "solo": M{"usd": 4999, "cny": 8900}, "remaining": left, "support": env("SUPPORT_EMAIL")}
+	out := M{"alipay": enabled("alipay"), "us": enabled("us"), "cn": enabled("cn"), "products": productsJSON, "solo": M{"usd": portrait(1).USD, "cny": portrait(1).CNY}, "remaining": left, "support": env("SUPPORT_EMAIL")}
 	if internal {
 		out["sales"] = env("SALES_ENABLED") == "true"
 		out["missing"] = M{"alipay": missing("alipay"), "us": missing("us"), "cn": missing("cn")}

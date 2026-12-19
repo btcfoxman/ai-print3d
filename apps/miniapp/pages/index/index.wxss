@@ -1,3 +1,3 @@
-page{background:#fbf8f2;color:#223b32;--td-brand-color:#234539}.wrap{padding:42rpx}.title{font-size:50rpx;font-weight:650;margin:30rpx 0}image,video{width:100%;border-radius:34rpx}.sub{color:#617167;font-size:24rpx;margin:20rpx 0}.price{font-weight:bold;font-size:44rpx;margin:34rpx 0}t-button{display:block;margin:26rpx 0}.white{filter:grayscale(100%) brightness(1.2)}
+page{background:#fbf8f2;color:#223b32;--td-brand-color:#234539}.wrap{padding:42rpx}.title{font-size:50rpx;font-weight:650;margin:30rpx 0}image,video{width:100%;border-radius:34rpx}.sub{color:#617167;font-size:24rpx;margin:20rpx 0}.price{font-weight:bold;font-size:44rpx;margin:34rpx 0}t-button{display:block;margin:26rpx 0}.editions{display:flex;gap:8rpx}.editions button{flex:1;margin:0;padding:0;font-size:26rpx;color:#234539;background:white}.editions .chosen{background:#234539;color:white}
 
 input{background:#fff;border-radius:20rpx;margin:16rpx 0;padding:28rpx;text-align:center}

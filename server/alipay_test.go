@@ -32,6 +32,11 @@ func TestAlipaySigning(t *testing.T) {
 }
 
 func TestAlipayCheckout(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testAlipayCheckout(t, 1, "89.00", "") })
+	t.Run("six", func(t *testing.T) { testAlipayCheckout(t, 6, "279.00", `"people":6,"sku":"sextet",`) })
+}
+
+func testAlipayCheckout(t *testing.T, people int, expected, selection string) {
 	checkoutDatabase(t)
 	for k, v := range map[string]string{"ALIPAY_APP_ID": "demo", "ALIPAY_SECRET": "sample", "ALIPAY_BASE_URL": "https://gateway.example", "ALIPAY_CHECKOUT_URL": "", "PAYMENT_CHANNELS": "alipay"} {
 		t.Setenv(k, v)
@@ -54,7 +59,7 @@ func TestAlipayCheckout(t *testing.T) {
 	old := client
 	defer func() { client = old }()
 	var id string
-	status, amount, ref := "WAIT_PAY", "89.00", "gate1"
+	status, amount, ref := "WAIT_PAY", expected, "gate1"
 	queries := 0
 	client = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Host != "gateway.example" {
@@ -65,7 +70,7 @@ func TestAlipayCheckout(t *testing.T) {
 		case "POST /api/publicly/external/pay/order/create":
 			m := decodePay(r.Body)
 			id = field(m, "extOrderNo")
-			if id == "" || field(m, "sign") != alipaySignature(m) || field(m, "amount") != "89.00" || field(m, "notifyUrl") != public()+"/api/v1/payments/webhooks/alipay" || field(m, "returnUrl") != public()+"/orders/"+id+"?from=alipay" || field(m, "uid") != id || len(m) != 11 {
+			if id == "" || field(m, "sign") != alipaySignature(m) || field(m, "amount") != expected || field(m, "notifyUrl") != public()+"/api/v1/payments/webhooks/alipay" || field(m, "returnUrl") != public()+"/orders/"+id+"?from=alipay" || field(m, "uid") != id || len(m) != 11 {
 				t.Fatal("invalid signed create")
 			}
 			data = M{"extOrderNo": id, "gatewayOrderNo": ref, "checkoutUrl": "https://cashier.example/start"}
@@ -88,12 +93,24 @@ func TestAlipayCheckout(t *testing.T) {
 	if post("/orders", "", `{"region":"cn","provider":"alipay"}`).Code != 400 {
 		t.Fatal("empty shipping")
 	}
-	w := post("/orders", "", `{"region":"cn","provider":"alipay","price":1,"delivery":{"name":"测试","state":"浙江","city":"杭州市西湖区","street":"测试地址1号","phone":"13800000000"}}`)
+	orderBody := func(product string) string {
+		return `{` + product + `"region":"cn","provider":"alipay","price":1,"delivery":{"name":"测试","state":"浙江","city":"杭州市西湖区","street":"测试地址1号","phone":"13800000000"}}`
+	}
+	for _, invalid := range []string{`"people":0,`, `"people":7,`, `"people":2,"sku":"solo",`} {
+		if post("/orders", "", orderBody(invalid)).Code != 400 {
+			t.Fatal("invalid product accepted", invalid)
+		}
+	}
+	w := post("/orders", "", orderBody(selection))
 	var order struct{ ID, Key, URL string }
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &order) != nil || order.ID != id || order.URL != "https://cashier.example/start" || order.Key != "" {
 		t.Fatal("cashier missing", w.Code)
 	}
-	if settle(receipt{id, "wrong", "cny", "cn", 8900, nil}) {
+	var saved, price int
+	if err := db.QueryRow(ctx, "SELECT people,price FROM orders WHERE id=$1", id).Scan(&saved, &price); err != nil || saved != people || price != cents(expected) {
+		t.Fatal("product mismatch", err)
+	}
+	if settle(receipt{id, "wrong", "cny", "cn", price, nil}) {
 		t.Fatal("wechat settled alipay order")
 	}
 	syncPath := "/orders/" + id + "/sync-payment"
@@ -102,7 +119,7 @@ func TestAlipayCheckout(t *testing.T) {
 	}
 	t.Setenv("SALES_ENABLED", "false")
 	notify := func(signed bool, age int64) string {
-		m := M{"appId": "demo", "merchantOrderNo": id, "externalOrderNo": "gate1", "amount": json.Number("89.00"), "status": "SUCCESS", "timestamp": time.Now().Unix() - age, "nonce": "nonce1"}
+		m := M{"appId": "demo", "merchantOrderNo": id, "externalOrderNo": "gate1", "amount": json.Number(expected), "status": "SUCCESS", "timestamp": time.Now().Unix() - age, "nonce": "nonce1"}
 		if signed {
 			m["sign"] = alipaySignature(m)
 		}
@@ -117,7 +134,7 @@ func TestAlipayCheckout(t *testing.T) {
 	if notify(true, 0) != "fail" {
 		t.Fatal("underpayment")
 	}
-	amount = "89.00"
+	amount = expected
 	ref = "wrong"
 	if notify(true, 0) != "fail" {
 		t.Fatal("wrong cashier order")
@@ -132,5 +149,23 @@ func TestAlipayCheckout(t *testing.T) {
 	}
 	if field(decodePay(post(syncPath, order.Key, "{}").Body), "stage") != "paid" {
 		t.Fatal("paid order missing")
+	}
+	if people == 6 {
+		if _, err := db.Exec(ctx, "INSERT INTO media(key,oid,kind) VALUES ('a.jpg',$1,'photo'),('b.jpg',$1,'photo')", id); err != nil {
+			t.Fatal(err)
+		}
+		path := "/orders/" + id + "/previews"
+		for _, photos := range []string{`"a.jpg","b.jpg"`, `"a.jpg","a.jpg","a.jpg","a.jpg","a.jpg","a.jpg"`} {
+			if post(path, "", `{"style":"clay","people":2,"photos":[`+photos+`]}`).Code != 409 {
+				t.Fatal("invalid group photos")
+			}
+		}
+		if post(path, "", `{"style":"clay","people":1,"photos":["a.jpg"]}`).Code != 200 {
+			t.Fatal("group photo rejected")
+		}
+		var input actionInput
+		if err := db.QueryRow(ctx, "SELECT payload FROM jobs WHERE oid=$1 AND kind='preview'", id).Scan(&input); err != nil || input.People != 6 {
+			t.Fatal("lost group size", err)
+		}
 	}
 }

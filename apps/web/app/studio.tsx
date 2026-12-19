@@ -48,7 +48,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
   const [data, set] = useState<any>({}),
     [error, msg] = useState(""),
     [image, show] = useState(""),
-    [percent, slide] = useState(50),
+    [mono, setMono] = useState(false),
+    [loaded, setLoaded] = useState(""),
     [busy, lock] = useState(false),
     [transfer, link] = useState("");
   const managerKey = () =>
@@ -143,22 +144,50 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
       return () => URL.revokeObjectURL(data.video);
   }, [view, data.video]);
   useEffect(() => {
+    setLoaded("");
+    show("");
     if (!media) return;
-    let object = "";
-    fetch("/api/v1/files/" + media, {
-      headers: { Authorization: "Bearer " + managerKey() },
-    })
+    let object = "",
+      active = true;
+    fetch(
+      "/api/v1/files/" +
+        media +
+        (memory ? "" : mono ? "?view=mono" : "?view=color"),
+      {
+        headers: { Authorization: "Bearer " + managerKey() },
+      },
+    )
       .then((r) => {
         if (!r.ok) throw Error("Access denied");
         return r.blob();
       })
       .then((b) => {
+        if (!active) return;
         object = URL.createObjectURL(b);
+        setLoaded(media + (memory ? "" : String(mono)));
         show(object);
       })
-      .catch((e) => msg(e.message));
-    return () => URL.revokeObjectURL(object);
-  }, [media]);
+      .catch((e) => {
+        if (active) msg(e.message);
+      });
+    return () => {
+      active = false;
+      URL.revokeObjectURL(object);
+    };
+  }, [media, mono, memory]);
+  const people = data.people || 1;
+  const readyImage = image && loaded === media + (memory ? "" : String(mono));
+  const photoHint =
+    people === 1
+      ? t("1–3 portraits of the same person", "同一人的 1–3 张清晰照片")
+      : t(
+          "One group photo of " +
+            people +
+            " or " +
+            people +
+            " individual portraits (one per person)",
+          "1 张 " + people + " 人合照，或 " + people + " 张单人照（每人一张）",
+        );
   async function act(a: string, f?: HTMLFormElement) {
     lock(true);
     msg("");
@@ -168,9 +197,15 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
         photos = [];
       if (
         f &&
-        (files.length < (memory ? 5 : 1) || files.length > (memory ? 15 : 3))
+        (memory
+          ? files.length < 5 || files.length > 15
+          : people === 1
+            ? files.length < 1 || files.length > 3
+            : files.length !== 1 && files.length !== people)
       )
-        throw Error(memory ? "Choose 5–15 pictures" : "Choose 1–3 photos");
+        throw Error(
+          memory ? t("Choose 5–15 pictures", "请上传 5–15 张照片") : photoHint,
+        );
       for (const file of files) {
         const fd = new FormData();
         fd.append("file", file);
@@ -342,6 +377,14 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
       {data.id && (
         <>
           <p>
+            {!memory && (
+              <b>
+                {people}
+                {t(people === 1 ? " person" : " people", " 人款")} ·{" "}
+                {data.currency === "usd" ? "$" : "¥"}
+                {(data.price / 100).toFixed(2)} ·{" "}
+              </b>
+            )}
             {id} ·{" "}
             {(cn ? stages[data.stage] : data.stage) ||
               (data.published
@@ -453,30 +496,61 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
               {t("Shipment", "物流单号")} · {data.tracking}
             </p>
           )}
-          {image &&
+          {!memory && media && (
+            <div className="preview-modes">
+              <button
+                type="button"
+                aria-pressed={!mono}
+                onClick={() => setMono(false)}
+              >
+                {t("Color", "彩图")}
+              </button>
+              <button
+                type="button"
+                aria-pressed={mono}
+                onClick={() => setMono(true)}
+              >
+                {t("White silhouette", "纯白剪影")}
+              </button>
+            </div>
+          )}
+          {readyImage &&
             (memory ? (
               <video controls src={image} />
             ) : (
               <>
-                <div className="comparison">
-                  <img src={image} alt="AI design" />
+                <div className={mono ? "comparison silhouette" : "comparison"}>
                   <img
                     src={image}
-                    style={{ clipPath: "inset(0 0 0 " + percent + "%)" }}
-                    alt="Monochrome illustration"
+                    alt={t("Figurine with shared base", "含底座造型预览")}
                   />
+                  {!mono && data.engraving && (
+                    <span
+                      style={{
+                        fontSize:
+                          people === 1 && Array.from(data.engraving).length > 12
+                            ? "1.65cqw"
+                            : undefined,
+                      }}
+                    >
+                      {data.engraving}
+                    </span>
+                  )}
                 </div>
-                <input
-                  aria-label="Compare"
-                  type="range"
-                  value={percent}
-                  onChange={(e) => slide(Number(e.target.value))}
-                />
                 <p>
-                  {t(
-                    "AI illustration · Monochrome filter. Engraving",
-                    "AI 单色效果仅供参考 · 底座刻字",
-                  )}{" "}
+                  {mono
+                    ? t(
+                        "Shape only. Check details in color. Engraving",
+                        "剪影只看外形，请切回彩图确认细节。底座刻字",
+                      )
+                    : t(
+                        people === 1
+                          ? "Check the portrait before approval. Base engraving"
+                          : "Check all " +
+                              people +
+                              " people before approval. Base engraving",
+                        "请确认 " + people + " 人均完整且没有重复。底座刻字",
+                      )}{" "}
                   {data.engraving || t("None", "无")}
                 </p>
               </>
@@ -484,7 +558,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
           {!memory && data.stage === "preview" && (
             <button
               className="primary"
-              disabled={busy}
+              disabled={busy || !readyImage || mono}
               onClick={() => act("confirm")}
             >
               {t("Approve design & lock for production", "确认造型并锁定生产")}
@@ -510,10 +584,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                   : t("Personalize your portrait", "定制造型与底座")}
               </h3>
               <label>
-                {memory
-                  ? t("5–15 pictures", "5–15 张照片")
-                  : t("1–3 portraits", "1–3 张清晰的单人照")}{" "}
-                · JPG / PNG
+                {memory ? t("5–15 pictures", "5–15 张照片") : photoHint} · JPG /
+                PNG
                 <input
                   required
                   name="file"

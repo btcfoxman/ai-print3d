@@ -1,15 +1,18 @@
 <view class="wrap"><view class="title">{{viewer?'一段专属回忆':'把喜欢的你，做成雕塑。'}}</view>
-<block wx:if="{{!viewer}}"><image mode="widthFix" src="https://3d.kuaxixing.com/mia.png"/><view class="sub">AI 效果示意 · 哑光白 · 12 厘米</view>
-<view class="price">¥89　<t-tag theme="success">含刻字和回忆空间</t-tag></view>
+<block wx:if="{{!viewer}}"><block wx:if="{{!stage}}">
+<image mode="widthFix" src="https://3d.kuaxixing.com/mia.png"/><view class="sub">单人效果示意 · 7 人及以上请先咨询客服</view>
+<view class="editions"><button wx:for="{{products}}" wx:key="sku" disabled="{{busy}}" data-people="{{item.people}}" class="{{people===item.people?'chosen':''}}" bind:tap="chooseEdition">{{item.people}}人</button></view>
+<view class="sub">{{edition.zh}} · 高约 {{edition.height/10}} cm · {{people===6?'前后错排':'共用刻字底座'}}</view>
+<view class="price">¥{{edition.cny/100}}　<t-tag theme="success">含刻字和回忆空间</t-tag></view></block>
 <block wx:if="{{!stage}}"><block wx:if="{{sale}}">
 <view class="sub">仅限中国大陆 · 含运费 · 确认造型前可申请取消</view>
 <t-button wx:if="{{remaining>0}}" loading="{{busy}}" theme="primary" block shape="round" bind:tap="buy">选择收件地址并下单 · 剩余 {{remaining}} 件</t-button>
 <view wx:else>今日名额已满</view></block>
 <block wx:else><t-input placeholder="接收开售通知的邮箱" data-k="email" bind:change="change"/><t-button theme="primary" block shape="round" bind:tap="notify">开售提醒</t-button></block></block>
-<block wx:else><view class="sub">订单 {{order.id}} · {{stage}}</view><view>请确保拥有照片授权。上传肖像即同意由 IAPI 生成预览，确认后由腾讯 AI 建模。</view>
+<block wx:else><view class="sub">{{order.people||1}} 人款 · ¥{{order.price/100}} · {{stage}} · {{order.id}}</view><view>请确保拥有照片授权。上传肖像即同意由 IAPI 生成预览，确认后由腾讯 AI 建模。</view>
 <block wx:if="{{stage==='paid'||stage==='preview'}}"><t-input placeholder="刻字（最多 18 字）" data-k="engraving" bind:change="change"/><t-radio-group value="{{style}}" data-k="style" bind:change="change"><t-radio value="clay" label="黏土风"/><t-radio value="chibi" label="Q 版"/></t-radio-group>
-<view wx:if="{{order.failed}}">上次预览失败，未扣次数，请重新上传。</view><t-button wx:if="{{order.draws<3}}" block shape="round" bind:tap="upload">上传照片生成预览</t-button>
-<block wx:if="{{stage==='preview'&&image}}"><image mode="widthFix" src="{{image}}"/><image mode="widthFix" class="white" src="{{image}}"/><view>AI 单色示意，刻字 {{order.engraving}}</view><t-button block theme="primary" bind:tap="confirm">确认造型并锁定生产</t-button></block></block>
+<view class="sub">{{order.people>1?"一张全员合照，或按顺序每人一张单人照":"同一人的 1–3 张照片"}}</view><view wx:if="{{order.failed}}">上次预览失败，未扣次数，请重新上传。</view><t-button wx:if="{{order.draws<3}}" block shape="round" bind:tap="upload">上传照片生成预览</t-button>
+<block wx:if="{{stage==='preview'&&image}}"><image mode="widthFix" src="{{image}}"/><view class="sub">请在彩图确认人数和细节。底座刻字 {{order.engraving||"无"}}</view><image wx:if="{{mono}}" mode="widthFix" src="{{mono}}"/><view>纯白剪影仅展示外形</view><t-button block theme="primary" bind:tap="confirm">确认造型并锁定生产</t-button></block></block>
 <block wx:if="{{stage==='pending'}}"><view>正在确认付款，已付款请勿重复下单。未付款约 32 分钟后自动关单。</view><t-button block bind:tap="closeCheckout">关闭未付款订单</t-button></block>
 <t-button wx:if="{{stage==='paid'||stage==='preview'||stage==='paused'}}" bind:tap="cancelOrder">申请取消订单</t-button>
 <view wx:if="{{order.tracking}}">物流单号 {{order.tracking}}</view>
@@ -35,7 +38,7 @@
 <block wx:if="{{!viewer}}">
 <t-button wx:if="{{stage && stage!=='pending'}}" block bind:tap="shop">返回商店</t-button>
 <t-button block bind:tap="findOrders">我的微信订单</t-button>
-<t-button wx:for="{{list}}" wx:key="id" block data-id="{{item.id}}" bind:tap="restoreOrder">{{item.id}} · {{item.stage}}</t-button>
+<t-button wx:for="{{list}}" wx:key="id" block data-id="{{item.id}}" bind:tap="restoreOrder">{{item.people}}人 · {{item.id}} · {{item.stage}}</t-button>
 </block>
 <view wx:if="{{support}}" class="sub">客服邮箱 {{support}}</view>
 <view wx:if="{{viewer && deleted}}" class="sub">购买人已永久注销此回忆空间，内容已删除。感谢你的到访。</view>

@@ -151,7 +151,7 @@ func myAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data json.RawMessage
-	if db.QueryRow(ctx, `SELECT coalesce(jsonb_agg(t),'[]') FROM (SELECT id,stage,created,price,currency FROM orders WHERE owner_hash=$1 ORDER BY created DESC)t`, a.owner()).Scan(&data) != nil {
+	if db.QueryRow(ctx, `SELECT coalesce(jsonb_agg(t),'[]') FROM (SELECT id,stage,created,price,currency,people FROM orders WHERE owner_hash=$1 ORDER BY created DESC)t`, a.owner()).Scan(&data) != nil {
 		fail(w, 503, "Unavailable")
 		return
 	}

@@ -33,6 +33,14 @@ func TestGenerationPipeline(t *testing.T) {
 			t.Fatal("multiple references", err, decodeErr)
 		}
 
+		photos := []string{photo, photo, photo, photo, photo, photo}
+		for n := 4; n <= 6; n++ {
+			data, err := referenceImage(photos[:n])
+			cfg, decodeErr := jpeg.DecodeConfig(bytes.NewReader(data))
+			if err != nil || decodeErr != nil || cfg.Width != (n+1)/2*768 || cfg.Height != 2048 {
+				t.Fatal("group reference layout", n, err, decodeErr, cfg)
+			}
+		}
 		src := path("clip.mp4")
 		if e := exec.Command("ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=white:s=320x240:d=1", "-c:v", "libx264", src).Run(); e != nil {
 			t.Fatal(e)

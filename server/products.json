@@ -1,0 +1,68 @@
+[
+  {
+    "people": 1,
+    "sku": "solo",
+    "zh": "单人肖像",
+    "en": "Solo",
+    "height": 120,
+    "width": 76,
+    "depth": 76,
+    "cny": 8900,
+    "usd": 4999
+  },
+  {
+    "people": 2,
+    "sku": "duo",
+    "zh": "双人肖像",
+    "en": "Duo",
+    "height": 135,
+    "width": 116,
+    "depth": 88,
+    "cny": 11900,
+    "usd": 6999
+  },
+  {
+    "people": 3,
+    "sku": "trio",
+    "zh": "三人合影",
+    "en": "Trio",
+    "height": 150,
+    "width": 154,
+    "depth": 98,
+    "cny": 15900,
+    "usd": 8999
+  },
+  {
+    "people": 4,
+    "sku": "quartet",
+    "zh": "四人合影",
+    "en": "Quartet",
+    "height": 150,
+    "width": 192,
+    "depth": 106,
+    "cny": 19900,
+    "usd": 10999
+  },
+  {
+    "people": 5,
+    "sku": "quintet",
+    "zh": "五人合影",
+    "en": "Quintet",
+    "height": 150,
+    "width": 224,
+    "depth": 116,
+    "cny": 23900,
+    "usd": 12999
+  },
+  {
+    "people": 6,
+    "sku": "sextet",
+    "zh": "六人合影",
+    "en": "Sextet",
+    "height": 150,
+    "width": 218,
+    "depth": 144,
+    "cny": 27900,
+    "usd": 14999
+  }
+]

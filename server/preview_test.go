@@ -22,7 +22,7 @@ func TestBackgroundPreviewResumesWithoutResubmission(t *testing.T) {
 	if jpeg.Encode(&b, image.NewRGBA(image.Rect(0, 0, 320, 320)), nil) != nil || !normalize(b.Bytes(), photo) {
 		t.Fatal("fixture")
 	}
-	j := job{Kind: "preview", Input: actionInput{Photos: []string{photo}, Style: "clay"}}
+	j := job{Kind: "preview", Input: actionInput{People: 6, Photos: []string{photo}, Style: "clay"}}
 	if err := db.QueryRow(ctx, "INSERT INTO jobs(kind,state,payload) VALUES('preview','running','{}') RETURNING id").Scan(&j.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -53,8 +53,11 @@ func TestBackgroundPreviewResumesWithoutResubmission(t *testing.T) {
 				ResponseFormat string `json:"response_format"`
 				Background     bool
 				Tools          []struct{ Type string }
-				Metadata       struct{ Resolution string }
-				Input          []struct {
+				Metadata       struct {
+					Resolution string
+					Aspect     string `json:"aspect_ratio"`
+				}
+				Input []struct {
 					Role    string
 					Content []struct {
 						Type, Text string
@@ -66,6 +69,9 @@ func TestBackgroundPreviewResumesWithoutResubmission(t *testing.T) {
 				t.Fatal("bad request")
 			}
 			parts := req.Input[0].Content
+			if req.Metadata.Aspect != "4:3" || !strings.Contains(parts[0].Text, "exactly 6 distinct people") || !strings.Contains(parts[0].Text, "staggered rows") {
+				t.Fatal("group composition missing")
+			}
 			data, _ := os.ReadFile(path(photo))
 			if parts[0].Type != "input_text" || !strings.Contains(parts[0].Text, "studio lighting") || parts[1].Type != "input_image" || parts[1].Image != "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(data) {
 				t.Fatal("bad inputs")

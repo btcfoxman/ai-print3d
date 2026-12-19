@@ -320,11 +320,20 @@ func referenceImage(photos []string) ([]byte, error) {
 	args := []string{"-nostdin", "-loglevel", "error", "-filter_complex_threads", "1"}
 	var filters, inputs string
 	for i, k := range photos {
-		args = append(args, "-i", path(k))
+		args = append(args, "-threads", "1", "-i", path(k))
 		filters += fmt.Sprintf("[%d:v]scale=768:1024:force_original_aspect_ratio=decrease,pad=768:1024:(ow-iw)/2:(oh-ih)/2:white,setsar=1[ref%d];", i, i)
 		inputs += fmt.Sprintf("[ref%d]", i)
 	}
-	args = append(args, "-filter_complex", filters+inputs+fmt.Sprintf("hstack=inputs=%d", len(photos)), "-frames:v", "1", "-q:v", "2", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
+	layout := fmt.Sprintf("hstack=inputs=%d", len(photos))
+	if len(photos) > 3 {
+		cols := (len(photos) + 1) / 2
+		cells := make([]string, len(photos))
+		for i := range cells {
+			cells[i] = fmt.Sprintf("%d_%d", 768*(i%cols), 1024*(i/cols))
+		}
+		layout = fmt.Sprintf("xstack=inputs=%d:layout=%s:fill=white", len(photos), strings.Join(cells, "|"))
+	}
+	args = append(args, "-filter_complex", filters+inputs+layout, "-frames:v", "1", "-q:v", "2", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
 	timeout, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	data, e := exec.CommandContext(timeout, "ffmpeg", args...).Output()
@@ -344,8 +353,12 @@ func (c modelConfig) edit(j *job) (string, error) {
 		return c.waitPreview(j.External)
 	}
 	photos, style := j.Input.Photos, j.Input.Style
-	if len(photos) < 1 || len(photos) > 3 {
-		return "", errors.New("请上传 1–3 张照片")
+	people := j.Input.People
+	if people == 0 {
+		people = 1
+	} // Jobs queued before group products.
+	if !validPortraitCount(people, len(photos)) {
+		return "", errors.New("单人款需 1–3 张照片，多人款需一张合照或每人一张单人照")
 	}
 	reference, e := referenceImage(photos)
 	if e != nil {
@@ -355,12 +368,13 @@ func (c modelConfig) edit(j *job) (string, error) {
 	if err != nil {
 		return "", errors.New("无法解析 JPEG 参考图")
 	}
-	prompt, e := c.prompt("Describe studio lighting and composition for a single 3D printable " + style + " full-body portrait figurine. No other subjects or background objects.")
+	composition := portraitComposition(people, len(photos))
+	prompt, e := c.prompt("Suggest a short pose description for a printable " + style + " sculpture. " + composition + " No accessories or scenery. Do not describe backgrounds, lighting or additional people.")
 	if e != nil {
 		return "", e
 	}
-	prompt = "Use the reference photos of ONE person. Preserve the subject's likeness, hairstyle and clothing. Create one full-body " + style + " figurine, front facing, in color. Connected sturdy limbs, plain background. No text, base, split panels or collage. " + prompt
-	details := fmt.Sprintf("image/jpeg · %d×%d · %d B · 1k", cfg.Width, cfg.Height, len(reference))
+	prompt = fmt.Sprintf("Create ONE full-body %s sculpture in color. %s Preserve each identity, relative age, hairstyle and clothing. All faces visible, front view, sturdy connected limbs. Keep shoes on the same ground plane and show the whole group with a narrow clear margin. Pure solid white background, no cast shadow or scenery. Isolate figures only for mounting on a separately rendered shared pedestal. No platform, text, watermark or collage. Pose inspiration: %s", style, composition, prompt)
+	details := fmt.Sprintf("%d 人 · %d 张 · image/jpeg · %d×%d · %d B · 1k", people, len(photos), cfg.Width, cfg.Height, len(reference))
 	if background {
 		return c.submitPreview(j, reference, prompt, details)
 	}

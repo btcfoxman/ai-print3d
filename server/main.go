@@ -139,7 +139,10 @@ func routes() http.Handler {
 	m.HandleFunc("POST /orders/{id}/close-checkout", closeCheckout)
 	m.HandleFunc("POST /orders/{id}/sync-payment", syncPayment)
 	m.HandleFunc("POST /waitlist", func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Email string }
+		var b struct {
+			Email  string
+			People int
+		}
 		if !input(w, r, &b) {
 			return
 		}
@@ -148,7 +151,16 @@ func routes() http.Handler {
 			fail(w, 400, "Invalid email")
 			return
 		}
-		_, e = db.Exec(ctx, "INSERT INTO reservations(email) VALUES($1) ON CONFLICT DO NOTHING", strings.ToLower(a.Address))
+		if b.People == 0 {
+			b.People = 1
+		}
+		if b.People < 1 || b.People > len(products) {
+			fail(w, 400, "Unsupported product")
+			return
+		}
+		_, e = db.Exec(ctx, `INSERT INTO reservations(email,products) VALUES($1,ARRAY[$2::int])
+        ON CONFLICT(email) DO UPDATE SET products=array_append(reservations.products,$2)
+        WHERE NOT $2=ANY(reservations.products)`, strings.ToLower(a.Address), b.People)
 		if e != nil {
 			fail(w, 503, "Unavailable")
 			return
@@ -171,7 +183,7 @@ func routes() http.Handler {
 			return
 		}
 		var data json.RawMessage
-		if db.QueryRow(ctx, "SELECT coalesce(jsonb_agg(t),'[]') FROM (SELECT email,created FROM reservations ORDER BY created DESC)t").Scan(&data) != nil {
+		if db.QueryRow(ctx, "SELECT coalesce(jsonb_agg(t),'[]') FROM (SELECT email,created,products FROM reservations ORDER BY created DESC)t").Scan(&data) != nil {
 			fail(w, 503, "Unavailable")
 			return
 		}
@@ -237,7 +249,7 @@ func detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'price',price,'currency',currency,'preview',preview,'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
+	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'people',people,'price',price,'currency',currency,'preview',preview,'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
 	if mgr {
 		query = `SELECT jsonb_build_object('id',id,'code',code,'locked',view_hash<>'','buyer',$3::boolean,'downloads',downloads,
  'files',coalesce((SELECT jsonb_agg(jsonb_build_object('key',m.key,'kind',m.kind,'created',m.created,'storage',m.backend) ORDER BY m.created DESC) FROM media m WHERE m.oid=$1 AND m.kind IN ('memory','video','html')),'[]'),'draft',draft,'failed',(select state='failed' from jobs where oid=$1 and kind='video' order by jobs.id desc limit 1),'published',published,'busy',exists(select from jobs where oid=$1 and kind='video' and state in ('running','queued')),'admin',$2::boolean) FROM spaces WHERE id=$1 AND deleted_at IS NULL`
@@ -262,7 +274,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 	e := db.QueryRow(ctx, `SELECT jsonb_build_object('pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
     (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
     (select substr(e.action,length('duplicate-alipay:')+1) from events e where e.oid=o.id and e.action like 'duplicate-alipay:%' order by e.id desc limit 1) as duplicate,
-    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure,
+    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.people,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure,
     (select a.request_id from ai_calls a where a.job_id=jobs.id and a.failure=jobs.failure and a.failure<>'' and a.started>=now()-interval '30 days' order by a.id desc limit 1) as request_id
     from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
 	if e != nil {
@@ -274,6 +286,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 
 type actionInput struct {
 	AIIntro                                          bool
+	People                                           int
 	Delivery                                         json.RawMessage `json:"delivery,omitempty"`
 	Style, Engraving, Preview, Tracking, Code, Token string
 	Photos                                           []string
@@ -297,12 +310,13 @@ func change(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 	var stage, prev, owner string
-	var draws int
+	var draws, people int
 	var missingAddress, wxOrder bool
-	if tx.QueryRow(ctx, "SELECT stage,preview,draws,owner_hash,coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),coalesce(provider='wechat',false) FROM orders WHERE id=$1 FOR UPDATE", id).Scan(&stage, &prev, &draws, &owner, &missingAddress, &wxOrder) != nil {
+	if tx.QueryRow(ctx, "SELECT stage,preview,draws,people,owner_hash,coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),coalesce(provider='wechat',false) FROM orders WHERE id=$1 FOR UPDATE", id).Scan(&stage, &prev, &draws, &people, &owner, &missingAddress, &wxOrder) != nil {
 		fail(w, 404, "Not found")
 		return
 	}
+	b.People = people // Orders fix the product at checkout, including retries.
 	result := M{"ok": true}
 	conflict := errors.New("invalid transition")
 	enqueue := func(kind string) error {
@@ -313,7 +327,12 @@ func change(w http.ResponseWriter, r *http.Request) {
 		if len(b.Photos) < min || len(b.Photos) > max {
 			return false
 		}
+		seen := make(map[string]bool, len(b.Photos))
 		for _, p := range b.Photos {
+			if kind == "photo" && people > 1 && seen[p] {
+				return false
+			}
+			seen[p] = true
 			var ok bool
 			if tx.QueryRow(ctx, "select exists(select from media where oid=$1 and key=$2 and kind=$3)", id, p, kind).Scan(&ok) != nil || !ok {
 				return false
@@ -382,7 +401,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 			}
 			next = "paid"
 			_, e = tx.Exec(ctx, "UPDATE orders SET shipping=$2 WHERE id=$1", id, addr)
-		case a == "previews" && !missingAddress && (stage == "paid" || stage == "preview") && draws < 3 && validText(b.Engraving) && (b.Style == "clay" || b.Style == "chibi") && photos("photo", 1, 3):
+		case a == "previews" && !missingAddress && (stage == "paid" || stage == "preview") && draws < 3 && validText(b.Engraving) && (b.Style == "clay" || b.Style == "chibi") && validPortraitCount(people, len(b.Photos)) && photos("photo", 1, len(products)):
 			next = "drawing"
 			e = enqueue("preview")
 
@@ -390,7 +409,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 			next = "modeling"
 			e = enqueue("model")
 			if e == nil {
-				_, e = tx.Exec(ctx, `UPDATE orders SET snapshot=jsonb_build_object('photo',photo,'preview',preview,'style',style,'engraving',engraving,'model','hy-3d-3.6','height_mm',120) WHERE id=$1`, id)
+				_, e = tx.Exec(ctx, `UPDATE orders SET snapshot=jsonb_build_object('photo',photo,'preview',preview,'style',style,'engraving',engraving,'model','hy-3d-3.6','people',people,'sku',$2::text,'height_mm',$3::int,'base_width_mm',$4::int,'base_depth_mm',$5::int) WHERE id=$1`, id, portrait(people).SKU, portrait(people).Height, portrait(people).Width, portrait(people).Depth)
 			}
 		case a == "cancel" && (stage == "paid" || stage == "preview" || stage == "paused"):
 			next = "refund_review"

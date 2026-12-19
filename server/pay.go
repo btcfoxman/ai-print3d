@@ -20,8 +20,9 @@ var client = &http.Client{Timeout: 25 * time.Second}
 
 func checkout(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		Region, Provider, Code, Shipping string
-		Delivery                         delivery
+		Region, Provider, Code, Shipping, SKU string
+		People                                *int
+		Delivery                              delivery
 	}
 	if !input(w, r, &b) {
 		return
@@ -55,9 +56,18 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Enter a complete shipping address in the contiguous US")
 		return
 	}
-	price, currency := 4999, "usd"
+	people := 1
+	if b.People != nil {
+		people = *b.People
+	}
+	if people < 1 || people > len(products) || b.SKU != "" && b.SKU != portrait(people).SKU {
+		fail(w, 400, "Unsupported product")
+		return
+	}
+	item := portrait(people)
+	price, currency := item.USD, "usd"
 	if b.Region == "cn" {
-		price, currency = 8900, "cny"
+		price, currency = item.CNY, "cny"
 		if channel == "alipay" {
 			if !b.Delivery.mainland() {
 				fail(w, 400, "请填写完整的中国大陆收件地址和手机号")
@@ -97,17 +107,17 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "Daily capacity reached")
 		return
 	}
-	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until,wx_buyer,provider) VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,''),$9)", id, owner, b.Region, price, currency, ship, deadline, buyer, b.Provider)
+	_, err = tx.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency,shipping,checkout_until,wx_buyer,provider,people) VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,''),$9,$10)", id, owner, b.Region, price, currency, ship, deadline, buyer, b.Provider, people)
 	if err != nil || tx.Commit(ctx) != nil {
 		fail(w, 503, "Unavailable")
 		return
 	}
-	result := M{"id": id}
+	result := M{"id": id, "people": people, "sku": item.SKU, "price": price, "currency": currency}
 	if b.Provider == "wechat" {
 		result["key"] = key
 	}
 	if b.Region == "us" {
-		form := url.Values{"mode": {"payment"}, "client_reference_id": {id}, "success_url": {public() + "/orders/" + id}, "cancel_url": {public() + "/orders/" + id}, "line_items[0][quantity]": {"1"}, "line_items[0][price_data][unit_amount]": {"4999"}, "line_items[0][price_data][currency]": {"usd"}, "line_items[0][price_data][product_data][name]": {"Solo • 12 cm custom sculpture"}, "expires_at": {strconv.FormatInt(deadline.Unix(), 10)}, "payment_method_types[]": {"card"}}
+		form := url.Values{"mode": {"payment"}, "client_reference_id": {id}, "success_url": {public() + "/orders/" + id}, "cancel_url": {public() + "/orders/" + id}, "line_items[0][quantity]": {"1"}, "line_items[0][price_data][unit_amount]": {strconv.Itoa(price)}, "line_items[0][price_data][currency]": {"usd"}, "line_items[0][price_data][product_data][name]": {item.nameUS()}, "expires_at": {strconv.FormatInt(deadline.Unix(), 10)}, "payment_method_types[]": {"card"}}
 		req, _ := http.NewRequest("POST", "https://api.stripe.com/v1/checkout/sessions", strings.NewReader(form.Encode()))
 		req.SetBasicAuth(env("STRIPE_SECRET"), "")
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -122,11 +132,11 @@ func checkout(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	} else if channel == "alipay" {
-		if ref, link := createAlipay(id); link != "" {
+		if ref, link := createAlipay(id, item); link != "" {
 			result["checkout"] = ref
 			result["url"] = link
 		}
-	} else if data := wechatPay(id, payer, deadline); data != nil {
+	} else if data := wechatPay(id, payer, deadline, item); data != nil {
 		result["wx"] = data
 		result["checkout"] = id
 	}
@@ -163,13 +173,13 @@ func wechatLogin(code string) string {
 	}
 	return payer.Openid
 }
-func wechatPay(id, openid string, deadline time.Time) *jsapi.PrepayWithRequestPaymentResponse {
+func wechatPay(id, openid string, deadline time.Time, item product) *jsapi.PrepayWithRequestPaymentResponse {
 	app, mch := env("WX_APPID"), env("WX_MCHID")
 	svc := wechatService()
 	if svc == nil {
 		return nil
 	}
-	data, _, e := svc.PrepayWithRequestPayment(ctx, jsapi.PrepayRequest{TimeExpire: &deadline, Appid: &app, Mchid: &mch, Description: core.String("单人雕塑定制"), OutTradeNo: &id, NotifyUrl: core.String(public() + "/api/v1/payments/webhooks/wechat"), Payer: &jsapi.Payer{Openid: &openid}, Amount: &jsapi.Amount{Total: core.Int64(8900)}})
+	data, _, e := svc.PrepayWithRequestPayment(ctx, jsapi.PrepayRequest{TimeExpire: &deadline, Appid: &app, Mchid: &mch, Description: core.String(item.nameCN()), OutTradeNo: &id, NotifyUrl: core.String(public() + "/api/v1/payments/webhooks/wechat"), Payer: &jsapi.Payer{Openid: &openid}, Amount: &jsapi.Amount{Total: core.Int64(int64(item.CNY))}})
 	if e != nil {
 		return nil
 	}

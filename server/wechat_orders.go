@@ -19,7 +19,7 @@ func wechatOrders(w http.ResponseWriter, r *http.Request) {
 	if b.ID == "" {
 		var orders json.RawMessage
 		if db.QueryRow(ctx, `SELECT coalesce(jsonb_agg(t),'[]') FROM (
- SELECT id,stage,created FROM orders WHERE wx_buyer=$1 AND region='cn' AND stage<>'expired'
+ SELECT id,stage,created,people FROM orders WHERE wx_buyer=$1 AND region='cn' AND stage<>'expired'
  ORDER BY created DESC LIMIT 50)t`, buyer).Scan(&orders) != nil {
 			fail(w, 503, "Unavailable")
 			return

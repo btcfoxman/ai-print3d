@@ -15,13 +15,16 @@ import {
   Sparkles,
   ChevronDown,
 } from "lucide-react";
+import { EditionPicker, GroupStudy, type Edition } from "./collection";
 import MainlandAddress from "./mainland-address";
 import Studio, { request, stages } from "./studio";
 export default function Home() {
   const [cn, setCn] = useState(false),
     [path, setPath] = useState("/"),
     [dialog, setDialog] = useState(""),
+    [people, choose] = useState(1),
     [catalog, setCatalog] = useState({
+      products: [] as Edition[],
       us: false,
       cn: false,
       alipay: false,
@@ -32,12 +35,18 @@ export default function Home() {
     [busy, setBusy] = useState(false),
     [account, setAccount] = useState<{
       login: string;
-      orders: { id: string; stage: string; created: string }[];
+      orders: { id: string; stage: string; created: string; people: number }[];
     }>(),
     [after, setAfter] = useState("orders");
   const login = account?.login;
+  const item = catalog.products?.find((p) => p.people === people);
+  const amount = item
+    ? cn
+      ? "¥" + item.cny / 100
+      : "$" + (item.usd / 100).toFixed(2)
+    : "…";
   const sale = cn ? catalog.alipay : catalog.us;
-  const ready = sale && catalog.remaining > 0;
+  const ready = !!item && sale && catalog.remaining > 0;
   const soldOut = sale && catalog.remaining === 0;
   const t = (a: string, b: string) => (cn ? b : a);
   useEffect(() => {
@@ -45,6 +54,8 @@ export default function Home() {
   }, [cn]);
   useEffect(() => {
     setPath(location.pathname);
+    const count = Number(new URLSearchParams(location.search).get("people"));
+    if (Number.isInteger(count) && count >= 1 && count <= 6) choose(count);
     if (new URLSearchParams(location.search).get("lang") === "zh")
       localStorage.lang = "zh";
     setCn(
@@ -147,11 +158,13 @@ export default function Home() {
     try {
       if (soldOut) throw Error(t("Today’s slots are full", "今日名额已满"));
       if (!ready) {
-        await request("/waitlist", { email: form.get("email") });
+        await request("/waitlist", { people, email: form.get("email") });
         setDialog("thanks");
       } else {
         const o = await request("/orders", {
           region: cn ? "cn" : "us",
+          people,
+          sku: item?.sku,
           provider: cn ? "alipay" : "stripe",
           delivery: Object.fromEntries(form),
         });
@@ -238,13 +251,15 @@ export default function Home() {
             <div className="intro">
               <div className="eyebrow">
                 <span />
-                {t("THE SOLO COLLECTION", "单人肖像系列")}
+                {t("THE PORTRAIT COLLECTION", "定制肖像系列")}
               </div>
               <h1>
                 {t("One photo.", "一张照片，")}
                 <br />
-                {t("A little ", "一个小小的")}
-                <em>{t("you.", "你。")}</em>
+                {people === 1
+                  ? t("A little ", "一个小小的")
+                  : t("All of ", "小小的")}
+                <em>{people === 1 ? t("you.", "你。") : t("us.", "我们。")}</em>
               </h1>
               <p>
                 {t(
@@ -252,8 +267,22 @@ export default function Home() {
                   "把喜欢的照片做成一座哑光白雕塑。轻扫底座二维码，重温为你珍藏的回忆短片。",
                 )}
               </p>
+              {item && (
+                <EditionPicker
+                  items={catalog.products}
+                  value={item}
+                  cn={cn}
+                  support={catalog.support}
+                  choose={(n) => {
+                    choose(n);
+                    const u = new URL(location.href);
+                    u.searchParams.set("people", String(n));
+                    history.replaceState(null, "", u);
+                  }}
+                />
+              )}
               <div className="price">
-                {cn ? "¥89" : "$49.99"}{" "}
+                {amount}{" "}
                 <small>
                   {t("Includes a personalized base", "含定制刻字底座")}
                 </small>
@@ -261,12 +290,16 @@ export default function Home() {
               <div className="row actions">
                 {soldOut ? (
                   <strong>{t("Today’s slots are full", "今日名额已满")}</strong>
-                ) : cn && catalog.cn && !ready ? (
+                ) : cn && catalog.cn && !ready && !!item ? (
                   <strong>
                     请在微信小程序下单 · 今日剩余 {catalog.remaining} 件
                   </strong>
                 ) : (
-                  <button className="primary" onClick={() => open("order")}>
+                  <button
+                    className="primary"
+                    disabled={!item}
+                    onClick={() => open("order")}
+                  >
                     {ready
                       ? t("Create yours", "支付宝下单")
                       : t("Join the waitlist", "开售提醒")}
@@ -279,18 +312,24 @@ export default function Home() {
               </div>
             </div>
             <figure>
-              <img
-                src="/mia.png"
-                alt={t(
-                  "AI concept showing Mia’s portrait and an ivory sculpture holding daisies",
-                  "AI 示意图，手捧雏菊的白色肖像雕塑与原照",
-                )}
-              />
+              {item && item.people > 1 ? (
+                <GroupStudy item={item} cn={cn} />
+              ) : (
+                <img
+                  src="/mia.png"
+                  alt={t(
+                    "AI concept showing Mia’s portrait and an ivory sculpture holding daisies",
+                    "AI 示意图，手捧雏菊的白色肖像雕塑与原照",
+                  )}
+                />
+              )}
               <figcaption>
-                {t(
-                  "AI concept · Solo in matte white",
-                  "AI 效果示意 · 哑光白单人款",
-                )}
+                {people > 1
+                  ? t("Layout study · Shared base", "站位示意 · 共用刻字底座")
+                  : t(
+                      "AI concept · Solo in matte white",
+                      "AI 效果示意 · 哑光白单人款",
+                    )}
               </figcaption>
             </figure>
           </section>
@@ -298,8 +337,8 @@ export default function Home() {
             {[
               [
                 Box,
-                "12 cm tall",
-                "12 厘米高",
+                (item ? item.height / 10 : "…") + " cm tall",
+                "约 " + (item ? item.height / 10 : "…") + " 厘米高",
                 "Matte white PLA",
                 "哑光白 PLA 材质",
               ],
@@ -339,8 +378,8 @@ export default function Home() {
                   Camera,
                   "Choose a photo",
                   "选一张照片",
-                  "Upload a clear portrait after checkout. Choose a style and add a name or date.",
-                  "付款后上传清晰正面照，选择风格并填写名字或纪念日。",
+                  "Upload a group photo or one portrait per person. Choose a style and add a name or date.",
+                  "付款后上传清晰合照，或每人一张单人照，选择风格并填写名字或纪念日。",
                 ],
                 [
                   Sparkles,
@@ -379,8 +418,8 @@ export default function Home() {
               [
                 "Will it look exactly like the preview?",
                 "实物和预览完全相同吗？",
-                "The preview is an AI illustration. Fine features, proportions and surface texture can vary in the 12 cm print. We check each piece by hand.",
-                "预览为 AI 示意，12cm 实物的细节、比例和表面纹理可能略有差异，我们会逐件检查。",
+                "The preview is an AI illustration. Fine features, proportions and surface texture can vary in the finished print. We check each piece by hand.",
+                "预览为 AI 示意，实物的细节、比例和表面纹理可能略有差异，我们会逐件检查。",
               ],
               [
                 "Who can watch my video?",
@@ -523,9 +562,10 @@ export default function Home() {
                 </p>
                 {account?.orders.length === 0 &&
                   t("No orders yet.", "暂无订单。")}
-                {account?.orders.map(({ id, stage, created }) => (
+                {account?.orders.map(({ id, stage, created, people: n }) => (
                   <a className="order-entry" key={id} href={"/orders/" + id}>
-                    <b>{cn ? stages[stage] || stage : stage}</b> ·{" "}
+                    <b>{cn ? stages[stage] || stage : stage}</b> · {n || 1}
+                    {t((n || 1) === 1 ? " person" : " people", " 人款")} ·{" "}
                     {new Date(created).toLocaleDateString(
                       cn ? "zh-CN" : "en-US",
                     )}{" "}
@@ -541,8 +581,8 @@ export default function Home() {
                 <h2>{t("You’re on the list.", "登记成功")}</h2>
                 <p>
                   {t(
-                    "We’ll email you when the Solo collection opens.",
-                    "单人款开售时我们将通过邮件通知你。",
+                    "We’ll email you when this edition opens.",
+                    "该款开售时我们将通过邮件通知你。",
                   )}
                 </p>
               </>
@@ -555,7 +595,7 @@ export default function Home() {
               >
                 <h2>
                   {ready
-                    ? t("Solo · $49.99", "单人肖像 · ¥89")
+                    ? (cn ? item?.zh : item?.en) + " · " + amount
                     : t("Be first in line", "开售提醒")}
                 </h2>
                 <p>
@@ -664,7 +704,10 @@ export default function Home() {
                   {busy
                     ? "…"
                     : ready
-                      ? t("Stripe Checkout", "去支付宝支付 ¥89.00")
+                      ? t(
+                          "Stripe Checkout · " + amount,
+                          "去支付宝支付 " + amount,
+                        )
                       : t("Notify me", "登记通知")}{" "}
                   <ArrowRight size={18} />
                 </button>

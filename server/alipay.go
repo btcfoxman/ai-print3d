@@ -130,12 +130,10 @@ func externalPay(action string, payload M) M {
 	return body
 }
 
-const soloCNY = "89.00"
-
-func createAlipay(id string) (string, string) {
+func createAlipay(id string, item product) (string, string) {
 	returnURL := public() + "/orders/" + id + "?from=alipay"
-	subject := "单人肖像摆件 · 12 cm 含刻字底座"
-	data := externalPay("create", M{"extOrderNo": id, "uid": id, "amount": soloCNY, "subject": subject,
+	subject, amount := item.nameCN(), item.yuan()
+	data := externalPay("create", M{"extOrderNo": id, "uid": id, "amount": amount, "subject": subject,
 		"notifyUrl": public() + "/api/v1/payments/webhooks/alipay", "returnUrl": returnURL, "traceId": id})
 	ref := field(data, "gatewayOrderNo")
 	if ext := field(data, "extOrderNo"); ext != "" && ext != id {
@@ -153,7 +151,7 @@ func createAlipay(id string) (string, string) {
 		if checkout := env("ALIPAY_CHECKOUT_URL"); checkout != "" && securePayURL(checkout) {
 			u, _ := url.Parse(checkout)
 			q := u.Query()
-			for k, v := range map[string]string{"gatewayOrderNo": field(data, "gatewayOrderNo"), "extOrderNo": id, "payUrl": pay, "amount": soloCNY, "subject": subject, "returnUrl": returnURL, "traceId": id} {
+			for k, v := range map[string]string{"gatewayOrderNo": field(data, "gatewayOrderNo"), "extOrderNo": id, "payUrl": pay, "amount": amount, "subject": subject, "returnUrl": returnURL, "traceId": id} {
 				if v != "" {
 					q.Set(k, v)
 				}
@@ -218,7 +216,11 @@ func queryAlipay(id, ref string) (string, receipt) {
 	if currency := field(data, "currency"); currency != "" && !strings.EqualFold(currency, "cny") {
 		return "mismatch", receipt{}
 	}
-	if value := field(data, "amount"); value != "" && cents(value) != cents(soloCNY) {
+	var expected int
+	if db.QueryRow(ctx, "SELECT price FROM orders WHERE id=$1 AND provider='alipay' AND checkout_id=$2", id, ref).Scan(&expected) != nil {
+		return "mismatch", receipt{}
+	}
+	if value := field(data, "amount"); (value != "" || payStatus(data) == "paid") && cents(value) != expected {
 		return "mismatch", receipt{}
 	}
 	switch payStatus(data) {
@@ -268,7 +270,8 @@ func alipayNotify(w http.ResponseWriter, r *http.Request) {
 	}
 	var ref, stage string
 	var manual bool
-	if db.QueryRow(ctx, "SELECT checkout_id,stage,coalesce(payment_id LIKE 'manual:%',false) FROM orders WHERE id=$1 AND provider='alipay'", id).Scan(&ref, &stage, &manual) != nil {
+	var price int
+	if db.QueryRow(ctx, "SELECT checkout_id,stage,price,coalesce(payment_id LIKE 'manual:%',false) FROM orders WHERE id=$1 AND provider='alipay'", id).Scan(&ref, &stage, &price, &manual) != nil {
 		return
 	}
 	for _, key := range []string{"gatewayOrderNo", "externalOrderNo"} {
@@ -276,7 +279,7 @@ func alipayNotify(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if amount := field(m, "amount"); amount != "" && cents(amount) != 8900 {
+	if amount := field(m, "amount"); amount != "" && cents(amount) != price {
 		return
 	}
 	if (stage != "pending" && !manual) || checkAlipay(id, ref) {
