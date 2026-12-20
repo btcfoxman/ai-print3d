@@ -411,7 +411,7 @@ func (c modelConfig) requestImage(j *job, background bool, reference []byte, pro
 	form.Close()
 	options := "multipart · " + details + " · response_format=url"
 	key := token(20) + ".jpg"
-	err := c.call(j.imageOperation(), "/images/edits", form.FormDataContentType(), &body, options, prompt, func(raw []byte) error {
+	err = c.call(j.imageOperation(), "/images/edits", form.FormDataContentType(), &body, options, prompt, func(raw []byte) error {
 		var err error
 		var out struct {
 			Data []struct {
