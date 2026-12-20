@@ -97,6 +97,7 @@ func portraitView(src image.Image, spec product, estimate depthEstimator) (image
 		if err = calibrateDepth(depth, bg, crop); err != nil {
 			return nil, err
 		}
+		refineRelief(pic, bg, depth)
 		pic = renderPLA(pic.Rect.Dx(), pic.Rect.Dy(), bg, depth)
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, viewSize, viewSize))

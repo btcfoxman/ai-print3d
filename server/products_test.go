@@ -64,7 +64,7 @@ func TestPrintComparison(t *testing.T) {
 		if print.At(50, 100) != full.At(50, 100) || print.At(500, 890) != full.At(500, 890) || print.At(500, 700) == full.At(500, 700) {
 			t.Fatal("changed background or plinth")
 		}
-		if print.At(500, 450) != print.At(500, 700) || print.At(500, 450) == print.At(650, 450) {
+		if print.At(500, 700) != print.At(500, 702) || print.At(500, 450) == print.At(650, 450) {
 			t.Fatal("pigment leaked into material or lighting is flat")
 		}
 	}

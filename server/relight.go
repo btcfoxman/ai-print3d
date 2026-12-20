@@ -50,11 +50,57 @@ func calibrateDepth(depth []float32, bg []bool, bounds image.Rectangle) error {
 	if hi <= lo {
 		return errors.New("no relief")
 	}
-	scale := float32(bounds.Dy()) * .16 / (hi - lo)
+	scale := float32(bounds.Dy()) * .205 / (hi - lo)
 	for i, z := range depth {
 		depth[i] = (z - lo) * scale
 	}
 	return nil
+}
+
+// Smooth quantization speckle without blending the empty background into
+// the silhouette. Add only fine relief at seams, smiles and other small
+// features lost at model resolution. Constant pigment offsets cancel out.
+func refineRelief(pic *image.RGBA, bg []bool, z []float32) {
+	w, h := pic.Rect.Dx(), pic.Rect.Dy()
+	r := max(1, max(w, h)/370)
+	blur := func(src []float32, k int) []float32 {
+		out := make([]float32, len(src))
+		for _, step := range []int{1, w} {
+			for i := range src {
+				if bg[i] {
+					continue
+				}
+				pos, limit := i%w, w
+				if step != 1 {
+					pos, limit = i/w, h
+				}
+				var sum, n float32
+				for j := max(-pos, -k); j <= min(limit-1-pos, k); j++ {
+					at := i + j*step
+					if !bg[at] {
+						sum += src[at]
+						n++
+					}
+				}
+				out[i] = sum / n
+			}
+			src, out = out, src
+		}
+		return src
+	}
+	for range 3 {
+		blur(z, r+1)
+	}
+	detail := make([]float32, len(z))
+	for i := range detail {
+		p := pic.Pix[i*4:]
+		detail[i] = float32(.25*float64(p[0]) + .60*float64(p[1]) + .15*float64(p[2]))
+	}
+	blur(detail, r)
+	coarse := blur(slices.Clone(detail), 4*r)
+	for i, v := range detail {
+		z[i] += float32(r) * 1.8 * float32(math.Tanh(float64(v-coarse[i])/44))
+	}
 }
 
 // Diffuse key light from the upper right, broad fill and contact shadows.
@@ -102,7 +148,7 @@ func renderPLA(w, h int, bg []bool, depth []float32) *image.RGBA {
 				occ += horizon
 			}
 			diffuse := math.Sqrt(max(0, min(1, (light+.47)/1.47)))
-			value := 139 + 108*diffuse + 10*(1-nz) - 7.5*occ
+			value := 127 + 124*diffuse + 15*(1-nz) - 8*occ
 			result.SetRGBA(x, y, porcelain(value))
 		}
 	}
