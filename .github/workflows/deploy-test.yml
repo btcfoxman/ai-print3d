@@ -32,12 +32,19 @@ jobs:
           for base in alpine:3.23 golang:1.26-alpine; do
             docker image inspect "$base" >/dev/null 2>&1 || { timeout 180 docker pull "public.ecr.aws/docker/library/$base" && docker tag "public.ecr.aws/docker/library/$base" "$base"; }
           done
-          sed '/^COPY --from=build/,$d' Dockerfile | docker build --progress=plain -t "print-relief-check:$GITHUB_RUN_ID" -f - .
+          sed '/^COPY --from=build/,$d' Dockerfile > .check.Dockerfile
+          cat >> .check.Dockerfile <<'EOF'
+          FROM golang:1.26-alpine AS check
+          WORKDIR /check
+          COPY products.go products.json portrait_view.go relight.go products_test.go ./
+          RUN CGO_ENABLED=0 GO111MODULE=off go test -c -o /sample.test
+          FROM runtime
+          WORKDIR /check
+          COPY --from=check /sample.test /check/
+          COPY testdata/figurine.jpg /check/testdata/
+          USER app
+          EOF
+          sed -i 's/^FROM alpine:3.23$/FROM alpine:3.23 AS runtime/' .check.Dockerfile
+          docker build -t "print-relief-check:$GITHUB_RUN_ID" -f .check.Dockerfile .
           trap 'docker image rm "print-relief-check:$GITHUB_RUN_ID" >/dev/null || true' EXIT
-          docker run --rm --memory=850m --cpus=2 --network none -u 10001 -v "$PWD/testdata:/samples:ro" "print-relief-check:$GITHUB_RUN_ID" python3 -B -c '
-          import sys
-          sys.path.insert(0,"/opt/relief")
-          from depth import estimate, Image
-          for wh in [(518,518),(390,518)]:
-              result=estimate(Image.open("/samples/figurine.jpg").resize(wh))
-              print(wh, result.getextrema())'
+          docker run --rm --memory=850m --cpus=2 --network none -e RENDER_SAMPLE=1 -e SHOW_SYNTHETIC=1 "print-relief-check:$GITHUB_RUN_ID" ./sample.test -test.v
