@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS jobs(
  id bigserial primary key, oid text references orders, kind text not null, payload jsonb not null, state text default 'queued',
  external_id text default '', credits int default 0, created timestamptz default now(), updated timestamptz default now());
 CREATE UNIQUE INDEX IF NOT EXISTS one_active ON jobs(oid,kind) WHERE state IN ('queued','running');
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS result_key text;
+CREATE INDEX IF NOT EXISTS mono_for_preview ON jobs(oid,(payload->>'Preview'),id DESC) WHERE kind='mono';
 CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action text, created timestamptz default now());
 CREATE TABLE IF NOT EXISTS media(key text primary key, oid text references orders, kind text, created timestamptz default now());
 CREATE TABLE IF NOT EXISTS reservations(email text primary key, created timestamptz default now());

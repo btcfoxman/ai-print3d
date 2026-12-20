@@ -148,9 +148,9 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
   useEffect(() => {
     setPrintImage("");
     setPrintError(false);
-    if (memory || !media) return;
+    if (memory || !media || data.monoState !== "done") return;
     return loadMedia("?view=mono", setPrintImage, () => setPrintError(true));
-  }, [media, memory, printRequest]);
+  }, [media, memory, data.monoState, printRequest]);
   function loadMedia(
     suffix: string,
     display: (object: string) => void,
@@ -578,6 +578,29 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                       {t("White print", "白模")}
                     </button>
                   </div>
+                ) : data.monoState === "failed" ? (
+                  <p role="status">
+                    {t(
+                      "White preview failed. Contact support to retry. Your color design is saved.",
+                      "白模生成失败，彩图已保存。请联系客服重试白模。",
+                    )}
+                  </p>
+                ) : !data.monoState ? (
+                  !["drawing", "refund_review", "refunded"].includes(
+                    data.stage,
+                  ) && (
+                    <button
+                      className="outline"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => act("white-preview")}
+                    >
+                      {t(
+                        "Generate white preview (no redraw used)",
+                        "生成白模（不扣重绘次数）",
+                      )}
+                    </button>
+                  )
                 ) : printError ? (
                   <button
                     className="outline"
@@ -590,13 +613,18 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                   </button>
                 ) : (
                   <p role="status">
-                    {t("Rendering the white print…", "正在渲染白模…")}
+                    {data.monoState === "done"
+                      ? t("Loading white preview…", "正在加载白模…")
+                      : t(
+                          "AI is generating the white preview. You can come back later.",
+                          "AI 正在生成白模，可稍后返回查看。",
+                        )}
                   </p>
                 )}
                 <p>
                   {t(
-                    "The white preview estimates surface relief. Check the pose and number of people. Engraving",
-                    "白模根据彩图估算立体效果，细节以实物为准。请核对人数、姿势和底座刻字",
+                    "The AI simulation may differ in detail. Check the color design for poses and headcount. Engraving",
+                    "AI 白模仅供参考，细节可能有偏差。请以彩图核对人数、姿势和底座刻字",
                   )}{" "}
                   {data.engraving || t("None", "无")}
                 </p>

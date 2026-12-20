@@ -8,7 +8,7 @@ import (
 
 const viewSize = 1000
 
-// Flood only the border-connected backdrop, preserving enclosed white details.
+// Start with the border-connected backdrop.
 // Bound the work independently of the size of the provider's output.
 func portraitMask(src image.Image) (*image.RGBA, []bool, image.Rectangle) {
 	bounds := src.Bounds()
@@ -74,7 +74,11 @@ func portraitMask(src image.Image) (*image.RGBA, []bool, image.Rectangle) {
 	}
 	if crop.Empty() {
 		clear(background)
-		crop = pic.Bounds()
+		return pic, background, pic.Bounds()
+	}
+	if min(w, h) >= 256 {
+		clearAirGaps(pic, background, corners[0], crop)
+		crop = trimPlatform(pic, background, crop)
 	}
 	return pic, background, crop
 }
@@ -84,22 +88,9 @@ func distance(a, b color.RGBA) int {
 	return max(dr, -dr, dg, -dg, db, -db)
 }
 
-type depthEstimator func(*image.RGBA) ([]float32, error)
-
-// Both views share the crop, silhouette, background and physical base.
-func portraitView(src image.Image, spec product, estimate depthEstimator) (image.Image, error) {
+// Use this exact composition as the input to the material edit.
+func portraitView(src image.Image, spec product) *image.RGBA {
 	pic, bg, crop := portraitMask(src)
-	if estimate != nil {
-		depth, err := estimate(pic)
-		if err != nil {
-			return nil, err
-		}
-		if err = calibrateDepth(depth, bg, crop); err != nil {
-			return nil, err
-		}
-		refineRelief(pic, bg, depth)
-		pic = renderPLA(pic.Rect.Dx(), pic.Rect.Dy(), bg, depth)
-	}
 	dst := image.NewRGBA(image.Rect(0, 0, viewSize, viewSize))
 	radius := min(460, 370*spec.Width/(spec.Height-12))
 	drawStand(dst, radius)
@@ -128,7 +119,7 @@ func portraitView(src image.Image, spec product, estimate depthEstimator) (image
 			dst.SetRGBA(dx, dy, color.RGBA{uint8(r / 9), uint8(g / 9), uint8(b / 9), 255})
 		}
 	}
-	return dst, nil
+	return dst
 }
 
 // A soft charcoal sweep gives the white silhouette contrast without a drawn outline.
@@ -159,4 +150,103 @@ func drawStand(dst *image.RGBA, radius int) {
 			dst.SetRGBA(500+dx, y, porcelain(shade))
 		}
 	}
+}
+
+func porcelain(v float64) color.RGBA {
+	v = max(60, min(251, v))
+	return color.RGBA{uint8(v + 4), uint8(v + 1), uint8(v - 7), 255}
+}
+
+// A closed gap (for example, between touching heads and shoulders) cannot
+// be reached from the border. Only accept flat paper-white islands with a
+// solid white interior. Keep small highlights and shaded white clothing.
+func clearAirGaps(pic *image.RGBA, bg []bool, paper color.RGBA, crop image.Rectangle) {
+	if min(paper.R, paper.G, paper.B) < 248 {
+		return
+	}
+	w := pic.Rect.Dx()
+	size := max(3, min(crop.Dx(), crop.Dy())/200)
+	for y := crop.Min.Y + size; y < crop.Max.Y-size; y++ {
+		for x := crop.Min.X + size; x < crop.Max.X-size; x++ {
+			i := y*w + x
+			if bg[i] || distance(pic.RGBAAt(x, y), paper) > 6 {
+				continue
+			}
+			solid := true
+			for dy := -size; dy <= size && solid; dy++ {
+				for dx := -size; dx <= size; dx++ {
+					if distance(pic.RGBAAt(x+dx, y+dy), paper) > 6 {
+						solid = false
+						break
+					}
+				}
+			}
+			if !solid {
+				continue
+			}
+			queue := []int{i}
+			bg[i] = true
+			for k := 0; k < len(queue); k++ {
+				for _, n := range []int{queue[k] - 1, queue[k] + 1, queue[k] - w, queue[k] + w} {
+					if n >= 0 && n < len(bg) && !bg[n] && distance(pic.RGBAAt(n%w, n/w), paper) <= 22 {
+						bg[n] = true
+						queue = append(queue, n)
+					}
+				}
+			}
+		}
+	}
+}
+
+// Some earlier illustrations include a thin, wide mounting disc. Identify a
+// nearly uniform continuous strip across the bottom. Never trim separate feet.
+func trimPlatform(pic *image.RGBA, bg []bool, crop image.Rectangle) image.Rectangle {
+	w, h := crop.Dx(), crop.Dy()
+	if w < 160 || h < 160 {
+		return crop
+	}
+	start := crop.Max.Y
+	for y := crop.Max.Y - 1; y >= crop.Max.Y-h/10; y-- {
+		sample := pic.RGBAAt(crop.Min.X+w/2, y)
+		solid, similar := 0, 0
+		for x := crop.Min.X; x < crop.Max.X; x++ {
+			if bg[y*pic.Rect.Dx()+x] {
+				continue
+			}
+			solid++
+			if distance(sample, pic.RGBAAt(x, y)) <= 38 {
+				similar++
+			}
+		}
+		if solid*100 >= 94*w && similar*100 >= 65*w && min(sample.R, sample.G, sample.B) >= 120 {
+			start = y
+		} else if start < crop.Max.Y {
+			break
+		}
+	}
+	if depth := crop.Max.Y - start; depth >= h/40 && depth < h/10 {
+		// Keep the contact shadows but merge the exposed lip into the
+		// white top face. Leave the original modeling file untouched.
+		crop.Max.Y = start + depth/8
+		surface := pic.RGBAAt(crop.Min.X+w/2, start)
+		for y := max(crop.Min.Y, start-depth); y < crop.Max.Y; y++ {
+			left, right := crop.Min.X, crop.Max.X-1
+			for left < right && bg[y*pic.Rect.Dx()+left] {
+				left++
+			}
+			for left < right && bg[y*pic.Rect.Dx()+right] {
+				right--
+			}
+			if (right-left)*100 < 95*w {
+				continue
+			}
+			for x := left; x <= right; x++ {
+				c := pic.RGBAAt(x, y)
+				if min(c.R, c.G, c.B) > 145 && distance(c, surface) < 45 {
+					pic.SetRGBA(x, y, porcelain(float64(c.G)+9))
+				}
+			}
+		}
+	}
+	return crop
 }

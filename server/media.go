@@ -56,7 +56,7 @@ func file(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	if restore(key) != nil {
+	if q.Get("view") != "mono" && restore(key) != nil {
 		fail(w, 503, "Media temporarily unavailable")
 		return
 	}

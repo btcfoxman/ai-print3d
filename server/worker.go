@@ -32,8 +32,8 @@ func schedule() {
  DELETE FROM customer_sessions WHERE expires<=now();
  UPDATE orders SET stage='paused' WHERE stage IN ('paid','preview') AND updated<now()-interval '72 hours';
  UPDATE orders SET stage='refund_review' WHERE stage='paused' AND updated<now()-interval '7 days';
- UPDATE jobs SET state='queued' WHERE state='running' AND kind in ('model','video','preview') AND external_id<>'' AND updated<now()-interval '30 minutes';
- WITH stale AS (UPDATE jobs SET state='failed' WHERE state='running' AND updated<now()-interval '30 minutes' RETURNING oid,kind) UPDATE orders SET stage=case when stale.kind='model' then 'model_failed' when preview<>'' then 'preview' else 'paid' end FROM stale WHERE id=oid AND stage IN ('drawing','modeling') AND stale.kind<>'video';`)
+ UPDATE jobs SET state='queued' WHERE state='running' AND kind in ('model','video','preview','mono') AND external_id<>'' AND updated<now()-interval '30 minutes';
+ WITH stale AS (UPDATE jobs SET state='failed' WHERE state='running' AND updated<now()-interval '30 minutes' RETURNING oid,kind) UPDATE orders SET stage=case when stale.kind='model' then 'model_failed' when preview<>'' then 'preview' else 'paid' end FROM stale WHERE id=oid AND stage IN ('drawing','modeling') AND stale.kind IN ('preview','model');`)
 		if e != nil {
 			log.Print("scheduler error")
 		}
@@ -44,7 +44,7 @@ func schedule() {
 func runner(previews bool) {
 	for {
 		var j job
-		e := db.QueryRow(ctx, `UPDATE jobs SET state='running',updated=now() WHERE id=(SELECT id FROM jobs WHERE state='queued' AND (kind='preview')=$1 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,oid,kind,payload,external_id`, previews).Scan(&j.ID, &j.Oid, &j.Kind, &j.Input, &j.External)
+		e := db.QueryRow(ctx, `UPDATE jobs SET state='running',updated=now() WHERE id=(SELECT id FROM jobs WHERE state='queued' AND (kind IN ('preview','mono'))=$1 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,oid,kind,payload,external_id`, previews).Scan(&j.ID, &j.Oid, &j.Kind, &j.Input, &j.External)
 		if e != nil {
 			if e != pgx.ErrNoRows {
 				log.Print("queue unavailable")
@@ -84,14 +84,21 @@ func (j *job) complete(key string, success bool) bool {
 	if success {
 		state = "done"
 	}
-	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,updated=now() WHERE id=$1 AND state='running'", j.ID, state, j.Credits, j.Failure)
+	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,result_key=CASE WHEN kind='mono' AND $2='done' THEN $5::text END,updated=now() WHERE id=$1 AND state='running'", j.ID, state, j.Credits, j.Failure, key)
 	if e != nil || cmd.RowsAffected() != 1 {
 		return false
 	}
 	switch j.Kind {
 	case "preview":
 		if success {
-			_, e = tx.Exec(ctx, "UPDATE orders SET stage='preview',preview=$2,style=$3,engraving=$4,photo=$5,draws=draws+1,updated=now() WHERE id=$1 AND stage='drawing'", j.Oid, key, j.Input.Style, j.Input.Engraving, j.Input.Photos[0])
+			cmd, e = tx.Exec(ctx, "UPDATE orders SET stage='preview',preview=$2,style=$3,engraving=$4,photo=$5,draws=draws+1,updated=now() WHERE id=$1 AND stage='drawing'", j.Oid, key, j.Input.Style, j.Input.Engraving, j.Input.Photos[0])
+			if e == nil && cmd.RowsAffected() == 1 {
+				// A redraw owns a fresh comparison. A late result cannot replace it.
+				_, e = tx.Exec(ctx, `UPDATE jobs SET state='superseded',updated=now() WHERE oid=$1 AND kind='mono' AND state IN ('queued','running')`, j.Oid)
+				if e == nil {
+					_, e = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload) VALUES($1,'mono',$2)`, j.Oid, actionInput{Preview: key, People: max(1, j.Input.People)})
+				}
+			}
 		} else {
 			_, e = tx.Exec(ctx, "UPDATE orders SET stage=case when preview<>'' then 'preview' else 'paid' end WHERE id=$1 AND stage='drawing'", j.Oid)
 		}
@@ -175,7 +182,7 @@ func download(source, key string) error {
 func (j *job) process() (string, error) {
 	invalid := errors.New("generation failed")
 	switch j.Kind {
-	case "preview":
+	case "preview", "mono":
 		c, e := models()
 		if e != nil {
 			j.Failure = e.Error()
@@ -184,7 +191,11 @@ func (j *job) process() (string, error) {
 		c.jobID = j.ID
 		key, e := c.edit(j)
 		if e == nil {
-			e = c.reviewFront(key, j.Input.People)
+			if j.Kind == "mono" {
+				e = validateWhite(key)
+			} else {
+				e = c.reviewFront(key, j.Input.People)
+			}
 			if e != nil {
 				_ = os.Remove(path(key))
 				key = ""

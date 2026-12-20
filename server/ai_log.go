@@ -139,7 +139,8 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 		}
 	}
 	limit := int64(2 << 20)
-	if a.operation == "图像" {
+	imageOperation := a.operation == "图像" || a.operation == "白模"
+	if imageOperation {
 		limit = 32 << 20
 	}
 	if a.operation == "视频下载" {
@@ -164,7 +165,7 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 		Error  json.RawMessage
 		Status string
 	}
-	if !failed && a.operation != "视频下载" && (a.operation != "图像" || len(raw) < 65536) {
+	if !failed && a.operation != "视频下载" && (!imageOperation || len(raw) < 65536) {
 		if json.Unmarshal(raw, &envelope) == nil {
 			terminal = envelope.Status == "expired" || envelope.Status == "failed" || envelope.Status == "cancelled" || envelope.Status == "canceled" || envelope.Status == "error"
 			switch string(envelope.Error) {
@@ -183,7 +184,7 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 		}
 		if msg == "" {
 			msg = "上游未提供可显示的错误说明"
-			if status == 502 && a.operation == "图像" {
+			if status == 502 && imageOperation {
 				msg = "网关未返回有效的生图响应，暂时无法确认是否受理。请先核对任务记录，避免重复提交"
 				if code == "" {
 					code = "bad_gateway"

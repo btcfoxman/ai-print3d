@@ -194,9 +194,9 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader, options
 	switch label {
 	case "文本", "正面检查":
 		a.model = c.Text
-	case "图像":
+	case "图像", "白模":
 		a.model = c.Image
-	case "图像进度":
+	case "图像进度", "白模进度":
 		a.model = c.Image
 		a.endpoint = "/responses/{id}"
 	case "视频":
@@ -350,7 +350,14 @@ func (c modelConfig) edit(j *job) (string, error) {
 		if !background {
 			return "", errors.New("图像任务已提交，请检查原有 IAPI 配置")
 		}
-		return c.waitPreview(j.External)
+		return c.waitPreview(j.External, j.imageOperation())
+	}
+	if j.Kind == "mono" {
+		reference, err := j.whiteReference()
+		if err != nil {
+			return "", err
+		}
+		return c.requestImage(j, background, reference, whitePrompt(j.Input.People), fmt.Sprintf("%d 人 · 白模 · 含底座彩图 · 1:1 · 1k", j.Input.People))
 	}
 	photos, style := j.Input.Photos, j.Input.Style
 	people := j.Input.People
@@ -373,8 +380,19 @@ func (c modelConfig) edit(j *job) (string, error) {
 		return "", errors.New("无法解析 JPEG 参考图")
 	}
 	composition := portraitComposition(people, len(photos))
-	prompt := fmt.Sprintf("Create ONE full-body %s sculpture in color. %s %s Preserve each identity, relative age, hairstyle and clothing. Keep each person identifiable without changing their orientation. %s Show the full composition from hair to shoes with a narrow clear margin. Ground the sculpture at natural support points for mounting. Solid white background, no cast shadow or scenery. Isolate figures only for mounting on a separately rendered shared pedestal. No platform, text, watermark or collage.", style, composition, frontRules, poseRules)
+	prompt := fmt.Sprintf("Create ONE full-body %s sculpture in color. %s %s Preserve each identity, relative age, hairstyle and clothing. Keep each person identifiable without changing their orientation. %s Show the full composition from hair to shoes with a narrow clear margin. Show ONLY the isolated figures. Feet, shoes, knees or seated clothing are the lowest visible points. Leave pure white empty background visible below and between the figures. No base of any kind, disc, slab, platform, rug, ground plane, floor, cast shadow, scenery, text, watermark or collage.", style, composition, frontRules, poseRules)
 	details := fmt.Sprintf("%d 人 · %d 张 · image/jpeg · %d×%d · %d B · 1k", people, len(photos), cfg.Width, cfg.Height, len(reference))
+	return c.requestImage(j, background, reference, prompt, details)
+}
+
+func (j *job) imageOperation() string {
+	if j.Kind == "mono" {
+		return "白模"
+	}
+	return "图像"
+}
+
+func (c modelConfig) requestImage(j *job, background bool, reference []byte, prompt, details string) (string, error) {
 	if background {
 		return c.submitPreview(j, reference, prompt, details)
 	}
@@ -393,7 +411,7 @@ func (c modelConfig) edit(j *job) (string, error) {
 	form.Close()
 	options := "multipart · " + details + " · response_format=url"
 	key := token(20) + ".jpg"
-	err = c.call("图像", "/images/edits", form.FormDataContentType(), &body, options, prompt, func(raw []byte) error {
+	err := c.call(j.imageOperation(), "/images/edits", form.FormDataContentType(), &body, options, prompt, func(raw []byte) error {
 		var err error
 		var out struct {
 			Data []struct {

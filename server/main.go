@@ -251,7 +251,7 @@ func detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'people',people,'price',price,'currency',currency,'preview',preview,'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),
+	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'people',people,'price',price,'currency',currency,'preview',preview,'monoState',(select state from jobs where oid=$1 and kind='mono' and payload->>'Preview'=orders.preview order by jobs.id desc limit 1),'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),
     'retryPreview',(select case when state='failed' and failure like '图像接口 HTTP 502%' and external_id='' then jobs.id end from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),
     'frontIssue',(select case when state='failed' and failure like '正面检查未通过%' then failure end from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
 	if mgr {
@@ -278,7 +278,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 	e := db.QueryRow(ctx, `SELECT jsonb_build_object('pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
     (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
     (select substr(e.action,length('duplicate-alipay:')+1) from events e where e.oid=o.id and e.action like 'duplicate-alipay:%' order by e.id desc limit 1) as duplicate,
-    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.people,o.price,o.currency,o.style,o.engraving,o.model,o.preview,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure,
+    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.people,o.price,o.currency,o.style,o.engraving,o.model,o.preview,(select state from jobs where oid=o.id and kind='mono' and payload->>'Preview'=o.preview order by jobs.id desc limit 1) as mono_state,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure,
     (select a.request_id from ai_calls a where a.job_id=jobs.id and a.failure=jobs.failure and a.failure<>'' and a.started>=now()-interval '30 days' order by a.id desc limit 1) as request_id
     from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
 	if e != nil {
@@ -395,6 +395,31 @@ func change(w http.ResponseWriter, r *http.Request) {
 	} else {
 		if !admin(r) && !authorized(r, owner, wxOrder) {
 			fail(w, 403, "Denied")
+			return
+		}
+		if a == "white-preview" {
+			// Explicit backfill for an existing order, or a deliberate admin retry.
+			// This action must not advance the order or reset its inactivity timer.
+			if !safeFile.MatchString(prev) || prev != b.Preview || stage == "drawing" || stage == "pending" || stage == "expired" || stage == "refunded" || stage == "refund_review" {
+				fail(w, 409, "Preview changed")
+				return
+			}
+			var state string
+			if tx.QueryRow(ctx, `SELECT coalesce((SELECT state FROM jobs WHERE oid=$1 AND kind='mono' AND payload->>'Preview'=$2 ORDER BY id DESC LIMIT 1),'')`, id, prev).Scan(&state) != nil {
+				fail(w, 503, "Unavailable")
+				return
+			}
+			if state != "" && !(admin(r) && state == "failed") {
+				fail(w, 409, "White preview already requested")
+				return
+			}
+			b = actionInput{People: people, Preview: prev}
+			if enqueue("mono") != nil || event(tx, id, a) != nil || tx.Commit(ctx) != nil {
+				fail(w, 409, "White preview unavailable")
+				return
+			}
+			signal(id)
+			send(w, result)
 			return
 		}
 		next := ""

@@ -33,7 +33,7 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 		{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(reference)},
 	}
 	aspect := "3:4"
-	if j.Input.People == 2 {
+	if j.Kind == "mono" || j.Input.People == 2 {
 		aspect = "1:1"
 	} else if j.Input.People >= 3 {
 		aspect = "4:3"
@@ -47,13 +47,13 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 	if err != nil {
 		return "", errors.New("参考照片编码失败")
 	}
-	err = c.call("图像", "/responses", "application/json", bytes.NewReader(body), "background · "+details, prompt, func(raw []byte) error {
+	err = c.call(j.imageOperation(), "/responses", "application/json", bytes.NewReader(body), "background · "+details, prompt, func(raw []byte) error {
 		var result struct{ ID string }
 		if json.Unmarshal(raw, &result) != nil || !taskID.MatchString(result.ID) {
 			return errors.New("图像接口未返回有效任务编号")
 		}
 		j.External = result.ID
-		tag, e := db.Exec(ctx, "UPDATE jobs SET external_id=$2,updated=now() WHERE id=$1 AND kind='preview' AND state='running' AND external_id=''", j.ID, j.External)
+		tag, e := db.Exec(ctx, "UPDATE jobs SET external_id=$2,updated=now() WHERE id=$1 AND kind=$3 AND state='running' AND external_id=''", j.ID, j.External, j.Kind)
 		if e != nil || tag.RowsAffected() != 1 {
 			return errors.New("图像已提交，但任务编号保存失败，请核实后再操作")
 		}
@@ -62,10 +62,10 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 	if err != nil {
 		return "", err
 	}
-	return c.waitPreview(j.External)
+	return c.waitPreview(j.External, j.imageOperation())
 }
 
-func (c modelConfig) waitPreview(id string) (string, error) {
+func (c modelConfig) waitPreview(id, operation string) (string, error) {
 	if !taskID.MatchString(id) {
 		return "", errors.New("图像任务编号错误")
 	}
@@ -74,7 +74,7 @@ func (c modelConfig) waitPreview(id string) (string, error) {
 	consecutiveErrors := 0
 	for time.Now().Before(deadline) {
 		completed := false
-		err := c.call("图像进度", "/responses/"+id, "", nil, "", "", func(raw []byte) error {
+		err := c.call(operation+"进度", "/responses/"+id, "", nil, "", "", func(raw []byte) error {
 			var result struct {
 				Status string
 				Output []struct{ URL string }
