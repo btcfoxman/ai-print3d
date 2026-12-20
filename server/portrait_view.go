@@ -105,15 +105,27 @@ func portraitView(src image.Image, spec product, estimate depthEstimator) (image
 	drawStand(dst, radius)
 	scale := math.Min(float64(radius*2-30)/float64(crop.Dx()), 750/float64(crop.Dy()))
 	width, height := max(1, int(float64(crop.Dx())*scale)), max(1, int(float64(crop.Dy())*scale))
-	for y := 0; y < height; y++ {
-		sy := crop.Min.Y + y*crop.Dy()/height
-		for x := 0; x < width; x++ {
-			sx := crop.Min.X + x*crop.Dx()/width
-			if bg[sy*pic.Rect.Dx()+sx] {
-				continue
+	// Supersample the original mask identically in both views. A white
+	// background pixel must not become a halo around a dark lock of hair.
+	for y := range height {
+		for x := range width {
+			dx, dy := 500-width/2+x, 824-height+y
+			paper := dst.RGBAAt(dx, dy)
+			var r, g, b int
+			for j := range 3 {
+				sy := crop.Min.Y + (6*y+2*j+1)*crop.Dy()/(6*height)
+				for k := range 3 {
+					sx := crop.Min.X + (6*x+2*k+1)*crop.Dx()/(6*width)
+					c := paper
+					if !bg[sy*pic.Rect.Dx()+sx] {
+						c = pic.RGBAAt(sx, sy)
+					}
+					r += int(c.R)
+					g += int(c.G)
+					b += int(c.B)
+				}
 			}
-			c := pic.RGBAAt(sx, sy)
-			dst.SetRGBA(500-width/2+x, 824-height+y, c)
+			dst.SetRGBA(dx, dy, color.RGBA{uint8(r / 9), uint8(g / 9), uint8(b / 9), 255})
 		}
 	}
 	return dst, nil

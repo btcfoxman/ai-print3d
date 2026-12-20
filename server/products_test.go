@@ -64,9 +64,22 @@ func TestPrintComparison(t *testing.T) {
 		if print.At(50, 100) != full.At(50, 100) || print.At(500, 890) != full.At(500, 890) || print.At(500, 700) == full.At(500, 700) {
 			t.Fatal("changed background or plinth")
 		}
-		if print.At(500, 700) != print.At(500, 702) || print.At(500, 450) == print.At(650, 450) {
+		if print.At(500, 450) == print.At(650, 450) {
 			t.Fatal("pigment leaked into material or lighting is flat")
 		}
+	}
+	// Changing the source pigment of a flat region must not change its white material.
+	var surface [2]color.Color
+	for i, c := range []color.RGBA{{8, 10, 12, 255}, {218, 45, 88, 255}} {
+		fill(image.Rect(15, 10, 85, 90), c)
+		result, err := portraitView(src, portrait(1), predict)
+		if err != nil {
+			t.Fatal(err)
+		}
+		surface[i] = result.At(500, 500)
+	}
+	if surface[0] != surface[1] {
+		t.Fatal("pigment changed the white material")
 	}
 	failed := errors.New("missing model")
 	if _, err := portraitView(src, portrait(1), func(*image.RGBA) ([]float32, error) { return nil, failed }); err != failed {
@@ -86,6 +99,14 @@ func TestOfflinePrint(t *testing.T) {
 	photo, err := jpeg.Decode(f)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Exercise the same dynamic model dimensions used by multi-person orders.
+	for _, shape := range [][2]int{{480, 640}, {640, 480}} {
+		sample := image.NewRGBA(image.Rect(0, 0, shape[0], shape[1]))
+		draw.Draw(sample, sample.Bounds(), photo, image.Pt(300, 160), draw.Src)
+		if _, err := estimateDepth(context.Background(), sample); err != nil {
+			t.Fatal("aspect ratio", shape, err)
+		}
 	}
 	for _, mode := range []string{"color", "white"} {
 		var estimate depthEstimator

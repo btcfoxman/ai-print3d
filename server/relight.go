@@ -88,8 +88,8 @@ func refineRelief(pic *image.RGBA, bg []bool, z []float32) {
 		}
 		return src
 	}
-	for range 3 {
-		blur(z, r+1)
+	for range 4 {
+		blur(z, r+2)
 	}
 	detail := make([]float32, len(z))
 	for i := range detail {
@@ -148,7 +148,7 @@ func renderPLA(w, h int, bg []bool, depth []float32) *image.RGBA {
 				occ += horizon
 			}
 			diffuse := math.Sqrt(max(0, min(1, (light+.47)/1.47)))
-			value := 127 + 124*diffuse + 15*(1-nz) - 8*occ
+			value := 129 + 118*diffuse + 13*(1-nz) - 7.5*occ
 			result.SetRGBA(x, y, porcelain(value))
 		}
 	}
@@ -157,5 +157,5 @@ func renderPLA(w, h int, bg []bool, depth []float32) *image.RGBA {
 
 func porcelain(v float64) color.RGBA {
 	v = max(60, min(251, v))
-	return color.RGBA{uint8(v + 3), uint8(v + 1), uint8(v - 5), 255}
+	return color.RGBA{uint8(v + 4), uint8(v + 1), uint8(v - 7), 255}
 }
