@@ -34,6 +34,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     [error, msg] = useState(""),
     [image, show] = useState(""),
     [printImage, setPrintImage] = useState(""),
+    [printError, setPrintError] = useState(false),
+    [printRequest, reloadPrint] = useState(0),
     [percent, slide] = useState(50),
     [loaded, setLoaded] = useState(""),
     [busy, lock] = useState(false),
@@ -132,38 +134,51 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
   useEffect(() => {
     setLoaded("");
     show("");
-    setPrintImage("");
     slide(50);
     if (!media) return;
-    const controller = new AbortController(),
-      urls: string[] = [];
-    async function load(view: string) {
-      const r = await fetch("/api/v1/files/" + media + view, {
-        headers: { Authorization: "Bearer " + managerKey() },
-        signal: controller.signal,
-      });
-      if (!r.ok) throw Error("Preview unavailable");
-      const blob = await r.blob();
-      if (controller.signal.aborted) return "";
-      const object = URL.createObjectURL(blob);
-      urls.push(object);
-      return object;
-    }
-    Promise.all(memory ? [load("")] : [load("?view=color"), load("?view=mono")])
-      .then(([color, white]) => {
-        if (controller.signal.aborted) return;
+    return loadMedia(
+      memory ? "" : "?view=color",
+      (object) => {
+        show(object);
         setLoaded(media);
-        show(color);
-        setPrintImage(white || "");
+      },
+      () => msg(t("Preview unavailable", "预览加载失败，请刷新重试。")),
+    );
+  }, [media, memory]);
+  useEffect(() => {
+    setPrintImage("");
+    setPrintError(false);
+    if (memory || !media) return;
+    return loadMedia("?view=mono", setPrintImage, () => setPrintError(true));
+  }, [media, memory, printRequest]);
+  function loadMedia(
+    suffix: string,
+    display: (object: string) => void,
+    failed: () => void,
+  ) {
+    const controller = new AbortController();
+    let object = "";
+    fetch("/api/v1/files/" + media + suffix, {
+      headers: { Authorization: "Bearer " + managerKey() },
+      signal: controller.signal,
+    })
+      .then((r) => {
+        if (!r.ok) throw Error();
+        return r.blob();
       })
-      .catch((e) => {
-        if (!controller.signal.aborted) msg(e.message);
+      .then((b) => {
+        if (controller.signal.aborted) return;
+        object = URL.createObjectURL(b);
+        display(object);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) failed();
       });
     return () => {
       controller.abort();
-      urls.forEach((url) => URL.revokeObjectURL(url));
+      if (object) URL.revokeObjectURL(object);
     };
-  }, [media, memory]);
+  }
   const people = data.people || 1;
   const readyImage = image && loaded === media;
   const photoHint =
@@ -513,12 +528,17 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                     src={image}
                     alt={t("Figurine with shared base", "含底座造型预览")}
                   />
-                  <img
-                    src={printImage}
-                    style={{ clipPath: "inset(0 0 0 " + percent + "%)" }}
-                    alt={t("Matte white print simulation", "哑光白打印仿真图")}
-                  />
-                  {percent > 0 && percent < 100 && (
+                  {printImage && (
+                    <img
+                      src={printImage}
+                      style={{ clipPath: "inset(0 0 0 " + percent + "%)" }}
+                      alt={t(
+                        "Matte white print simulation",
+                        "哑光白打印仿真图",
+                      )}
+                    />
+                  )}
+                  {printImage && percent > 0 && percent < 100 && (
                     <i aria-hidden="true" style={{ left: percent + "%" }} />
                   )}
                   {data.engraving && (
@@ -534,33 +554,49 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                     </span>
                   )}
                 </div>
-                <div className="comparison-control">
-                  <button type="button" onClick={() => slide(100)}>
-                    {t("Color", "彩图")}
-                  </button>
-                  <input
-                    type="range"
-                    aria-label={t(
-                      "Compare color and print",
-                      "对比彩图和单色打印效果",
+                {printImage ? (
+                  <div className="comparison-control">
+                    <button type="button" onClick={() => slide(100)}>
+                      {t("Color", "彩图")}
+                    </button>
+                    <input
+                      type="range"
+                      aria-label={t(
+                        "Compare color and print",
+                        "对比彩图和单色打印效果",
+                      )}
+                      aria-valuetext={t(
+                        percent + "% color",
+                        "彩图 " + percent + "%",
+                      )}
+                      min="0"
+                      max="100"
+                      value={percent}
+                      onChange={(e) => slide(Number(e.target.value))}
+                    />
+                    <button type="button" onClick={() => slide(0)}>
+                      {t("White print", "白模")}
+                    </button>
+                  </div>
+                ) : printError ? (
+                  <button
+                    className="outline"
+                    onClick={() => reloadPrint((n) => n + 1)}
+                  >
+                    {t(
+                      "Reload white preview (no redraw used)",
+                      "重新加载白模（不扣重绘次数）",
                     )}
-                    aria-valuetext={t(
-                      percent + "% color",
-                      "彩图 " + percent + "%",
-                    )}
-                    min="0"
-                    max="100"
-                    value={percent}
-                    onChange={(e) => slide(Number(e.target.value))}
-                  />
-                  <button type="button" onClick={() => slide(0)}>
-                    {t("White print", "白模")}
                   </button>
-                </div>
+                ) : (
+                  <p role="status">
+                    {t("Rendering the white print…", "正在渲染白模…")}
+                  </p>
+                )}
                 <p>
                   {t(
-                    "Drag to compare colors with the simulated white print. Check the camera, pose and number of people. Engraving",
-                    "拖动对比彩图与单色打印仿真图。请核对镜头是否正对摆件，以及人物姿态和人数。底座刻字",
+                    "The white preview estimates surface relief. Check the pose and number of people. Engraving",
+                    "白模根据彩图估算立体效果，细节以实物为准。请核对人数、姿势和底座刻字",
                   )}{" "}
                   {data.engraving || t("None", "无")}
                 </p>

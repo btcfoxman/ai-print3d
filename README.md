@@ -17,6 +17,10 @@
 3. 在 `apps/web` 或 `apps/admin` 运行 `npm ci` 和 `npm run dev` 调试界面。涉及同源 API 的验证使用开发网关。
 4. 在 `apps/miniapp` 运行 `npm ci`，用微信开发者工具导入该目录，配置已认证 AppID，选择“工具 → 构建 npm”。生产请求、上传和下载域名均需配置 `https://3d.kuaxixing.com`。
 
+## 白模预览
+
+API 在鉴权后对生成的彩图估算深度，使用统一的哑光白材质渲染。彩图与白模共用轮廓、底座和背景。切换预览无需再次请求生图，也不消耗重绘次数。请使用包含 `/opt/relief` 的 API 镜像。构建时校验 Depth Anything V2 Small 的 ONNX 权重，运行时在容器内离线推理。模型来源和许可见 `server/relief/NOTICE`。
+
 ## 验证
 
 在 `server` 下运行 `go test ./...` 和 `go vet ./...`。设置指向一次性空库的 `TEST_DATABASE_URL` 可运行交易与生产集成测试。测试会创建表及模拟订单，切勿指向线上库。GitHub Actions 默认使用独立的 PostgreSQL 服务。

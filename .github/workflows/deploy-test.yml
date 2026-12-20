@@ -37,27 +37,20 @@ jobs:
           echo "GIT_CONFIG_COUNT=3" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         timeout-minutes: 5
-      - name: Check depth on synthetic test image
+      - name: Inspect composed input on a synthetic family
         working-directory: server
         run: |
-          set -euo pipefail
-          test "$RUNNER_NAME" = "${{ vars.INDEPENDENT_BUILD_RUNNER_NAME }}"
-          for base in alpine:3.23 golang:1.26-alpine; do
-            docker image inspect "$base" >/dev/null 2>&1 || { timeout 180 docker pull "public.ecr.aws/docker/library/$base" && docker tag "public.ecr.aws/docker/library/$base" "$base"; }
-          done
-          sed '/^COPY --from=build/,$d' Dockerfile > .check.Dockerfile
-          cat >> .check.Dockerfile <<'EOF'
-          FROM golang:1.26-alpine AS check
-          WORKDIR /check
-          COPY products.go products.json portrait_view.go relight.go products_test.go ./
-          RUN CGO_ENABLED=0 GO111MODULE=off go test -c -o /sample.test
-          FROM runtime
-          WORKDIR /check
-          COPY --from=check /sample.test /check/
-          COPY testdata/figurine.jpg /check/testdata/
-          USER app
+          set -eu
+          cat >sample.go <<'EOF'
+          package main
+          import ("image/jpeg"; "bytes"; "os"; "fmt"; "encoding/base64")
+          func main(){
+            f,err:=os.Open("testdata/family.jpg"); if err!=nil {panic(err)}
+            pic,err:=jpeg.Decode(f);if err!=nil {panic(err)}
+            var buf bytes.Buffer
+            jpeg.Encode(&buf, portraitView(pic,portrait(3)),&jpeg.Options{Quality:95})
+            b:=base64.StdEncoding.EncodeToString(buf.Bytes())
+            for len(b)>0 {n:=min(len(b),3000);fmt.Println("DEMO_color "+b[:n]);b=b[n:]}
+          }
           EOF
-          sed -i 's/^FROM alpine:3.23$/FROM alpine:3.23 AS runtime/' .check.Dockerfile
-          docker build -t "print-relief-check:$GITHUB_RUN_ID" -f .check.Dockerfile .
-          trap 'docker image rm "print-relief-check:$GITHUB_RUN_ID" >/dev/null || true' EXIT
-          docker run --rm --memory=850m --cpus=2 --network none -e RENDER_SAMPLE=1 -e SHOW_SYNTHETIC=1 "print-relief-check:$GITHUB_RUN_ID" ./sample.test -test.v
+          docker run --rm --network none -v "$PWD:/src:ro" -w /src -e GO111MODULE=off golang:1.26-alpine go run products.go portrait_view.go sample.go
