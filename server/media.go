@@ -65,7 +65,7 @@ func file(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "Invalid view")
 			return
 		}
-		servePortrait(w, id, key, view == "mono")
+		servePortrait(w, r, id, key, view == "mono")
 		return
 	}
 	http.ServeFile(w, r, path(key))

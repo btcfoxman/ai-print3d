@@ -1,9 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	"image/jpeg"
+	"os"
 	"strings"
 	"testing"
 )
@@ -40,24 +47,87 @@ func TestPrintComparison(t *testing.T) {
 	fill(image.Rect(15, 10, 85, 90), color.RGBA{144, 48, 32, 255})
 	fill(image.Rect(25, 35, 75, 55), color.Black)
 	fill(image.Rect(35, 40, 65, 50), white)
-	for _, n := range []int{1, 6} {
-		view := portraitView(src, portrait(n), true)
-		full := portraitView(src, portrait(n), false)
-		shades := map[uint8]bool{}
-		for y := 0; y < viewSize; y++ {
-			for x := 0; x < viewSize; x++ {
-				c := view.At(x, y).(color.RGBA)
-				if c == full.At(x, y) {
-					continue
-				}
-				if y >= 824 || c.R != c.G || c.G != c.B || c.A != 255 {
-					t.Fatal("changed base or retained pigment", x, y)
-				}
-				shades[c.R] = true
-			}
+	predict := func(pic *image.RGBA) ([]float32, error) {
+		z := make([]float32, len(pic.Pix)/4)
+		for i := range z {
+			x := float32(i%100 - 50)
+			z[i] = 1 - x*x/2500
 		}
-		if len(shades) < 4 || view.At(50, 100) != full.At(50, 100) || view.At(500, 700) == full.At(500, 700) || view.At(500, 890) == view.At(500, 980) {
-			t.Fatal("lost relief, backdrop or shared base")
+		return z, nil
+	}
+	for _, n := range []int{1, 6} {
+		print, err := portraitView(src, portrait(n), predict)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full, _ := portraitView(src, portrait(n), nil)
+		if print.At(50, 100) != full.At(50, 100) || print.At(500, 890) != full.At(500, 890) || print.At(500, 700) == full.At(500, 700) {
+			t.Fatal("changed background or plinth")
+		}
+		if print.At(500, 450) == print.At(650, 450) {
+			t.Fatal("pigment leaked into material or lighting is flat")
+		}
+	}
+	// Changing the source pigment of a flat region must not change its white material.
+	var surface [2]color.Color
+	for i, c := range []color.RGBA{{8, 10, 12, 255}, {218, 45, 88, 255}} {
+		fill(image.Rect(15, 10, 85, 90), c)
+		result, err := portraitView(src, portrait(1), predict)
+		if err != nil {
+			t.Fatal(err)
+		}
+		surface[i] = result.At(500, 500)
+	}
+	if surface[0] != surface[1] {
+		t.Fatal("pigment changed the white material")
+	}
+	failed := errors.New("missing model")
+	if _, err := portraitView(src, portrait(1), func(*image.RGBA) ([]float32, error) { return nil, failed }); err != failed {
+		t.Fatal("silently substituted a filter")
+	}
+}
+
+func TestOfflinePrint(t *testing.T) {
+	if os.Getenv("RENDER_SAMPLE") != "1" {
+		t.Skip("requires packaged depth runtime")
+	}
+	f, err := os.Open("testdata/figurine.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	photo, err := jpeg.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the same dynamic model dimensions used by multi-person orders.
+	for _, shape := range [][2]int{{480, 640}, {640, 480}} {
+		sample := image.NewRGBA(image.Rect(0, 0, shape[0], shape[1]))
+		draw.Draw(sample, sample.Bounds(), photo, image.Pt(300, 160), draw.Src)
+		if _, err := estimateDepth(context.Background(), sample); err != nil {
+			t.Fatal("aspect ratio", shape, err)
+		}
+	}
+	for _, mode := range []string{"color", "white"} {
+		var estimate depthEstimator
+		if mode == "white" {
+			estimate = func(pic *image.RGBA) ([]float32, error) { return estimateDepth(context.Background(), pic) }
+		}
+		view, err := portraitView(photo, portrait(1), estimate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, view, &jpeg.Options{Quality: 92}); err != nil {
+			t.Fatal(err)
+		}
+		if os.Getenv("SHOW_SYNTHETIC") == "1" {
+			b := base64.StdEncoding.EncodeToString(buf.Bytes())
+			for len(b) > 0 {
+				n := min(len(b), 3000)
+				fmt.Println("DEMO_" + mode + " " + b[:n])
+				b = b[n:]
+			}
 		}
 	}
 }
