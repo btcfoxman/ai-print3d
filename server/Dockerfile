@@ -10,6 +10,10 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     fi
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates ffmpeg tzdata && adduser -D -u 10001 app && mkdir /media3d && chown app /media3d
+RUN apk add --no-cache py3-onnxruntime py3-pillow py3-numpy
+COPY relief/fetch.sh relief/NOTICE relief/LICENSE-2.0.txt /opt/relief/
+RUN apk add --no-cache --virtual .fetch curl && sh /opt/relief/fetch.sh && apk del .fetch
+COPY relief/depth.py /opt/relief/
 COPY --from=build /print3d /usr/bin/print3d
 USER app
 ENTRYPOINT ["print3d"]

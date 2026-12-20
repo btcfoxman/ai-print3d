@@ -1,0 +1,43 @@
+name: Check white preview
+on:
+  push:
+    branches: [verify/print-relief]
+permissions:
+  contents: read
+concurrency:
+  group: print-preview-check
+env:
+  # Apply only to this job's Git processes; keep TLS hostname verification enabled.
+  GIT_CONFIG_COUNT: ${{ vars.USE_SELF_HOSTED_BUILD == 'true' && vars.INDEPENDENT_GITHUB_RESOLVE != '' && '4' || '3' }}
+  GIT_CONFIG_KEY_0: http.version
+  GIT_CONFIG_VALUE_0: HTTP/1.1
+  GIT_CONFIG_KEY_1: http.lowSpeedLimit
+  GIT_CONFIG_VALUE_1: '1024'
+  GIT_CONFIG_KEY_2: http.lowSpeedTime
+  GIT_CONFIG_VALUE_2: '30'
+  GIT_CONFIG_KEY_3: http.curloptResolve
+  GIT_CONFIG_VALUE_3: ${{ vars.INDEPENDENT_GITHUB_RESOLVE }}
+jobs:
+  relief:
+    runs-on: [self-hosted, linux, x64, independent-build]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+      - name: Check depth on synthetic test image
+        working-directory: server
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = "${{ vars.INDEPENDENT_BUILD_RUNNER_NAME }}"
+          for base in alpine:3.23 golang:1.26-alpine; do
+            docker image inspect "$base" >/dev/null 2>&1 || { timeout 180 docker pull "public.ecr.aws/docker/library/$base" && docker tag "public.ecr.aws/docker/library/$base" "$base"; }
+          done
+          sed '/^COPY --from=build/,$d' Dockerfile | docker build --progress=plain -t "print-relief-check:$GITHUB_RUN_ID" -f - .
+          trap 'docker image rm "print-relief-check:$GITHUB_RUN_ID" >/dev/null || true' EXIT
+          docker run --rm --memory=850m --cpus=2 --network none -u 10001 -v "$PWD/testdata:/samples:ro" "print-relief-check:$GITHUB_RUN_ID" python3 -B -c '
+          import sys
+          sys.path.insert(0,"/opt/relief")
+          from depth import estimate, Image
+          for wh in [(518,518),(390,518)]:
+              result=estimate(Image.open("/samples/figurine.jpg").resize(wh))
+              print(wh, result.getextrema())'
