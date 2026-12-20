@@ -22,6 +22,19 @@ jobs:
     runs-on: [self-hosted, linux, x64, independent-build]
     timeout-minutes: 15
     steps:
+      - name: Select a responsive GitHub HTTPS route
+        shell: bash
+        run: |
+          set -eu
+          for ip in 20.205.243.166 20.200.245.247 20.27.177.113 140.82.112.4; do
+            if curl --resolve "github.com:443:$ip" --connect-timeout 4 --max-time 9 -fsS -o /dev/null 'https://github.com/github/gitignore.git/info/refs?service=git-upload-pack' 2>/dev/null; then
+              echo "GIT_CONFIG_COUNT=4" >> "$GITHUB_ENV"
+              echo "GIT_CONFIG_VALUE_3=github.com:443:$ip" >> "$GITHUB_ENV"
+              echo "Using GitHub route $ip"
+              exit 0
+            fi
+          done
+          echo "GIT_CONFIG_COUNT=3" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         timeout-minutes: 5
       - name: Check depth on synthetic test image
