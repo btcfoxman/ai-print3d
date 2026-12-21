@@ -16,24 +16,19 @@ env:
   GIT_CONFIG_KEY_2: http.lowSpeedTime
   GIT_CONFIG_VALUE_2: '30'
   GIT_CONFIG_KEY_3: http.curloptResolve
-  GIT_CONFIG_VALUE_3: ${{ vars.INDEPENDENT_GITHUB_RESOLVE }}
+  GIT_CONFIG_VALUE_3: github.com:443:20.205.243.166
 jobs:
   relief:
     runs-on: [self-hosted, linux, x64, independent-build]
     timeout-minutes: 15
     steps:
-      - name: Read pinned sample sources from GitHub
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+      - name: Inspect lettering
+        working-directory: server
         run: |
-          set -euo pipefail
+          set -eu
           test "$RUNNER_NAME" = "${{ vars.INDEPENDENT_BUILD_RUNNER_NAME }}"
-          tmp=$(mktemp -d)
-          trap 'rm -rf "$tmp"' EXIT
-          curl --silent --fail -L --connect-timeout 12 --max-time 90 --retry 1 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" -o "$tmp/src.tar.gz"
-          tar xzf "$tmp/src.tar.gz" -C "$tmp" --strip-components=1 --wildcards '*/server/*'
-          echo "ROOT=$tmp" >>"$GITHUB_ENV"
-          cd "$tmp/server"
           cat >sample.go <<'EOF'
           package main
           import ("image";"image/draw";"image/jpeg"; "bytes"; "fmt"; "encoding/base64")
