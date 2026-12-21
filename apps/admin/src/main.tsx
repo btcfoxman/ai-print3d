@@ -413,10 +413,19 @@ function Admin() {
       say(String(e));
     }
   }
+  async function checkReason(id: number) {
+    try {
+      const response = await api("admin/ai/jobs/" + id + "/reason", {});
+      const result = await response.json();
+      window.alert(result.message);
+    } catch {
+      say("无法查询，请按原请求 ID 核对上游记录。");
+    }
+  }
   async function whitePreview(order: { id: string; preview: string }) {
     if (
       !confirm(
-        "将使用当前彩图发起一次计费的白模生成。重试前请先核对上游记录，确认继续？",
+        "将使用当前彩图生成白模，可能产生一次费用。若上次未通过内容审核，请先核实参考图和提示词，避免原样重复提交。确认继续？",
       )
     )
       return;
@@ -791,6 +800,12 @@ function Admin() {
           <button onClick={() => selectTrace({ id: j.id })}>
             查看调用日志
           </button>
+          {["mono", "preview"].includes(j.kind) &&
+            j.state === "failed" &&
+            j.failure?.includes("The task failed.") &&
+            !j.failure.includes("content_blocked") && (
+              <button onClick={() => checkReason(j.id)}>查询上游原因</button>
+            )}
           {j.kind === "model" && "消耗 " + j.credits + " 积分"}
           <CallResult failure={j.failure} requestID={j.request_id} />
         </article>

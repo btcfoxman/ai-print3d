@@ -143,6 +143,9 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 	if imageOperation {
 		limit = 32 << 20
 	}
+	if a.operation == reasonOperation {
+		limit = 64 << 10
+	}
 	if a.operation == "视频下载" {
 		limit = 64 << 20
 	}
@@ -159,6 +162,18 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 			return fmt.Errorf("%s接口 HTTP %d，错误响应过大", a.operation, status)
 		}
 		return errors.New(a.operation + "响应过大")
+	}
+	if a.operation == reasonOperation {
+		// The task API can include internal details. Do not log arbitrary
+		// failure text, even for errors returned by the gateway itself.
+		if failed {
+			return fmt.Errorf("任务原因查询 HTTP %d", status)
+		}
+		err = decode(raw)
+		if errors.Is(err, errContentBlocked) {
+			code = "content_blocked"
+		}
+		return err
 	}
 	terminal := false
 	var envelope struct {
@@ -181,6 +196,13 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 		code, msg, id = providerError(raw, secret, a.prompt)
 		if id != "" {
 			requestID = id
+		}
+		if (imageOperation || a.operation == "白模进度" || a.operation == "图像进度") && isContentBlock(code, msg) {
+			code = "content_blocked"
+			if terminal {
+				return fmt.Errorf("%s接口 HTTP %d · %w · %w", a.operation, status, errTaskFailed, errContentBlocked)
+			}
+			return fmt.Errorf("%s接口 HTTP %d · %w", a.operation, status, errContentBlocked)
 		}
 		if msg == "" {
 			msg = "上游未提供可显示的错误说明"

@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -103,7 +105,14 @@ func (c modelConfig) waitPreview(id, operation string) (string, error) {
 		}
 		if err != nil {
 			consecutiveErrors++
-			if errors.Is(err, errTaskFailed) || consecutiveErrors >= 3 {
+			if errors.Is(err, errTaskFailed) && strings.Contains(err.Error(), "The task failed.") {
+				// A successful progress GET can contain a generic terminal failure.
+				// Fetch only the reason, never resubmit the image.
+				if errors.Is(c.checkTaskReason(id), errContentBlocked) {
+					return "", fmt.Errorf("%w · %w", err, errContentBlocked)
+				}
+			}
+			if errors.Is(err, errTaskFailed) || errors.Is(err, errContentBlocked) || consecutiveErrors >= 3 {
 				return "", err
 			}
 		} else {

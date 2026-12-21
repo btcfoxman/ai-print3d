@@ -580,10 +580,15 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                   </div>
                 ) : data.monoState === "failed" ? (
                   <p role="status">
-                    {t(
-                      "White preview failed. Contact support to retry. Your color design is saved.",
-                      "白模生成失败，彩图已保存。请联系客服重试白模。",
-                    )}
+                    {data.monoBlocked
+                      ? t(
+                          "The white preview did not pass the provider’s content review. Your color design is saved. Contact support for help.",
+                          "白模未通过服务商的内容审核，彩图已保留。请联系客服核查，无需重复提交。",
+                        )
+                      : t(
+                          "White preview failed. Your color design is saved. Contact support for help.",
+                          "白模生成失败，彩图已保存。请联系客服核查。",
+                        )}
                   </p>
                 ) : !data.monoState ? (
                   !["drawing", "refund_review", "refunded"].includes(
