@@ -165,17 +165,17 @@ func clearAirGaps(pic *image.RGBA, bg []bool, paper color.RGBA, crop image.Recta
 		return
 	}
 	w := pic.Rect.Dx()
-	size := max(3, min(crop.Dx(), crop.Dy())/120)
+	size := max(3, min(crop.Dx(), crop.Dy())/200)
 	for y := crop.Min.Y + size; y < crop.Max.Y-size; y++ {
 		for x := crop.Min.X + size; x < crop.Max.X-size; x++ {
 			i := y*w + x
-			if bg[i] || distance(pic.RGBAAt(x, y), paper) > 3 {
+			if bg[i] || distance(pic.RGBAAt(x, y), paper) > 6 {
 				continue
 			}
 			solid := true
 			for dy := -size; dy <= size && solid; dy++ {
 				for dx := -size; dx <= size; dx++ {
-					if distance(pic.RGBAAt(x+dx, y+dy), paper) > 3 {
+					if distance(pic.RGBAAt(x+dx, y+dy), paper) > 6 {
 						solid = false
 						break
 					}
@@ -188,7 +188,7 @@ func clearAirGaps(pic *image.RGBA, bg []bool, paper color.RGBA, crop image.Recta
 			bg[i] = true
 			for k := 0; k < len(queue); k++ {
 				for _, n := range []int{queue[k] - 1, queue[k] + 1, queue[k] - w, queue[k] + w} {
-					if n >= 0 && n < len(bg) && !bg[n] && distance(pic.RGBAAt(n%w, n/w), paper) <= 16 {
+					if n >= 0 && n < len(bg) && !bg[n] && distance(pic.RGBAAt(n%w, n/w), paper) <= 22 {
 						bg[n] = true
 						queue = append(queue, n)
 					}
@@ -225,8 +225,28 @@ func trimPlatform(pic *image.RGBA, bg []bool, crop image.Rectangle) image.Rectan
 		}
 	}
 	if depth := crop.Max.Y - start; depth >= h/40 && depth < h/10 {
-		// Leave the contact area beneath the feet on the top face.
-		crop.Max.Y = start + depth/4
+		// Keep the contact shadows but merge the exposed lip into the
+		// white top face. Leave the original modeling file untouched.
+		crop.Max.Y = start + depth/8
+		surface := pic.RGBAAt(crop.Min.X+w/2, start)
+		for y := max(crop.Min.Y, start-depth); y < crop.Max.Y; y++ {
+			left, right := crop.Min.X, crop.Max.X-1
+			for left < right && bg[y*pic.Rect.Dx()+left] {
+				left++
+			}
+			for left < right && bg[y*pic.Rect.Dx()+right] {
+				right--
+			}
+			if (right-left)*100 < 95*w {
+				continue
+			}
+			for x := left; x <= right; x++ {
+				c := pic.RGBAAt(x, y)
+				if min(c.R, c.G, c.B) > 145 && distance(c, surface) < 45 {
+					pic.SetRGBA(x, y, porcelain(float64(c.G)+9))
+				}
+			}
+		}
 	}
 	return crop
 }

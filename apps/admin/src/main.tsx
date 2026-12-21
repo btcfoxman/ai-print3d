@@ -88,7 +88,7 @@ function AISettings({
               更改地址时请重新填写对应密钥。请使用兼容 IAPI 的公网 HTTPS 地址。
             </p>
             <p>
-              文本生成提示词，图像生成肖像预览，视频生成可选片头。确认造型后仍由腾讯混元建模。
+              文本生成提示词，图像先生成彩图，再以彩图生成白模，两次独立计费，视频生成可选片头。确认造型后仍由腾讯混元建模。
             </p>
             <div>
               {[
@@ -413,6 +413,31 @@ function Admin() {
       say(String(e));
     }
   }
+  async function checkReason(id: number) {
+    try {
+      const response = await api("admin/ai/jobs/" + id + "/reason", {});
+      const result = await response.json();
+      window.alert(result.message);
+    } catch {
+      say("无法查询，请按原请求 ID 核对上游记录。");
+    }
+  }
+  async function whitePreview(order: { id: string; preview: string }) {
+    if (
+      !confirm(
+        "将使用当前彩图生成白模，可能产生一次费用。若上次未通过内容审核，请先核实参考图和提示词，避免原样重复提交。确认继续？",
+      )
+    )
+      return;
+    try {
+      await api("orders/" + order.id + "/white-preview", {
+        preview: order.preview,
+      });
+      await refresh();
+    } catch (e) {
+      say(String(e));
+    }
+  }
   async function asset(p: string, name: string) {
     try {
       const url = URL.createObjectURL(await (await api(p)).blob());
@@ -711,16 +736,28 @@ function Admin() {
                   >
                     含底座彩图
                   </button>
-                  <button
-                    onClick={() =>
-                      asset(
-                        "files/" + o.preview + "?view=mono",
-                        o.id + "-mono.png",
-                      )
-                    }
-                  >
-                    白模仿真图
-                  </button>
+                  {o.mono_state === "done" ? (
+                    <button
+                      onClick={() =>
+                        asset(
+                          "files/" + o.preview + "?view=mono",
+                          o.id + "-mono.jpg",
+                        )
+                      }
+                    >
+                      下载 AI 白模
+                    </button>
+                  ) : ["queued", "running"].includes(o.mono_state) ? (
+                    <span>白模生成中</span>
+                  ) : (
+                    !["drawing", "refund_review", "refunded"].includes(
+                      o.stage,
+                    ) && (
+                      <button onClick={() => whitePreview(o)}>
+                        {o.mono_state === "failed" ? "重试白模" : "生成白模"}
+                      </button>
+                    )
+                  )}
                   <button
                     onClick={() => asset("files/" + o.preview, o.id + ".jpg")}
                   >
@@ -758,10 +795,17 @@ function Admin() {
       <h2>最近任务</h2>
       {data.jobs.map((j: any) => (
         <article key={j.id}>
-          任务 #{j.id}　{j.oid}　{j.kind}　{j.state}　
+          任务 #{j.id}　{j.oid}　{j.kind === "mono" ? "AI 白模" : j.kind}　
+          {j.state}　
           <button onClick={() => selectTrace({ id: j.id })}>
             查看调用日志
           </button>
+          {["mono", "preview"].includes(j.kind) &&
+            j.state === "failed" &&
+            j.failure?.includes("The task failed.") &&
+            !j.failure.includes("content_blocked") && (
+              <button onClick={() => checkReason(j.id)}>查询上游原因</button>
+            )}
           {j.kind === "model" && "消耗 " + j.credits + " 积分"}
           <CallResult failure={j.failure} requestID={j.request_id} />
         </article>

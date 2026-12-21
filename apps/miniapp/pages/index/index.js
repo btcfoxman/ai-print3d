@@ -241,8 +241,15 @@ Page({
         this.setData({ video: "", draft: "", files: [] });
       if (order.preview && order.preview !== this.preview) {
         this.preview = order.preview;
+        this.pendingView = {};
         this.setData({ image: "", mono: "", percent: 50 });
-        for (const view of ["color", "mono"])
+      }
+      if (order.preview) {
+        for (const view of ["color", "mono"]) {
+          if (view === "mono" && order.monoState !== "done") continue;
+          const field = view === "color" ? "image" : "mono";
+          if (this.data[field] || this.pendingView[view]) continue;
+          this.pendingView[view] = true;
           wx.downloadFile({
             url: base() + "/files/" + order.preview + "?view=" + view,
             header: { Authorization: "Bearer " + key() },
@@ -251,15 +258,14 @@ Page({
                 this.data.order.preview === order.preview &&
                 r.statusCode === 200
               )
-                this.setData({
-                  [view === "color" ? "image" : "mono"]: r.tempFilePath,
-                });
-              else this.preview = "";
+                this.setData({ [field]: r.tempFilePath });
             },
-            fail: () => {
-              this.preview = "";
+            complete: () => {
+              if (this.preview === order.preview)
+                this.pendingView[view] = false;
             },
           });
+        }
       }
     } catch {
       alertError();
@@ -386,6 +392,19 @@ Page({
   },
   compare(e) {
     this.setData({ percent: e.detail.value });
+  },
+  async whitePreview() {
+    if (this.data.busy) return;
+    this.setData({ busy: true });
+    try {
+      const { id, preview } = this.data.order;
+      await call("/orders/" + id + "/white-preview", { preview });
+      await this.refresh();
+    } catch {
+      alertError();
+    } finally {
+      this.setData({ busy: false });
+    }
   },
   async retryPreview() {
     if (this.data.busy) return;
