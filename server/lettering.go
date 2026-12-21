@@ -97,7 +97,7 @@ func letterMask(text string, spec product, pixels int) (*image.Alpha, error) {
 	if fit*math.Max(w, h) < 1 {
 		return nil, errLettering
 	}
-	radius := min(460, 370*spec.Width/(spec.Height-12))
+	radius := standRadius(spec)
 	scale := float64(pixels) / viewSize
 	sx := float32(fit * 2 * float64(radius) / float64(spec.Width) * scale)
 	sy := float32(math.Max(fit, 3/h) * 70 / 12 * scale)

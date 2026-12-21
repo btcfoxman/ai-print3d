@@ -22,25 +22,18 @@ jobs:
     runs-on: [self-hosted, linux, x64, independent-build]
     timeout-minutes: 15
     steps:
-      - name: Select a responsive GitHub HTTPS route
-        shell: bash
+      - name: Read pinned sample sources from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          for ip in 20.205.243.166 20.200.245.247 20.27.177.113 140.82.112.4; do
-            if curl --resolve "github.com:443:$ip" --connect-timeout 4 --max-time 9 -fsS -o /dev/null 'https://github.com/github/gitignore.git/info/refs?service=git-upload-pack' 2>/dev/null; then
-              echo "GIT_CONFIG_COUNT=4" >> "$GITHUB_ENV"
-              echo "GIT_CONFIG_VALUE_3=github.com:443:$ip" >> "$GITHUB_ENV"
-              echo "Using GitHub route $ip"
-              exit 0
-            fi
-          done
-          echo "GIT_CONFIG_COUNT=3" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
-        timeout-minutes: 5
-      - name: Inspect sample lettering
-        working-directory: server
-        run: |
-          set -eu
+          set -euo pipefail
+          test "$RUNNER_NAME" = "${{ vars.INDEPENDENT_BUILD_RUNNER_NAME }}"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl --silent --fail -L --connect-timeout 12 --max-time 90 --retry 1 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" -o "$tmp/src.tar.gz"
+          tar xzf "$tmp/src.tar.gz" -C "$tmp" --strip-components=1 --wildcards '*/server/*'
+          echo "ROOT=$tmp" >>"$GITHUB_ENV"
+          cd "$tmp/server"
           cat >sample.go <<'EOF'
           package main
           import ("image";"image/draw";"image/jpeg"; "bytes"; "fmt"; "encoding/base64")
