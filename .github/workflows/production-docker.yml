@@ -65,8 +65,27 @@ jobs:
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
       - uses: actions/setup-go@v6
+        id: go
         with: {go-version-file: server/go.mod, cache-dependency-path: server/go.sum}
-      - run: cd server && go test ./... && go vet ./...
+      - name: Reuse the last Go module cache when go.sum changes
+        if: runner.environment == 'self-hosted' && steps.go.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /github/home/go/pkg/mod
+            /github/home/.cache/go-build
+          key: setup-go-Linux-x64-undefined-go-${{ steps.go.outputs.go-version }}-${{ hashFiles('server/go.sum') }}
+          restore-keys: setup-go-Linux-x64-undefined-go-${{ steps.go.outputs.go-version }}-
+      - name: Test and vet the API
+        working-directory: server
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
+            export GOPROXY='https://goproxy.cn|https://goproxy.io|https://proxy.golang.org'
+          fi
+          go test -mod=readonly ./...
+          go vet -mod=readonly ./...
+          go mod verify
         env:
           TEST_DATABASE_URL: postgres://postgres:test@postgres/postgres?sslmode=disable
       - name: Verify printable bases for all group sizes
