@@ -62,20 +62,51 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl git build-essential ffmpeg python3 python3-venv
       - uses: actions/checkout@v6
         timeout-minutes: 5
+      - name: Verify printable bases for all group sizes
+        run: |
+          set -euo pipefail
+          python3 -m venv /tmp/print3d-check
+          lock=edge-agent/ci-py312-linux.lock
+          diff -u edge-agent/requirements.txt <(awk '!/^#/ {print $1}' "$lock")
+          pip=/tmp/print3d-check/bin/pip
+          export PIP_DISABLE_PIP_VERSION_CHECK=1
+          sources=(https://pypi.org/simple)
+          wheels=/tmp/print3d-check/wheels
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
+            # Persist only wheels. Recheck every wheel against the repository lock before installation.
+            wheels="$GITHUB_WORKSPACE/../.print3d-wheels/$(sha256sum "$lock" | cut -d' ' -f1)"
+            sources=(https://pypi.tuna.tsinghua.edu.cn/simple https://mirrors.aliyun.com/pypi/simple https://pypi.org/simple)
+          fi
+          mkdir -p "$wheels"
+          fetch_wheel() {
+            local name source
+            name=$(cut -d= -f1 "$1")
+            if "$pip" download --quiet --no-index --find-links "$wheels" -d "$wheels" \
+              --no-deps --require-hashes --only-binary=:all: -r "$1" 2>/dev/null; then
+              return 0
+            fi
+            for source in "${sources[@]}"; do
+              if timeout 240 "$pip" download --no-deps --require-hashes --only-binary=:all: \
+                --timeout 18 --retries 1 -r "$1" --index-url "$source" -d "$wheels"; then
+                return 0
+              fi
+              echo "Retrying $name using the next source"
+            done
+            return 1
+          }
+          awk '!/^#/ {print > ("/tmp/print3d-check/dep-" NR)}' "$lock"
+          pids=()
+          for dep in /tmp/print3d-check/dep-*; do
+            fetch_wheel "$dep" &
+            pids+=($!)
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          "$pip" install --no-index --require-hashes --only-binary=:all: --find-links "$wheels" -r "$lock"
+          timeout 90 /tmp/print3d-check/bin/python -m unittest discover -s edge-agent -v
       - uses: actions/setup-node@v4
         with: {node-version: '22'}
       - uses: actions/setup-go@v6
-        id: go
         with: {go-version-file: server/go.mod, cache-dependency-path: server/go.sum}
-      - name: Reuse the last Go module cache when go.sum changes
-        if: runner.environment == 'self-hosted' && steps.go.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            /github/home/go/pkg/mod
-            /github/home/.cache/go-build
-          key: setup-go-Linux-x64-undefined-go-${{ steps.go.outputs.go-version }}-${{ hashFiles('server/go.sum') }}
-          restore-keys: setup-go-Linux-x64-undefined-go-${{ steps.go.outputs.go-version }}-
       - name: Test and vet the API
         working-directory: server
         run: |
@@ -88,22 +119,6 @@ jobs:
           go mod verify
         env:
           TEST_DATABASE_URL: postgres://postgres:test@postgres/postgres?sslmode=disable
-      - name: Verify printable bases for all group sizes
-        run: |
-          set -euo pipefail
-          python3 -m venv /tmp/print3d-check
-          lock=edge-agent/ci-py312-linux.lock
-          diff -u edge-agent/requirements.txt <(awk '!/^#/ {print $1}' "$lock")
-          install_wheels() {
-            timeout 180 /tmp/print3d-check/bin/pip install --disable-pip-version-check \
-              --require-hashes --only-binary=:all: --timeout 20 --retries 1 -r "$lock" --index-url "$1"
-          }
-          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
-            install_wheels https://mirrors.aliyun.com/pypi/simple || install_wheels https://pypi.org/simple
-          else
-            install_wheels https://pypi.org/simple
-          fi
-          timeout 90 /tmp/print3d-check/bin/python -m unittest discover -s edge-agent -v
       - name: Compile the API using the tested Linux module cache
         id: binary
         if: vars.USE_SELF_HOSTED_BUILD == 'true'
