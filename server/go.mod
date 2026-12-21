@@ -10,6 +10,7 @@ require (
 	github.com/tencentyun/cos-go-sdk-v5 v0.7.77
 	github.com/wechatpay-apiv3/wechatpay-go v0.2.21
 	github.com/zishang520/socket.io/v2 v2.5.0
+	golang.org/x/image v0.31.0
 )
 
 require (

@@ -144,6 +144,8 @@ Page({
   },
   onUnload() {
     clearInterval(this.timer);
+    clearTimeout(this.letterTimer);
+    this.letterRequest?.abort();
   },
   async catalog() {
     const c = await call("/catalog");
@@ -241,6 +243,11 @@ Page({
         this.setData({ video: "", draft: "", files: [] });
       if (order.preview && order.preview !== this.preview) {
         this.preview = order.preview;
+        this.setData({
+          engraving: order.engraving || "",
+          lettering: "",
+          letterError: "",
+        });
         this.pendingView = {};
         this.setData({ image: "", mono: "", percent: 50 });
       }
@@ -251,7 +258,8 @@ Page({
           if (this.data[field] || this.pendingView[view]) continue;
           this.pendingView[view] = true;
           wx.downloadFile({
-            url: base() + "/files/" + order.preview + "?view=" + view,
+            url:
+              base() + "/files/" + order.preview + "?view=" + view + "&art=1",
             header: { Authorization: "Bearer " + key() },
             success: (r) => {
               if (
@@ -273,6 +281,33 @@ Page({
   },
   change(e) {
     this.setData({ [e.currentTarget.dataset.k]: e.detail.value });
+    if (e.currentTarget.dataset.k !== "engraving") return;
+    const engraving = e.detail.value;
+    clearTimeout(this.letterTimer);
+    this.letterRequest?.abort();
+    this.setData({ lettering: "", letterError: "" });
+    if (!engraving.trim()) return;
+    this.letterTimer = setTimeout(() => {
+      this.letterRequest = wx.request({
+        url: base() + "/orders/" + this.data.order.id + "/lettering",
+        method: "POST",
+        data: { engraving },
+        responseType: "arraybuffer",
+        header: { Authorization: "Bearer " + key() },
+        success: (r) => {
+          if (this.data.engraving !== engraving) return;
+          if (r.statusCode === 200)
+            this.setData({
+              lettering:
+                "data:image/png;base64," + wx.arrayBufferToBase64(r.data),
+            });
+          else if (r.statusCode === 422)
+            this.setData({
+              letterError: "部分字符无法刻印，请改用常用汉字、英文字母或数字。",
+            });
+        },
+      });
+    }, 480);
   },
   notify() {
     call("/waitlist", { email: this.data.email, people: this.data.people })
@@ -324,6 +359,8 @@ Page({
     });
   },
   upload(e) {
+    if (this.data.letterError && e.currentTarget.dataset.kind !== "memory")
+      return wx.showToast({ title: this.data.letterError, icon: "none" });
     const memory = e.currentTarget.dataset.kind === "memory",
       id = this.data.order.id;
     wx.chooseMedia({

@@ -729,7 +729,7 @@ function Admin() {
                   <button
                     onClick={() =>
                       asset(
-                        "files/" + o.preview + "?view=color",
+                        "files/" + o.preview + "?view=color&art=1",
                         o.id + "-color.png",
                       )
                     }
@@ -740,7 +740,7 @@ function Admin() {
                     <button
                       onClick={() =>
                         asset(
-                          "files/" + o.preview + "?view=mono",
+                          "files/" + o.preview + "?view=mono&art=1",
                           o.id + "-mono.jpg",
                         )
                       }

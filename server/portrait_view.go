@@ -89,10 +89,12 @@ func distance(a, b color.RGBA) int {
 }
 
 // Use this exact composition as the input to the material edit.
+func standRadius(spec product) int { return min(460, 370*spec.Width/(spec.Height-12)) }
+
 func portraitView(src image.Image, spec product) *image.RGBA {
 	pic, bg, crop := portraitMask(src)
 	dst := image.NewRGBA(image.Rect(0, 0, viewSize, viewSize))
-	radius := min(460, 370*spec.Width/(spec.Height-12))
+	radius := standRadius(spec)
 	drawStand(dst, radius)
 	scale := math.Min(float64(radius*2-30)/float64(crop.Dx()), 750/float64(crop.Dy()))
 	width, height := max(1, int(float64(crop.Dx())*scale)), max(1, int(float64(crop.Dy())*scale))
@@ -124,8 +126,8 @@ func portraitView(src image.Image, spec product) *image.RGBA {
 
 // A soft charcoal sweep gives the white silhouette contrast without a drawn outline.
 func drawStand(dst *image.RGBA, radius int) {
-	for y := range viewSize {
-		for x := range viewSize {
+	for y := dst.Rect.Min.Y; y < dst.Rect.Max.Y; y++ {
+		for x := dst.Rect.Min.X; x < dst.Rect.Max.X; x++ {
 			u, v := float64(x-500)/float64(radius), float64(y-904)/64
 			level := 43 + .023*float64(x) + .009*float64(y) - 33*math.Exp(-1.7*(u*u+v*v))
 			g := uint8(level)

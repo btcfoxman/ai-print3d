@@ -2,4 +2,5 @@ page{background:#fbf8f2;color:#223b32;--td-brand-color:#234539}.wrap{padding:42r
 
 input{background:#fff;border-radius:20rpx;margin:16rpx 0;padding:28rpx;text-align:center}
 
-.compare{position:relative}.compare image{display:block}.compare .print{position:absolute;top:0;left:0}.compare .label{position:absolute;top:89.5%;width:100%;font-size:13rpx;line-height:1;text-align:center;transform:translateY(-50%)}
+.compare{position:relative}.compare image{display:block}.compare .print{position:absolute;top:0;left:0}
+.lettering-proof{display:block;border-radius:14rpx;margin:12rpx 0 24rpx}

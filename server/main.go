@@ -139,6 +139,7 @@ func routes() http.Handler {
 	m.HandleFunc("GET /admin/ai/logs", adminAILogs)
 	m.HandleFunc("POST /admin/ai/jobs/{job}/reason", adminTaskReason)
 	m.HandleFunc("POST /admin/ai", adminAI)
+	m.HandleFunc("POST /orders/{id}/lettering", letteringPreview)
 	m.HandleFunc("POST /orders/{id}/close-checkout", closeCheckout)
 	m.HandleFunc("POST /orders/{id}/sync-payment", syncPayment)
 	m.HandleFunc("POST /waitlist", func(w http.ResponseWriter, r *http.Request) {
@@ -445,6 +446,10 @@ func change(w http.ResponseWriter, r *http.Request) {
 				e = rememberShipping(tx, owner, addr)
 			}
 		case (a == "previews" || a == "retry-preview") && !missingAddress && (stage == "paid" || stage == "preview") && draws < 3 && validText(b.Engraving) && (b.Style == "clay" || b.Style == "chibi") && validPortraitCount(people, len(b.Photos)) && photos("photo", 1, len(products)):
+			if _, err := inscription(b.Engraving); err != nil {
+				fail(w, 422, errLettering.Error())
+				return
+			}
 			next = "drawing"
 			e = enqueue("preview")
 

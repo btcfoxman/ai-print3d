@@ -135,6 +135,17 @@ func TestWhiteComparison(t *testing.T) {
 			t.Fatal("wrong file")
 		}
 	}
+	if _, err := db.Exec(ctx, "UPDATE orders SET engraving='时光有你' WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
+	colorViewURL := "/files/" + source + "?view=color"
+	if bytes.Equal(call("owner", mono+"&art=1", "", 200), saved) ||
+		bytes.Equal(call("owner", colorViewURL+"&art=1", "", 200), call("owner", colorViewURL, "", 200)) {
+		t.Fatal("missing lettering on comparison")
+	}
+	if plain, err := j.whiteReference(); err != nil || !bytes.Equal(plain, reference) {
+		t.Fatal("engraving leaked to AI input", err)
+	}
 	var info struct {
 		MonoState, Stage string
 		Draws            int

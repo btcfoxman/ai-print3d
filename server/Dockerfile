@@ -11,6 +11,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM alpine:3.23
 RUN apk add --no-cache ca-certificates ffmpeg tzdata && adduser -D -u 10001 app && mkdir /media3d && chown app /media3d
 COPY --from=build /print3d /usr/bin/print3d
+COPY fonts/lobstertwo/OFL.txt /usr/share/licenses/print3d/lobstertwo/OFL.txt
+COPY fonts/mashanzheng/OFL.txt /usr/share/licenses/print3d/mashanzheng/OFL.txt
 USER app
 ENTRYPOINT ["print3d"]
 CMD ["serve"]
