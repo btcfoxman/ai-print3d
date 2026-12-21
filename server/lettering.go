@@ -47,7 +47,7 @@ func inscription(text string) (sfnt.Segments, error) {
 	em := fixed.I(1000)
 	for _, r := range strings.TrimSpace(text) {
 		first, second := scriptFace, brush
-		if r > 255 && !unicode.Is(unicode.Latin, r) {
+		if r > 0x024F {
 			first, second = second, first
 		}
 		i, err := first.GlyphIndex(&buf, r)
@@ -94,9 +94,6 @@ func letterMask(text string, spec product, pixels int) (*image.Alpha, error) {
 	}
 	w, h := float64(box.Max.X-box.Min.X), float64(box.Max.Y-box.Min.Y)
 	fit := math.Min(math.Min(104, float64(spec.Width)*.55)/w, 7/h)
-	if fit*math.Max(w, h) < 1 {
-		return nil, errLettering
-	}
 	radius := standRadius(spec)
 	scale := float64(pixels) / viewSize
 	sx := float32(fit * 2 * float64(radius) / float64(spec.Width) * scale)

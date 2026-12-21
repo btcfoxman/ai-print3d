@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,12 @@ from shapely.affinity import scale, translate
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
+
+FONT_DIR = Path(__file__).resolve().parents[1] / "server" / "fonts"
+ART_FONTS = [
+    FONT_DIR / "lobstertwo" / "LobsterTwo-BoldItalic.ttf",
+    FONT_DIR / "mashanzheng" / "MaShanZheng-Regular.ttf",
+]
 
 PRODUCTS = {
     p["people"]: p
@@ -42,33 +49,52 @@ class Outline(BasePen):
             )
 
 
-def letters(text, font, width, front):
+def lettering_shape(text, font, width):
+    """Match the preview's font fallback, cap tracking and 1000-unit em."""
     if len(text) > 18:
         raise ValueError("At most 18 characters")
-    face = TTFont(font, fontNumber=0)
-    glyphs, cmap = face.getGlyphSet(), face.getBestCmap()
     shapes = []
     offset = 0
-    for char in text:
-        if ord(char) not in cmap:
-            raise ValueError("Missing glyph: " + char)
-        glyph = glyphs[cmap[ord(char)]]
-        pen = Outline(glyphs)
-        glyph.draw(pen)
-        shape = Polygon()
-        for ring in pen.rings:
-            if len(ring) >= 3:
-                shape = shape.symmetric_difference(Polygon(ring).buffer(0))
-        shapes.append(translate(shape, xoff=offset))
-        offset += glyph.width
+    previous = ""
+    with ExitStack() as stack:
+        faces = []
+        for path in ([font] if font else ART_FONTS):
+            face = stack.enter_context(TTFont(path, fontNumber=0))
+            faces.append((face.getGlyphSet(), face.getBestCmap(), 1000 / face["head"].unitsPerEm))
+        for char in text.strip():
+            choices = faces if ord(char) <= 0x024F else reversed(faces)
+            for glyphs, cmap, factor in choices:
+                if ord(char) in cmap:
+                    break
+            else:
+                raise ValueError("Missing glyph: " + char)
+            glyph = glyphs[cmap[ord(char)]]
+            pen = Outline(glyphs)
+            glyph.draw(pen)
+            shape = Polygon()
+            for ring in pen.rings:
+                if len(ring) >= 3:
+                    shape = shape.symmetric_difference(Polygon(ring).buffer(0))
+            if not font and previous.isupper() and char.isupper():
+                offset += 45
+            if not shape.is_empty:
+                shapes.append(translate(scale(shape, factor, factor, origin=(0, 0)), xoff=offset))
+            offset += glyph.width * factor
+            previous = char
     label = unary_union(shapes)
+    if label.is_empty:
+        raise ValueError("No printable lettering")
     x, y, right, top = label.bounds
     ratio = min(min(104, width * 0.55) / (right - x), 7 / (top - y))
-    if ratio * (top - y) < 3:
-        raise ValueError("Text too small for the base")
     label = scale(
-        translate(label, -(x + right) / 2, -(y + top) / 2), ratio, ratio, origin=(0, 0)
+        translate(label, -(x + right) / 2, -(y + top) / 2),
+        ratio, max(ratio, 3 / (top - y)), origin=(0, 0)
     )
+    return label.simplify(0.018)
+
+
+def letters(text, font, width, front):
+    label = lettering_shape(text, font, width)
     result = []
     for poly in getattr(label, "geoms", [label]):
         mesh = tm.creation.extrude_polygon(poly, 1, engine="earcut")
@@ -127,8 +153,6 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if args.target.exists() or args.target.suffix.lower() != ".stl":
         cli.error("Choose a new STL filename")
-    if args.text and not args.font:
-        cli.error("A licensed font is required")
     model = tm.load_mesh(args.source, process=True)
     mesh = prepare(model, args.text, args.font, args.up, args.people)
     mesh.export(args.target)

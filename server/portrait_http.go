@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/jpeg"
 	"image/png"
 	"net/http"
 	"os"
+	"strings"
 )
 
 func whitePrompt(people int) string {
@@ -83,6 +85,17 @@ func validateWhite(key string) error {
 // Both reads are side-effect free. Only the worker can call the image model.
 func servePortrait(w http.ResponseWriter, r *http.Request, id, key string, mono bool) {
 	w.Header().Set("Cache-Control", "private, no-store")
+	var people int
+	var text string
+	if db.QueryRow(r.Context(), `SELECT people, CASE WHEN preview=$2 THEN engraving ELSE '' END FROM orders WHERE id=$1`, id, key).Scan(&people, &text) != nil {
+		fail(w, 404, "Missing order")
+		return
+	}
+	// Only opt in from updated clients. Older apps still place their own label.
+	if r.URL.Query().Get("art") != "1" || r.URL.Query().Has("sig") {
+		text = ""
+	}
+	spec := portrait(people)
 	if mono {
 		var result string
 		if db.QueryRow(r.Context(), `SELECT m.key FROM jobs j JOIN media m ON m.key=j.result_key AND m.oid=j.oid AND m.kind='mono'
@@ -94,12 +107,27 @@ func servePortrait(w http.ResponseWriter, r *http.Request, id, key string, mono 
 			fail(w, 503, "White preview unavailable")
 			return
 		}
-		http.ServeFile(w, r, path(result))
-		return
-	}
-	var people int
-	if db.QueryRow(r.Context(), "SELECT people FROM orders WHERE id=$1", id).Scan(&people) != nil {
-		fail(w, 404, "Missing order")
+		if strings.TrimSpace(text) == "" {
+			http.ServeFile(w, r, path(result))
+			return
+		}
+		f, err := os.Open(path(result))
+		if err != nil {
+			fail(w, 503, "White preview unavailable")
+			return
+		}
+		defer f.Close()
+		raw, err := jpeg.Decode(f)
+		if err != nil {
+			fail(w, 422, "Invalid white preview")
+			return
+		}
+		dst := image.NewRGBA(raw.Bounds())
+		draw.Draw(dst, dst.Bounds(), raw, raw.Bounds().Min, draw.Src)
+		mask, _ := letterMask(text, spec, dst.Rect.Dx())
+		emboss(dst, mask)
+		w.Header().Set("Content-Type", "image/jpeg")
+		_ = jpeg.Encode(w, dst, &jpeg.Options{Quality: 96})
 		return
 	}
 	pic, err := colorView(key, people)
@@ -107,7 +135,45 @@ func servePortrait(w http.ResponseWriter, r *http.Request, id, key string, mono 
 		fail(w, 422, "Invalid preview")
 		return
 	}
+	mask, _ := letterMask(text, spec, viewSize)
+	emboss(pic, mask)
 	w.Header().Set("Content-Type", "image/png")
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
 	_ = enc.Encode(w, pic)
+}
+
+// Return a close-up of the lettering before any photos or AI jobs are submitted.
+func letteringPreview(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !permit(r, id, false) {
+		fail(w, 403, "Denied")
+		return
+	}
+	var b struct{ Engraving string }
+	if !input(w, r, &b) {
+		return
+	}
+	if !validText(b.Engraving) {
+		fail(w, 400, "Invalid engraving")
+		return
+	}
+	var people int
+	if db.QueryRow(r.Context(), "SELECT people FROM orders WHERE id=$1", id).Scan(&people) != nil {
+		fail(w, 404, "Missing order")
+		return
+	}
+	spec := portrait(people)
+	mask, err := letterMask(b.Engraving, spec, viewSize)
+	if err != nil || mask == nil {
+		fail(w, 422, errLettering.Error())
+		return
+	}
+	radius := standRadius(spec)
+	half := min(radius-10, 310)
+	detail := image.NewRGBA(image.Rect(viewSize/2-half, 848, viewSize/2+half, 931))
+	drawStand(detail, radius)
+	emboss(detail, mask)
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "private, no-store")
+	_ = png.Encode(w, detail)
 }

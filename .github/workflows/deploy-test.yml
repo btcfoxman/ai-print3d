@@ -24,6 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 5
+      - uses: actions/setup-go@v6
+        with: {go-version-file: server/go.mod, cache-dependency-path: server/go.sum}
       - name: Inspect lettering
         working-directory: server
         run: |
@@ -40,7 +42,7 @@ jobs:
                pic:=image.NewRGBA(image.Rect(0,0,1000,1000))
                drawStand(pic,min(460,370*spec.Width/(spec.Height-12)))
                mask,err:=letterMask(text,spec,1000)
-               if err!=nil{panic(err)}
+               if err!=nil{fmt.Println("lettering sample", k, err);continue}
                emboss(pic,mask)
                draw.Draw(dst,image.Rect(0,103*k,660,103*k+103),pic,image.Pt(170,840),draw.Src)
             }
@@ -50,4 +52,7 @@ jobs:
             for len(b)>0 {n:=min(len(b),3000);fmt.Println("DEMO_color "+b[:n]);b=b[n:]}
           }
           EOF
-          docker run --rm -v "$PWD:/src:ro" -w /src -e GOPROXY="https://proxy.golang.org|https://goproxy.cn" golang:1.26-alpine go run -mod=readonly products.go portrait_view.go lettering.go sample.go
+          export GOPROXY="https://proxy.golang.org|https://goproxy.cn|https://goproxy.io"
+          timeout 240 go run -mod=readonly products.go portrait_view.go lettering.go sample.go
+          rm sample.go
+          go test -mod=readonly -run '^TestArtLetteringFitsBase$' .

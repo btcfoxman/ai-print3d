@@ -21,6 +21,7 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 |POST /payments/webhooks/stripe、alipay 或 wechat|验签并核对渠道、金额、币种和交易号，首次成功创建空间|
 |GET /orders/{id}|查询阶段、刻字、预览、追踪号|
 |POST /uploads/{id}?kind=photo 或 memory|multipart 字段 file 上传单张图片。核验像素和容量，重新编码后返回 key|
+|POST /orders/{id}/lettering|订单用户提交 engraving 查看浮雕字样 PNG，不写入订单、不调用生图。彩图和白模使用 `?view=color&art=1` 或 `?view=mono&art=1` 获取带字预览。|
 |POST /orders/{id}/previews|携带 photos、style、engraving。成功绘图才计次|
 |POST /orders/{id}/confirm|携带 preview 当前图片键，原子锁定版本并提交建模|
 |POST /orders/{id}/cancel|确认前进入退款复核|

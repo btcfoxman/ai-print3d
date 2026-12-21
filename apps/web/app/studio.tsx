@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import { SpacePrivacy, ViewingPassword } from "./space-privacy";
 import { LockKeyhole, Heart } from "lucide-react";
+import Lettering from "./lettering";
 import AddressBook from "./address-book";
 import { io } from "socket.io-client";
 import { request } from "./api";
@@ -137,7 +138,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     slide(50);
     if (!media) return;
     return loadMedia(
-      memory ? "" : "?view=color",
+      memory ? "" : "?view=color&art=1",
       (object) => {
         show(object);
         setLoaded(media);
@@ -149,7 +150,9 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     setPrintImage("");
     setPrintError(false);
     if (memory || !media || data.monoState !== "done") return;
-    return loadMedia("?view=mono", setPrintImage, () => setPrintError(true));
+    return loadMedia("?view=mono&art=1", setPrintImage, () =>
+      setPrintError(true),
+    );
   }, [media, memory, data.monoState, printRequest]);
   function loadMedia(
     suffix: string,
@@ -541,18 +544,6 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                   {printImage && percent > 0 && percent < 100 && (
                     <i aria-hidden="true" style={{ left: percent + "%" }} />
                   )}
-                  {data.engraving && (
-                    <span
-                      style={{
-                        fontSize:
-                          people === 1 && Array.from(data.engraving).length > 12
-                            ? "1.65cqw"
-                            : undefined,
-                      }}
-                    >
-                      {data.engraving}
-                    </span>
-                  )}
                 </div>
                 {printImage ? (
                   <div className="comparison-control">
@@ -699,13 +690,11 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                     <option value="clay">{t("Clay portrait", "黏土风")}</option>
                     <option value="chibi">{t("Chibi", "Q 版")}</option>
                   </select>
-                  <input
-                    name="engraving"
-                    placeholder={t(
-                      "Engraving (optional)",
-                      "底座刻字（可选，最多 18 字）",
-                    )}
-                    maxLength={18}
+                  <Lettering
+                    key={media}
+                    id={id}
+                    cn={cn}
+                    initial={data.engraving || ""}
                   />
                 </>
               )}
