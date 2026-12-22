@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -36,7 +37,10 @@ func TestAIIDSwitchKeepsOldTasksAndSignsReference(t *testing.T) {
 		w.Write(jpegData.Bytes())
 		return w.Result(), nil
 	})}
-	submissions := 0
+	// Same 445-byte length as the provider response that first exposed the
+	// old limit. Include reserved characters and padding for path encoding.
+	responseID := "resp_" + strings.Repeat("A", 436) + "+/=="
+	submissions, polls := 0, 0
 	aiClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		if r.URL.Host == "api.iapi.si" {
@@ -81,8 +85,16 @@ func TestAIIDSwitchKeepsOldTasksAndSignsReference(t *testing.T) {
 					t.Fatal("reference signature", f.Code)
 				}
 			}
-			send(w, M{"id": "resp_aiid", "status": "queued"})
-		case "GET /v1/responses/resp_aiid":
+			send(w, M{"id": responseID, "metadata": M{"task_id": "not-the-response-id"}, "status": "queued"})
+		case "GET /v1/responses/" + responseID:
+			polls++
+			if r.URL.EscapedPath() != "/v1/responses/"+url.PathEscape(responseID) || r.URL.RawQuery != "" {
+				t.Fatal("response ID must be a single path segment")
+			}
+			var saved string
+			if db.QueryRow(ctx, "SELECT external_id FROM jobs WHERE kind='model_grid' AND state='running'").Scan(&saved) != nil || saved != responseID {
+				t.Fatal("incomplete checkpoint")
+			}
 			send(w, M{"id": "resp_aiid", "status": "completed", "output": []M{{"type": "message"}, {"type": "image_generation_call", "url": "https://files.example/grid"}}})
 		case "POST /v1/chat/completions":
 			send(w, M{"choices": []M{{"message": M{"content": "mock prompt"}}}})
@@ -129,6 +141,14 @@ func TestAIIDSwitchKeepsOldTasksAndSignsReference(t *testing.T) {
 	if _, err = cfg.submitPreview(&j, jpegData.Bytes(), "demo", "sheet"); err != nil || submissions != 1 {
 		t.Fatal(err)
 	}
+	resumed := job{ID: j.ID, Oid: id, Kind: j.Kind, Input: j.Input, External: j.External}
+	if _, err = cfg.edit(&resumed); err != nil || submissions != 1 || polls != 2 {
+		t.Fatal("long ID resume must poll without resubmitting", err)
+	}
+	var logged string
+	if db.QueryRow(ctx, "SELECT json_agg(a)::text FROM ai_calls a WHERE host='api.aiid.edu.kg'").Scan(&logged) != nil || !strings.Contains(logged, "/v1/responses/{id}") || strings.Contains(logged, strings.Repeat("A", 32)) {
+		t.Fatal("unsafe or inaccurate endpoint log")
+	}
 	v := job{Oid: id, Kind: "video", Input: actionInput{AIProvider: "aiid"}}
 	if err = db.QueryRow(ctx, "INSERT INTO jobs(oid,kind,payload,state) VALUES($1,$2,$3,'running') RETURNING id", id, v.Kind, v.Input).Scan(&v.ID); err != nil {
 		t.Fatal(err)
@@ -139,5 +159,18 @@ func TestAIIDSwitchKeepsOldTasksAndSignsReference(t *testing.T) {
 	}
 	if info, err := os.Stat(dest); err != nil || info.Size() != 1024 {
 		t.Fatal("video fetch")
+	}
+}
+
+func TestValidResponseID(t *testing.T) {
+	for _, id := range []string{"resp_" + strings.Repeat("x", 440), "resp_a+b/c==", "resp_regular", "legacy-id"} {
+		if !validResponseID(id) {
+			t.Error("valid response ID rejected")
+		}
+	}
+	for _, id := range []string{"", "resp_../escape", "resp_/%2f", "resp_/?x=y", "resp_x#frag", "resp_x\n", "resp_x=bad", "resp_" + strings.Repeat("A", 4092)} {
+		if validResponseID(id) {
+			t.Error("unsafe response ID accepted")
+		}
 	}
 }

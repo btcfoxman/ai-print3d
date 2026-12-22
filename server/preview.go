@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -25,6 +27,15 @@ func downloadPreview(source, key string) error {
 		return errors.New("预览图片超出限制或无法解码")
 	}
 	return nil
+}
+
+// AIID wraps the upstream ID in a long, sometimes padded base64 token.
+// Preserve it verbatim in the checkpoint. Only escape it at the URL boundary.
+// Keep legacy short task IDs, and leave video and 3D validation unchanged.
+var wrappedResponseID = regexp.MustCompile(`^resp_[A-Za-z0-9_+/-]+={0,2}$`)
+
+func validResponseID(id string) bool {
+	return len(id) <= 4096 && (taskID.MatchString(id) || wrappedResponseID.MatchString(id))
 }
 
 // A synchronous image edit can outlive the gateway's HTTP timeout, even
@@ -77,8 +88,11 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 	}
 	err = c.call(j.imageOperation(), "/responses", "application/json", bytes.NewReader(body), "background · "+details, prompt, func(raw []byte) error {
 		var result struct{ ID string }
-		if json.Unmarshal(raw, &result) != nil || !taskID.MatchString(result.ID) {
-			return errors.New("图像接口未返回有效任务编号")
+		if json.Unmarshal(raw, &result) != nil || result.ID == "" {
+			return errors.New("图像接口未返回任务编号，请先按请求 ID 核对受理状态")
+		}
+		if !validResponseID(result.ID) {
+			return fmt.Errorf("图像任务编号格式异常（%d 字节），请先按请求 ID 核对受理状态", len(result.ID))
 		}
 		j.External = result.ID
 		tag, e := db.Exec(ctx, "UPDATE jobs SET external_id=$2,updated=now() WHERE id=$1 AND kind=$3 AND state='running' AND external_id=''", j.ID, j.External, j.Kind)
@@ -94,7 +108,7 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 }
 
 func (c modelConfig) waitPreview(id, operation string) (string, error) {
-	if !taskID.MatchString(id) {
+	if !validResponseID(id) {
 		return "", errors.New("图像任务编号错误")
 	}
 	key := token(20) + ".jpg"
@@ -102,7 +116,7 @@ func (c modelConfig) waitPreview(id, operation string) (string, error) {
 	consecutiveErrors := 0
 	for time.Now().Before(deadline) {
 		completed := false
-		err := c.call(operation+"进度", "/responses/"+id, "", nil, "", "", func(raw []byte) error {
+		err := c.call(operation+"进度", "/responses/"+url.PathEscape(id), "", nil, "", "", func(raw []byte) error {
 			var result struct {
 				Status string
 				Output []struct{ URL string }

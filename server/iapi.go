@@ -275,6 +275,9 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader, options
 		a.model = c.Video
 		a.endpoint = "/videos/{id}/content"
 	}
+	if c.base == aiidBase {
+		a.endpoint = "/v1" + a.endpoint
+	}
 	return a.run(aiClient, req, decode)
 }
 
