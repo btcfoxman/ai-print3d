@@ -4,3 +4,22 @@ input{background:#fff;border-radius:20rpx;margin:16rpx 0;padding:28rpx;text-alig
 
 .compare{position:relative}.compare image{display:block}.compare .print{position:absolute;top:0;left:0}
 .lettering-proof{display:block;border-radius:14rpx;margin:12rpx 0 24rpx}
+
+.designs{display:flex;gap:14rpx;margin-top:16rpx}
+.designs button{flex:1;min-width:0;padding:8rpx;border:4rpx solid transparent;border-radius:22rpx;background:white;font-size:24rpx;color:#234539;line-height:44rpx}
+.designs .chosen{border-color:#234539;background:#e9f0e8}
+.designs image{display:block;width:100%;height:180rpx;border-radius:14rpx}
+
+.order-progress{margin:28rpx 0;padding:30rpx 12rpx;border-radius:30rpx;background:linear-gradient(130deg,#eff5ed,#f9f8ef);border:2rpx solid #dce5d8}
+.order-progress.hold{background:#fff4e7;border-color:#f1dcca}
+.progress-title,.progress-track{display:flex;align-items:center;justify-content:space-between}
+.progress-title{font-size:30rpx;font-weight:600;padding:0 16rpx}
+.step-count{font-size:23rpx;font-weight:400;color:#51665a}
+.progress-track{margin-top:34rpx}
+.step{flex:1;text-align:center;color:#627268;font-size:23rpx;position:relative}
+.step:not(:last-child)::after{content:"";position:absolute;left:50%;top:23rpx;width:100%;height:4rpx;background:#cdd6cc}
+.step-mark{box-sizing:border-box;position:relative;z-index:1;background:#fafbf8;border:3rpx solid #b6c4b9;border-radius:50%;width:50rpx;height:50rpx;line-height:44rpx;margin:0 auto 14rpx;font-weight:bold}
+.step.done{color:#234539}
+.step.done::after,.step.done .step-mark{background:#28624c;border-color:#28624c;color:white}
+.step.current{color:#ad4829;font-weight:700}
+.step.current .step-mark{background:#ad4829;border-color:#ad4829;color:white;box-shadow:0 0 0 7rpx #f3ddce}

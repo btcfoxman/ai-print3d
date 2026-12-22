@@ -34,8 +34,9 @@ func colorView(key string, people int) (*image.RGBA, error) {
 func (j *job) whiteReference() ([]byte, error) {
 	var people int
 	key := j.Input.Preview
-	if db.QueryRow(ctx, `SELECT o.people FROM orders o JOIN media m ON m.oid=o.id AND m.key=o.preview
-        WHERE o.id=$1 AND o.preview=$2 AND m.kind='preview' AND o.stage NOT IN ('refund_review','refunded')`, j.Oid, key).Scan(&people) != nil || restore(key) != nil {
+	if db.QueryRow(ctx, `SELECT o.people FROM orders o JOIN preview_versions v ON v.oid=o.id
+        WHERE o.id=$1 AND v.key=$2 AND (o.preview=v.key OR o.stage IN ('preview','drawing'))
+        AND o.stage NOT IN ('refund_review','refunded')`, j.Oid, key).Scan(&people) != nil || restore(key) != nil {
 		return nil, errors.New("原彩图已更换或不可用")
 	}
 	j.Input.People = people
@@ -87,7 +88,8 @@ func servePortrait(w http.ResponseWriter, r *http.Request, id, key string, mono 
 	w.Header().Set("Cache-Control", "private, no-store")
 	var people int
 	var text string
-	if db.QueryRow(r.Context(), `SELECT people, CASE WHEN preview=$2 THEN engraving ELSE '' END FROM orders WHERE id=$1`, id, key).Scan(&people, &text) != nil {
+	if db.QueryRow(r.Context(), `SELECT o.people, coalesce(v.engraving,'') FROM orders o
+        LEFT JOIN preview_versions v ON v.oid=o.id AND v.key=$2 WHERE o.id=$1`, id, key).Scan(&people, &text) != nil {
 		fail(w, 404, "Missing order")
 		return
 	}

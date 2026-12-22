@@ -19,7 +19,12 @@ CREATE TABLE IF NOT EXISTS spaces(
 CREATE TABLE IF NOT EXISTS jobs(
  id bigserial primary key, oid text references orders, kind text not null, payload jsonb not null, state text default 'queued',
  external_id text default '', credits int default 0, created timestamptz default now(), updated timestamptz default now());
-CREATE UNIQUE INDEX IF NOT EXISTS one_active ON jobs(oid,kind) WHERE state IN ('queued','running');
+-- A redraw may finish before the preceding design's white comparison.
+CREATE UNIQUE INDEX IF NOT EXISTS active_job_per_order ON jobs(oid,kind)
+ WHERE kind <> 'mono' AND state IN ('queued','running');
+CREATE UNIQUE INDEX IF NOT EXISTS active_white_per_design ON jobs(oid,(payload->>'Preview'))
+ WHERE kind='mono' AND state IN ('queued','running');
+DROP INDEX IF EXISTS one_active;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS result_key text;
 CREATE INDEX IF NOT EXISTS mono_for_preview ON jobs(oid,(payload->>'Preview'),id DESC) WHERE kind='mono';
 CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action text, created timestamptz default now());
@@ -63,3 +68,28 @@ CREATE TABLE IF NOT EXISTS ai_calls(
  error_code text NOT NULL, failure text NOT NULL);
 CREATE INDEX IF NOT EXISTS ai_calls_recent ON ai_calls(started DESC,id DESC);
 CREATE INDEX IF NOT EXISTS ai_calls_job ON ai_calls(job_id);
+
+-- Older workers saved media before completing the job, but only recorded
+-- result_key for white comparisons. Resolve a legacy match only if unique
+-- in both directions. Never infer a pairing from list positions.
+CREATE INDEX IF NOT EXISTS preview_results ON jobs(oid,result_key) WHERE kind='preview' AND state='done';
+WITH candidates AS (
+ SELECT j.id, m.key, count(*) OVER (PARTITION BY j.id) AS media_count,
+        count(*) OVER (PARTITION BY m.key) AS job_count
+ FROM jobs j JOIN media m ON m.oid=j.oid AND m.kind='preview'
+      AND m.created BETWEEN j.created AND j.updated
+ WHERE j.kind='preview' AND j.state='done' AND j.result_key IS NULL
+   AND NOT EXISTS (SELECT FROM jobs used WHERE used.result_key=m.key AND used.oid=m.oid AND used.kind='preview' AND used.state='done')
+)
+UPDATE jobs j SET result_key=c.key FROM candidates c
+ WHERE j.id=c.id AND c.media_count=1 AND c.job_count=1 AND j.result_key IS NULL;
+
+-- The order is authoritative for the current design, including legacy orders.
+CREATE OR REPLACE VIEW preview_versions AS
+ SELECT o.id AS oid, m.key, m.created, o.photo, o.style, o.engraving
+ FROM orders o JOIN media m ON m.oid=o.id AND m.key=o.preview AND m.kind='preview'
+ UNION ALL
+ SELECT j.oid, m.key, m.created, j.payload->'Photos'->>0, j.payload->>'Style', coalesce(j.payload->>'Engraving','')
+ FROM jobs j JOIN media m ON m.key=j.result_key AND m.oid=j.oid AND m.kind='preview'
+ JOIN orders o ON o.id=j.oid AND m.key<>o.preview
+ WHERE j.kind='preview' AND j.state='done' AND j.payload->'Photos'->>0 IS NOT NULL;

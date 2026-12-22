@@ -9,11 +9,22 @@
 <t-button wx:if="{{remaining>0}}" loading="{{busy}}" theme="primary" block shape="round" bind:tap="buy">选择收件地址并下单 · 剩余 {{remaining}} 件</t-button>
 <view wx:else>今日名额已满</view></block>
 <block wx:else><t-input placeholder="接收开售通知的邮箱" data-k="email" bind:change="change"/><t-button theme="primary" block shape="round" bind:tap="notify">开售提醒</t-button></block></block>
-<block wx:else><view class="sub">{{order.people||1}} 人款 · ¥{{order.price/100}} · {{stage}} · {{order.id}}</view><view>请确保拥有照片授权。上传肖像即同意由 IAPI 生成预览，确认后由腾讯 AI 建模。</view>
+<block wx:else><view class="sub">{{order.people||1}} 人款 · ¥{{order.price/100}} · {{order.id}}</view>
+<view wx:if="{{order.progress}}" class="order-progress {{order.progress.hold?'hold':''}}">
+  <view class="progress-title"><text>{{order.progress.title}}</text><text wx:if="{{order.progress.completed>=0}}" class="step-count">已完成 {{order.progress.completed}} / 7</text></view>
+  <view wx:if="{{order.progress.completed>=0}}" class="progress-track">
+    <view wx:for="{{milestones}}" wx:key="*this" class="step {{index < order.progress.completed?'done':index===order.progress.completed?'current':''}}">
+      <view class="step-mark">{{index < order.progress.completed?'✓':index===order.progress.completed?(order.progress.hold?'!':index+1):''}}</view>{{item}}
+    </view>
+  </view>
+</view><view>请确保拥有照片授权。上传肖像即同意由 IAPI 生成预览，确认后由腾讯 AI 建模。</view>
 <block wx:if="{{stage==='paid'||stage==='preview'}}"><t-input placeholder="底座艺术刻字（选填，最多 18 字）" maxlength="18" value="{{engraving}}" data-k="engraving" bind:change="change"/>
 <image wx:if="{{lettering}}" class="lettering-proof" src="{{lettering}}" mode="widthFix"/><view wx:if="{{lettering && engraving.length > (order.people===1?10:order.people===2?15:18)}}" class="sub">长句的笔画较细，缩短文字会让实物更清晰。</view><view wx:if="{{letterError}}" class="sub">{{letterError}}</view><t-radio-group value="{{style}}" data-k="style" bind:change="change"><t-radio value="clay" label="黏土风"/><t-radio value="chibi" label="Q 版"/></t-radio-group>
 <view class="sub">{{order.people>1?"一张全员合照，或按顺序每人一张单人照":"同一人的 1–3 张照片"}}</view><view wx:if="{{order.failed}}">{{order.frontIssue||"上次预览失败"}}，未扣次数。</view><t-button wx:if="{{order.retryPreview}}" block bind:tap="retryPreview" loading="{{busy}}">使用原照片重试</t-button><view class="sub">按首图保留原姿势、视线及自然侧脸，互动造型建议上传全身合照。</view><t-button wx:if="{{order.draws<3}}" block shape="round" bind:tap="upload">上传照片生成预览</t-button>
-<block wx:if="{{stage==='preview'&&image}}"><view class="compare"><image mode="widthFix" src="{{image}}"/><image wx:if="{{mono}}" class="print" mode="widthFix" style="clip-path:inset(0 0 0 {{percent}}%);" src="{{mono}}"/></view><slider wx:if="{{mono}}" min="0" max="100" value="{{percent}}" activeColor="#234539" bindchanging="compare" bindchange="compare"/><t-button wx:elif="{{!order.monoState}}" block bind:tap="whitePreview" loading="{{busy}}">生成白模（不扣重绘次数）</t-button><view wx:elif="{{order.monoState==='failed'}}" class="sub">{{order.monoBlocked?'白模未通过内容审核，彩图已保留，请联系客服核查。':'白模生成失败，请联系客服核查。'}}</view><view wx:else class="sub">{{order.monoState==='done'?'正在加载白模…':'AI 正在生成白模，可稍后返回。'}}</view><view class="sub">AI 白模仅供参考，请以彩图确认造型。底座刻字 {{order.engraving||"无"}}</view><t-button block theme="primary" bind:tap="confirm">确认造型并锁定生产</t-button></block></block>
+<view wx:if="{{order.versions.length>1}}" class="sub">选择造型 · 切换不扣重绘次数
+<view class="designs"><button wx:for="{{order.versions}}" wx:key="preview" data-key="{{item.preview}}" class="{{design.preview===item.preview?'chosen':''}}" bind:tap="chooseDesign">
+<image wx:if="{{thumbnails[index]}}" src="{{thumbnails[index]}}" mode="aspectFit"/>{{design.preview===item.preview?'✓ ':''}}第 {{index+1}} 版</button></view></view>
+<block wx:if="{{stage==='preview'&&image}}"><view class="compare"><image mode="widthFix" src="{{image}}"/><image wx:if="{{mono}}" class="print" mode="widthFix" style="clip-path:inset(0 0 0 {{percent}}%);" src="{{mono}}"/></view><slider wx:if="{{mono}}" min="0" max="100" value="{{percent}}" activeColor="#234539" bindchanging="compare" bindchange="compare"/><t-button wx:elif="{{!design.monoState}}" block bind:tap="whitePreview" loading="{{busy}}">生成白模（不扣重绘次数）</t-button><view wx:elif="{{design.monoState==='failed'}}" class="sub">{{design.monoBlocked?'白模未通过内容审核，彩图已保留，请联系客服核查。':'白模生成失败，请联系客服核查。'}}</view><view wx:else class="sub">{{design.monoState==='done'?'正在加载白模…':'AI 正在生成白模，可稍后返回。'}}</view><view class="sub">AI 白模仅供参考，请以彩图确认造型。底座刻字 {{design.engraving||"无"}}</view><t-button block theme="primary" loading="{{busy}}" bind:tap="confirm">确认{{order.versions.length>1?'第 '+version+' 版':'造型'}}并锁定生产</t-button></block></block>
 <block wx:if="{{stage==='pending'}}"><view>正在确认付款，已付款请勿重复下单。未付款约 32 分钟后自动关单。</view><t-button block bind:tap="closeCheckout">关闭未付款订单</t-button></block>
 <t-button wx:if="{{stage==='paid'||stage==='preview'||stage==='paused'}}" bind:tap="cancelOrder">申请取消订单</t-button>
 <view wx:if="{{order.tracking}}">物流单号 {{order.tracking}}</view>

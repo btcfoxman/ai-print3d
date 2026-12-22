@@ -19,11 +19,11 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 |POST /wechat/orders|使用新 wx.login code 查询本人订单，附带 id 时重置对应购买凭证，不改变受赠人权限|
 |GET /admin/launch|管理员查看按渠道划分的配置缺项、开关和共享名额|
 |POST /payments/webhooks/stripe、alipay 或 wechat|验签并核对渠道、金额、币种和交易号，首次成功创建空间|
-|GET /orders/{id}|查询阶段、刻字、预览、追踪号|
+|GET /orders/{id}|查询阶段、进度 progress、刻字、预览和追踪号。选图前 versions 按生成顺序返回各版彩图键、刻字、风格与白模状态|
 |POST /uploads/{id}?kind=photo 或 memory|multipart 字段 file 上传单张图片。核验像素和容量，重新编码后返回 key|
 |POST /orders/{id}/lettering|订单用户提交 engraving 查看浮雕字样 PNG，不写入订单、不调用生图。彩图和白模使用 `?view=color&art=1` 或 `?view=mono&art=1` 获取带字预览。|
 |POST /orders/{id}/previews|携带 photos、style、engraving。成功绘图才计次|
-|POST /orders/{id}/confirm|携带 preview 当前图片键，原子锁定版本并提交建模|
+|POST /orders/{id}/confirm|携带 preview 选中图片键、latestPreview 页面最新图片键及 cameraConfirmed。原子锁定所选图、原照片、风格和刻字并提交建模。已锁定或页面过期时返回 409|
 |POST /orders/{id}/cancel|确认前进入退款复核|
 |GET /admin/ai/logs|仅管理员可查看近 30 天的调用。job 精确匹配任务编号，q 搜索订单、模型、请求 ID、状态码，failed=1 仅失败，page 从 0 开始，每页 25 条。|
 |GET /admin/orders 或 waitlist|查看生产看板，导出登记|

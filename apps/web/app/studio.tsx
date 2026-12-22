@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import { SpacePrivacy, ViewingPassword } from "./space-privacy";
 import { LockKeyhole, Heart } from "lucide-react";
 import Lettering from "./lettering";
+import OrderProgress from "./order-progress";
 import AddressBook from "./address-book";
 import { io } from "socket.io-client";
 import { request } from "./api";
@@ -26,6 +27,14 @@ export const stages: Record<string, string> = {
   paused: "已暂停",
   expired: "已关闭",
 };
+type Design = {
+  preview: string;
+  engraving?: string;
+  style?: string;
+  monoState?: string;
+  monoBlocked?: boolean;
+};
+
 export default function Studio({ path, cn }: { path: string; cn: boolean }) {
   const t = (en: string, zh: string) => (cn ? zh : en);
   const [, section, id] = path.split("/"),
@@ -127,7 +136,19 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     if (data.provider === "alipay" && data.stage !== "pending")
       sessionStorage.removeItem("pay-" + id);
   }, [data.provider, data.stage, id]);
-  const media = data.preview || data.draft;
+  const [choice, choose] = useState({ latest: "", key: "" });
+  const versions: Design[] = memory ? [] : data.versions || [];
+  const selected = versions.findIndex(
+    (v) =>
+      v.preview ===
+      (choice.latest === data.preview ? choice.key : data.preview),
+  );
+  const design: Design = versions[selected] || data;
+  const media = design.preview || data.draft;
+  const multiple = versions.length > 1 && selected >= 0;
+  const versionName = (n: number) => t("Design " + n, "第 " + n + " 版");
+  const label = multiple ? versionName(selected + 1) : "";
+  const engraving = design.engraving || t("None", "无");
   useEffect(() => {
     if (view && data.video?.startsWith("blob:"))
       return () => URL.revokeObjectURL(data.video);
@@ -149,11 +170,11 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
   useEffect(() => {
     setPrintImage("");
     setPrintError(false);
-    if (memory || !media || data.monoState !== "done") return;
+    if (memory || !media || design.monoState !== "done") return;
     return loadMedia("?view=mono&art=1", setPrintImage, () =>
       setPrintError(true),
     );
-  }, [media, memory, data.monoState, printRequest]);
+  }, [media, memory, design.monoState, printRequest]);
   function loadMedia(
     suffix: string,
     display: (object: string) => void,
@@ -234,6 +255,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
           style: b.get("style"),
           engraving: b.get("engraving"),
           preview: media,
+          latestPreview: a === "confirm" ? data.preview : undefined,
           retryPreview: a === "retry-preview" ? data.retryPreview : undefined,
           cameraConfirmed: a === "confirm",
         },
@@ -394,12 +416,19 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                 {(data.price / 100).toFixed(2)} ·{" "}
               </b>
             )}
-            {id} ·{" "}
-            {(cn ? stages[data.stage] : data.stage) ||
-              (data.published
-                ? t("Published", "已发布")
-                : t("Private", "仅自己可见"))}
+            {id}
+            {memory &&
+              " · " +
+                (data.published
+                  ? t("Published", "已发布")
+                  : t("Private", "仅自己可见"))}
+            {!memory &&
+              !data.progress &&
+              " · " + (cn ? stages[data.stage] : data.stage)}
           </p>
+          {!memory && data.progress && (
+            <OrderProgress progress={data.progress} cn={cn} />
+          )}
           {data.failed &&
             (memory || ["paid", "preview"].includes(data.stage)) && (
               <p role="alert">
@@ -521,6 +550,44 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
               {t("Shipment", "物流单号")} · {data.tracking}
             </p>
           )}
+          {multiple && (
+            <section
+              className="design-picker"
+              aria-label={t("Your designs", "选择造型")}
+            >
+              <div className="design-title">
+                <strong>{t("Choose a design", "选择造型")}</strong>
+                <small>{t("Switching is free", "切换不扣重绘次数")}</small>
+              </div>
+              <div className="design-options">
+                {versions.map((v, index) => (
+                  <button
+                    type="button"
+                    key={v.preview}
+                    disabled={busy}
+                    aria-pressed={selected === index}
+                    onClick={() =>
+                      choose({ latest: data.preview, key: v.preview })
+                    }
+                  >
+                    <img
+                      alt=""
+                      src={"/api/v1/files/" + v.preview + "?view=color&art=1"}
+                    />
+                    <span>{versionName(index + 1)}</span>
+                    {selected === index && <i aria-hidden="true">✓</i>}
+                  </button>
+                ))}
+              </div>
+              <small aria-live="polite">
+                {label} ·{" "}
+                {design.style === "chibi"
+                  ? t("Chibi", "Q 版")
+                  : t("Clay portrait", "黏土风")}{" "}
+                · {t("Engraving", "刻字")} {engraving}
+              </small>
+            </section>
+          )}
           {readyImage &&
             (memory ? (
               <video controls src={image} />
@@ -569,9 +636,9 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                       {t("White print", "白模")}
                     </button>
                   </div>
-                ) : data.monoState === "failed" ? (
+                ) : design.monoState === "failed" ? (
                   <p role="status">
-                    {data.monoBlocked
+                    {design.monoBlocked
                       ? t(
                           "The white preview did not pass the provider’s content review. Your color design is saved. Contact support for help.",
                           "白模未通过服务商的内容审核，彩图已保留。请联系客服核查，无需重复提交。",
@@ -581,7 +648,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                           "白模生成失败，彩图已保存。请联系客服核查。",
                         )}
                   </p>
-                ) : !data.monoState ? (
+                ) : !design.monoState ? (
                   !["drawing", "refund_review", "refunded"].includes(
                     data.stage,
                   ) && (
@@ -609,7 +676,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                   </button>
                 ) : (
                   <p role="status">
-                    {data.monoState === "done"
+                    {design.monoState === "done"
                       ? t("Loading white preview…", "正在加载白模…")
                       : t(
                           "AI is generating the white preview. You can come back later.",
@@ -622,7 +689,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                     "The AI simulation may differ in detail. Check the color design for poses and headcount. Engraving",
                     "AI 白模仅供参考，细节可能有偏差。请以彩图核对人数、姿势和底座刻字",
                   )}{" "}
-                  {data.engraving || t("None", "无")}
+                  {engraving}
                 </p>
               </>
             ))}
@@ -633,16 +700,32 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
               onClick={() => {
                 if (
                   window.confirm(
-                    t(
-                      "Is the camera square to the sculpture and are the original poses correct? Approving locks this design.",
-                      "请确认镜头正对摆件、人物姿态符合原照，确认后将锁定生产。",
-                    ),
+                    (multiple
+                      ? label +
+                        " · " +
+                        t("Engraving", "刻字") +
+                        " " +
+                        engraving +
+                        "\n"
+                      : "") +
+                      t(
+                        "Is the camera square to the sculpture and are the original poses correct? Approving locks this design.",
+                        "请确认镜头正对摆件、人物姿态符合原照，确认后将锁定生产。",
+                      ),
                   )
                 )
                   act("confirm");
               }}
             >
-              {t("Approve design & lock for production", "确认造型并锁定生产")}
+              {multiple
+                ? t(
+                    "Approve design " + (selected + 1) + " for production",
+                    "确认" + label + "并锁定生产",
+                  )
+                : t(
+                    "Approve design & lock for production",
+                    "确认造型并锁定生产",
+                  )}
             </button>
           )}
           {memory && data.busy && (
@@ -686,7 +769,11 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
               </label>
               {!memory && (
                 <>
-                  <select name="style">
+                  <select
+                    key={media}
+                    defaultValue={design.style || "clay"}
+                    name="style"
+                  >
                     <option value="clay">{t("Clay portrait", "黏土风")}</option>
                     <option value="chibi">{t("Chibi", "Q 版")}</option>
                   </select>
@@ -695,7 +782,7 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                     key={media}
                     id={id}
                     cn={cn}
-                    initial={data.engraving || ""}
+                    initial={design.engraving || ""}
                   />
                 </>
               )}

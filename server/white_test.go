@@ -177,9 +177,18 @@ func TestWhiteComparison(t *testing.T) {
 	if _, err = db.Exec(ctx, `UPDATE orders SET stage='drawing' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	publish(token(20) + ".jpg")
-	if stale.complete(result, true) {
-		t.Fatal("published stale result")
+	latest := token(20) + ".jpg"
+	if !normalize(family, latest) || !storeMedia(id, "preview", latest) {
+		t.Fatal("latest color")
+	}
+	publish(latest)
+	// A delayed white image stays attached to its original color version.
+	if !stale.complete(result, true) {
+		t.Fatal("lost previous white comparison")
+	}
+	call("owner", "/files/"+latest+"?view=mono", "", 404)
+	if !bytes.Equal(call("owner", "/files/"+next+"?view=mono", "", 200), saved) {
+		t.Fatal("white comparison assigned to the wrong version")
 	}
 }
 

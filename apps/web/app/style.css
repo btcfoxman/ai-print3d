@@ -341,6 +341,172 @@ select {
 .studio .row {
   flex-wrap: wrap;
 }
+.order-progress {
+  --active: #ad4829;
+  background: linear-gradient(130deg, #eff5ed, #f9f8ef);
+  border: 1px solid #dce5d8;
+  border-radius: 18px;
+  margin: 18px 0 26px;
+  padding: 20px clamp(8px, 2vw, 22px);
+}
+.order-progress.hold {
+  background: #fff4e7;
+  border-color: #f1dcca;
+}
+.progress-title,
+.progress-title strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.progress-title {
+  justify-content: space-between;
+  padding-inline: 7px;
+}
+.progress-title strong {
+  font-size: clamp(15px, 2vw, 19px);
+}
+.progress-title small {
+  font-size: 13px;
+  color: #51665a;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.order-progress ol {
+  display: flex;
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.order-progress li {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  color: #627268;
+}
+.order-progress li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  left: calc(50% + 12px);
+  width: calc(100% - 24px);
+  height: 2px;
+  background: #cdd6cc;
+}
+.order-progress li.done::after {
+  background: #357259;
+}
+.order-progress li span {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid #b6c4b9;
+  background: #fafbf8;
+  border-radius: 50%;
+  margin: 0 auto 9px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.order-progress li.done {
+  color: #234539;
+}
+.order-progress li.done span {
+  background: #28624c;
+  border-color: #28624c;
+  color: white;
+}
+.order-progress li.current {
+  color: var(--active);
+}
+.order-progress li.current span {
+  border-color: var(--active);
+  background: var(--active);
+  color: white;
+  box-shadow: 0 0 0 4px #f3ddce;
+}
+.order-progress li b {
+  font-size: clamp(11px, 2.9vw, 14px);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.order-progress li.current b {
+  font-weight: 750;
+}
+.order-progress em {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (max-width: 410px) {
+  .order-progress {
+    margin-inline: -11px;
+    padding-inline: 4px;
+  }
+  .progress-title small {
+    font-size: 11px;
+  }
+}
+.design-picker {
+  max-width: 60vh;
+  margin: 18px auto;
+}
+.design-title,
+.design-options,
+.studio .design-options button {
+  display: flex;
+  align-items: center;
+}
+.design-title {
+  justify-content: space-between;
+  gap: 8px;
+}
+.design-picker small {
+  color: #617167;
+}
+.design-options {
+  gap: 12px;
+}
+.studio .design-options button {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  flex-direction: column;
+  border: 2px solid transparent;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 14px;
+  background: #fff;
+  color: #234539;
+  font-size: 14px;
+}
+.studio .design-options img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 9px;
+}
+.studio .design-options button[aria-pressed="true"] {
+  border-color: #234539;
+  background: #e9f0e8;
+  font-weight: 650;
+}
+.design-options i {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  border-radius: 50%;
+  background: #234539;
+  color: white;
+  font: bold 14px/24px sans-serif;
+  width: 24px;
+  box-shadow: 0 0 0 2px white;
+}
 .comparison-control {
   display: flex;
   align-items: center;

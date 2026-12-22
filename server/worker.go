@@ -84,7 +84,7 @@ func (j *job) complete(key string, success bool) bool {
 	if success {
 		state = "done"
 	}
-	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,result_key=CASE WHEN kind='mono' AND $2='done' THEN $5::text END,updated=now() WHERE id=$1 AND state='running'", j.ID, state, j.Credits, j.Failure, key)
+	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,result_key=CASE WHEN kind IN ('preview','mono') AND $2='done' THEN $5::text END,updated=now() WHERE id=$1 AND state='running'", j.ID, state, j.Credits, j.Failure, key)
 	if e != nil || cmd.RowsAffected() != 1 {
 		return false
 	}
@@ -92,13 +92,10 @@ func (j *job) complete(key string, success bool) bool {
 	case "preview":
 		if success {
 			cmd, e = tx.Exec(ctx, "UPDATE orders SET stage='preview',preview=$2,style=$3,engraving=$4,photo=$5,draws=draws+1,updated=now() WHERE id=$1 AND stage='drawing'", j.Oid, key, j.Input.Style, j.Input.Engraving, j.Input.Photos[0])
-			if e == nil && cmd.RowsAffected() == 1 {
-				// A redraw owns a fresh comparison. A late result cannot replace it.
-				_, e = tx.Exec(ctx, `UPDATE jobs SET state='superseded',updated=now() WHERE oid=$1 AND kind='mono' AND state IN ('queued','running')`, j.Oid)
-				if e == nil {
-					_, e = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload) VALUES($1,'mono',$2)`, j.Oid, actionInput{Preview: key, People: max(1, j.Input.People)})
-				}
+			if e != nil || cmd.RowsAffected() != 1 {
+				return false
 			}
+			_, e = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload) VALUES($1,'mono',$2)`, j.Oid, actionInput{Preview: key, People: max(1, j.Input.People)})
 		} else {
 			_, e = tx.Exec(ctx, "UPDATE orders SET stage=case when preview<>'' then 'preview' else 'paid' end WHERE id=$1 AND stage='drawing'", j.Oid)
 		}

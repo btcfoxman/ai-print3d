@@ -253,14 +253,27 @@ func detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'people',people,'price',price,'currency',currency,'preview',preview,'monoBlocked',(select state='failed' and (strpos(failure,'content_blocked')>0 or exists(select from ai_calls a where a.job_id=jobs.id and a.error_code='content_blocked')) from jobs where oid=$1 and kind='mono' and payload->>'Preview'=orders.preview order by jobs.id desc limit 1),'monoState',(select state from jobs where oid=$1 and kind='mono' and payload->>'Preview'=orders.preview order by jobs.id desc limit 1),'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),
+	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'people',people,'price',price,'currency',currency,'preview',preview,
+    'versions',CASE WHEN stage IN ('preview','drawing') THEN coalesce((
+      SELECT jsonb_agg(jsonb_build_object(
+       'preview',v.key,'style',v.style,'engraving',v.engraving,
+       'monoState',nullif(w.state,'superseded'),
+       'monoBlocked',w.state='failed' AND (strpos(w.failure,'content_blocked')>0 OR EXISTS(
+         SELECT FROM ai_calls WHERE job_id=w.id AND error_code='content_blocked'))
+      ) ORDER BY v.created,v.key)
+      FROM preview_versions v LEFT JOIN LATERAL (
+       SELECT id,state,failure FROM jobs WHERE oid=v.oid AND kind='mono' AND payload->>'Preview'=v.key
+       ORDER BY id DESC LIMIT 1
+      ) w ON true WHERE v.oid=orders.id
+    ),'[]'::jsonb) ELSE '[]'::jsonb END,
+    'monoBlocked',(select state='failed' and (strpos(failure,'content_blocked')>0 or exists(select from ai_calls a where a.job_id=jobs.id and a.error_code='content_blocked')) from jobs where oid=$1 and kind='mono' and payload->>'Preview'=orders.preview order by jobs.id desc limit 1),'monoState',(select state from jobs where oid=$1 and kind='mono' and payload->>'Preview'=orders.preview order by jobs.id desc limit 1),'draws',draws,'failed',(select state='failed' from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),
     'retryPreview',(select case when state='failed' and failure like '图像接口 HTTP 502%' and external_id='' then jobs.id end from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),
     'frontIssue',(select case when state='failed' and failure like '正面检查未通过%' then failure end from jobs where oid=$1 and kind='preview' order by jobs.id desc limit 1),'engraving',engraving,'style',style,'tracking',tracking,'model',CASE WHEN $2 THEN model ELSE '' END,'shipping',CASE WHEN $2 THEN shipping END) FROM orders WHERE id=$1`
 	if mgr {
 		query = `SELECT jsonb_build_object('id',id,'code',code,'locked',view_hash<>'','buyer',$3::boolean,'downloads',downloads,
  'files',coalesce((SELECT jsonb_agg(jsonb_build_object('key',m.key,'kind',m.kind,'created',m.created,'storage',m.backend) ORDER BY m.created DESC) FROM media m WHERE m.oid=$1 AND m.kind IN ('memory','video','html')),'[]'),'draft',draft,'failed',(select state='failed' from jobs where oid=$1 and kind='video' order by jobs.id desc limit 1),'published',published,'busy',exists(select from jobs where oid=$1 and kind='video' and state in ('running','queued')),'admin',$2::boolean) FROM spaces WHERE id=$1 AND deleted_at IS NULL`
 	}
-	var data json.RawMessage
+	var data M
 	args := []any{id, admin(r)}
 	if mgr {
 		args = append(args, !admin(r) && permit(r, id, false))
@@ -268,6 +281,11 @@ func detail(w http.ResponseWriter, r *http.Request) {
 	if db.QueryRow(ctx, query, args...).Scan(&data) != nil {
 		fail(w, 404, "Not found")
 		return
+	}
+	if !mgr {
+		stage, _ := data["stage"].(string)
+		preview, _ := data["preview"].(string)
+		data["progress"] = productionProgress(stage, preview != "", data["needsAddress"] == true)
 	}
 	send(w, data)
 }
@@ -292,6 +310,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 
 type actionInput struct {
 	RetryPreview                                     int64
+	LatestPreview                                    string
 	CameraConfirmed                                  bool
 	AIIntro                                          bool
 	People                                           int
@@ -402,20 +421,27 @@ func change(w http.ResponseWriter, r *http.Request) {
 		if a == "white-preview" {
 			// Explicit backfill for an existing order, or a deliberate admin retry.
 			// This action must not advance the order or reset its inactivity timer.
-			if !safeFile.MatchString(prev) || prev != b.Preview || stage == "drawing" || stage == "pending" || stage == "expired" || stage == "refunded" || stage == "refund_review" {
+			if !safeFile.MatchString(b.Preview) || stage == "drawing" || stage == "pending" || stage == "expired" || stage == "refunded" || stage == "refund_review" {
 				fail(w, 409, "Preview changed")
 				return
 			}
+			if prev != b.Preview {
+				var valid bool
+				if stage != "preview" || tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM preview_versions WHERE oid=$1 AND key=$2)`, id, b.Preview).Scan(&valid) != nil || !valid {
+					fail(w, 409, "Preview changed")
+					return
+				}
+			}
 			var state string
-			if tx.QueryRow(ctx, `SELECT coalesce((SELECT state FROM jobs WHERE oid=$1 AND kind='mono' AND payload->>'Preview'=$2 ORDER BY id DESC LIMIT 1),'')`, id, prev).Scan(&state) != nil {
+			if tx.QueryRow(ctx, `SELECT coalesce((SELECT state FROM jobs WHERE oid=$1 AND kind='mono' AND payload->>'Preview'=$2 ORDER BY id DESC LIMIT 1),'')`, id, b.Preview).Scan(&state) != nil {
 				fail(w, 503, "Unavailable")
 				return
 			}
-			if state != "" && !(admin(r) && state == "failed") {
+			if state != "" && state != "superseded" && !(admin(r) && state == "failed") {
 				fail(w, 409, "White preview already requested")
 				return
 			}
-			b = actionInput{People: people, Preview: prev}
+			b = actionInput{People: people, Preview: b.Preview}
 			if enqueue("mono") != nil || event(tx, id, a) != nil || tx.Commit(ctx) != nil {
 				fail(w, 409, "White preview unavailable")
 				return
@@ -453,8 +479,24 @@ func change(w http.ResponseWriter, r *http.Request) {
 			next = "drawing"
 			e = enqueue("preview")
 
-		case a == "confirm" && b.CameraConfirmed && stage == "preview" && prev != "" && prev == b.Preview:
+		case a == "confirm" && b.CameraConfirmed && stage == "preview" && prev != "" && b.Preview != "":
+			// An older client may only confirm the current image. New clients also
+			// send the latest key they saw, to detect a redraw in a second tab.
+			if (b.LatestPreview != "" && b.LatestPreview != prev) || (b.Preview != prev && b.LatestPreview == "") {
+				e = conflict
+				break
+			}
+			if b.Preview != prev {
+				updated, err := tx.Exec(ctx, `UPDATE orders o SET preview=v.key, photo=v.photo,
+					style=v.style, engraving=v.engraving FROM preview_versions v
+					WHERE o.id=$1 AND v.oid=o.id AND v.key=$2`, id, b.Preview)
+				if err != nil || updated.RowsAffected() != 1 {
+					e = conflict
+					break
+				}
+			}
 			next = "modeling"
+			b = actionInput{Preview: b.Preview, People: people, CameraConfirmed: true}
 			e = enqueue("model")
 			if e == nil {
 				_, e = tx.Exec(ctx, `UPDATE orders SET snapshot=jsonb_build_object('photo',photo,'preview',preview,'style',style,'engraving',engraving,'model','hy-3d-3.6','people',people,'sku',$2::text,'height_mm',$3::int,'base_width_mm',$4::int,'base_depth_mm',$5::int) WHERE id=$1`, id, portrait(people).SKU, portrait(people).Height, portrait(people).Width, portrait(people).Depth)

@@ -17,6 +17,7 @@ const alertError = () =>
 Page({
   data: {
     stage: "",
+    milestones: ["付款", "传图", "选图", "建模", "打印", "质检", "发货"],
     style: "clay",
     aiIntro: false,
     engraving: "",
@@ -238,46 +239,85 @@ Page({
         wx.showToast({ title: "未支付订单已关闭", icon: "none" });
         return;
       }
-      this.setData({ order, stage: order.stage });
+      if (wx.getStorageSync("id") !== id) return;
+      this.showDesign(
+        order,
+        this.data.order.preview === order.preview
+          ? this.data.design?.preview
+          : order.preview,
+      );
       if (order.space && (order.space.deleted || !order.space.managed))
         this.setData({ video: "", draft: "", files: [] });
-      if (order.preview && order.preview !== this.preview) {
-        this.preview = order.preview;
-        this.setData({
-          engraving: order.engraving || "",
-          lettering: "",
-          letterError: "",
-        });
-        this.pendingView = {};
-        this.setData({ image: "", mono: "", percent: 50 });
-      }
-      if (order.preview) {
-        for (const view of ["color", "mono"]) {
-          if (view === "mono" && order.monoState !== "done") continue;
-          const field = view === "color" ? "image" : "mono";
-          if (this.data[field] || this.pendingView[view]) continue;
-          this.pendingView[view] = true;
-          wx.downloadFile({
-            url:
-              base() + "/files/" + order.preview + "?view=" + view + "&art=1",
-            header: { Authorization: "Bearer " + key() },
-            success: (r) => {
-              if (
-                this.data.order.preview === order.preview &&
-                r.statusCode === 200
-              )
-                this.setData({ [field]: r.tempFilePath });
-            },
-            complete: () => {
-              if (this.preview === order.preview)
-                this.pendingView[view] = false;
-            },
-          });
-        }
-      }
     } catch {
       alertError();
     }
+  },
+  chooseDesign(e) {
+    if (this.data.busy) return;
+    this.showDesign(this.data.order, e.currentTarget.dataset.key);
+  },
+  showDesign(order, requested) {
+    const versions = order.versions || [];
+    const index = versions.findIndex((v) => v.preview === requested);
+    const design = versions[index] || order;
+    const selected = design.preview;
+    if (this.data.order.id !== order.id) {
+      this.colors = {};
+      this.pendingView = {};
+    }
+    if (this.data.design?.preview !== selected) {
+      clearTimeout(this.letterTimer);
+      this.letterRequest?.abort();
+      this.setData({
+        engraving: design.engraving || "",
+        style: design.style || "clay",
+        lettering: "",
+        letterError: "",
+        image: "",
+        mono: "",
+        percent: 50,
+      });
+    }
+    this.setData({ order, stage: order.stage, design, version: index + 1 });
+    if (!selected) return;
+    if (!this.colors) this.colors = {};
+    if (!this.pendingView) this.pendingView = {};
+    const refreshColors = () => {
+      const current = this.data.design.preview;
+      this.setData({
+        thumbnails: (this.data.order.versions || []).map(
+          (v) => this.colors[v.preview] || "",
+        ),
+        image: this.colors[current] || "",
+      });
+    };
+    const download = (preview, view) => {
+      const tag = preview + view;
+      if (this.pendingView[tag]) return;
+      const pending = this.pendingView;
+      pending[tag] = true;
+      wx.downloadFile({
+        url: base() + "/files/" + preview + "?view=" + view + "&art=1",
+        header: { Authorization: "Bearer " + key() },
+        success: (r) => {
+          if (this.data.order.id !== order.id || r.statusCode !== 200) return;
+          if (view === "color") {
+            this.colors[preview] = r.tempFilePath;
+            refreshColors();
+          } else if (this.data.design.preview === preview)
+            this.setData({ mono: r.tempFilePath });
+        },
+        complete: () => {
+          delete pending[tag];
+        },
+      });
+    };
+    refreshColors();
+    for (const v of versions.length ? versions : [design]) {
+      if (!this.colors[v.preview]) download(v.preview, "color");
+    }
+    if (design.monoState === "done" && !this.data.mono)
+      download(selected, "mono");
   },
   change(e) {
     this.setData({ [e.currentTarget.dataset.k]: e.detail.value });
@@ -341,7 +381,10 @@ Page({
               });
               wx.setStorageSync("id", o.id);
               wx.setStorageSync("key", o.key);
-              this.setData({ order: o, stage: "pending" });
+              this.setData({
+                order: { ...o, progress: { title: "等待付款", completed: 0 } },
+                stage: "pending",
+              });
               wx.requestPayment({
                 ...o.wx,
                 complete: () => {
@@ -434,7 +477,8 @@ Page({
     if (this.data.busy) return;
     this.setData({ busy: true });
     try {
-      const { id, preview } = this.data.order;
+      const { id } = this.data.order;
+      const { preview } = this.data.design;
       await call("/orders/" + id + "/white-preview", { preview });
       await this.refresh();
     } catch {
@@ -459,21 +503,38 @@ Page({
     }
   },
   async confirm() {
-    const ref = this.data.order.preview;
+    if (this.data.busy || !this.data.image) return;
+    const ref = this.data.design.preview,
+      latest = this.data.order.preview;
+    const name =
+      this.data.order.versions?.length > 1
+        ? "第 " + this.data.version + " 版"
+        : "造型";
     const check = await wx.showModal({
-      title: "确认造型",
+      title: "确认" + name,
       content:
-        "请确认镜头正对摆件、人数正确，人物姿势与原照相符。确认后将锁定生产。",
+        "底座刻字 " +
+        (this.data.design.engraving || "无") +
+        "\n请确认镜头正对摆件、人数正确，人物姿势与原照相符。确认后将锁定生产。",
     });
-    if (!check.confirm || this.data.order.preview !== ref) return;
+    if (
+      !check.confirm ||
+      this.data.design.preview !== ref ||
+      this.data.order.preview !== latest
+    )
+      return;
+    this.setData({ busy: true });
     try {
       await call("/orders/" + this.data.order.id + "/confirm", {
         preview: ref,
+        latestPreview: latest,
         cameraConfirmed: true,
       });
-      this.refresh();
+      await this.refresh();
     } catch {
       alertError();
+    } finally {
+      this.setData({ busy: false });
     }
   },
   async listFiles() {

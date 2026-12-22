@@ -1,0 +1,59 @@
+package main
+
+// Completed counts milestones, not elapsed time. A negative count indicates
+// that the order has left the production flow.
+type orderProgress struct {
+	Completed int    `json:"completed"`
+	Title     string `json:"title"`
+	English   string `json:"english"`
+	Hold      bool   `json:"hold"`
+}
+
+func productionProgress(stage string, hasPreview, needsAddress bool) orderProgress {
+	switch stage {
+	case "pending":
+		return orderProgress{0, "等待付款", "Awaiting payment", false}
+	case "paid", "paused":
+		if needsAddress {
+			return orderProgress{1, "请补填收件地址", "Add your delivery address", true}
+		}
+		if stage == "paused" {
+			completed := 1
+			if hasPreview {
+				completed = 2
+			}
+			return orderProgress{completed, "订单已暂停，请联系客服", "Order paused. Contact support", true}
+		}
+		return orderProgress{1, "请上传定制照片", "Upload your photos", false}
+	case "drawing":
+		return orderProgress{2, "正在生成造型", "Creating your design", false}
+	case "preview":
+		return orderProgress{2, "请选择并确认造型", "Choose and approve a design", false}
+	case "modeling":
+		return orderProgress{3, "正在生成 3D 模型", "Creating your 3D model", false}
+	case "model_failed":
+		return orderProgress{3, "建模异常，等待人工处理", "Modeling issue under review", true}
+	case "review":
+		return orderProgress{3, "正在审核模型", "Reviewing your 3D model", false}
+	case "queued":
+		return orderProgress{4, "已排队，等待打印", "In the print queue", false}
+	case "printing":
+		return orderProgress{4, "正在打印摆件", "Printing your figurine", false}
+	case "clear_bed":
+		return orderProgress{5, "打印完成，等待取件质检", "Printed and awaiting inspection", false}
+	case "quality":
+		return orderProgress{5, "正在检查成品", "Inspecting your figurine", false}
+	case "packing":
+		return orderProgress{6, "质检通过，正在打包", "Passed inspection and being packed", false}
+	case "shipped":
+		return orderProgress{7, "已发货", "Shipped", false}
+	case "expired":
+		return orderProgress{-1, "未付款，订单已关闭", "Unpaid order closed", true}
+	case "refund_review":
+		return orderProgress{-1, "已停止制作，正在审核退款", "Production stopped. Refund under review", true}
+	case "refunded":
+		return orderProgress{-1, "已退款", "Refunded", false}
+	default:
+		return orderProgress{-1, "正在更新订单状态", "Updating order status", true}
+	}
+}
