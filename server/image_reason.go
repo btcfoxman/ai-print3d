@@ -68,7 +68,12 @@ func adminTaskReason(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Invalid job")
 		return
 	}
-	c, e := models()
+	var provider string
+	if db.QueryRow(r.Context(), `SELECT coalesce(payload->>'ai_provider','iapi') FROM jobs WHERE id=$1`, jobID).Scan(&provider) != nil {
+		fail(w, 404, "No matching task")
+		return
+	}
+	c, e := modelsFor(provider)
 	if e != nil {
 		fail(w, 503, "Model unavailable")
 		return

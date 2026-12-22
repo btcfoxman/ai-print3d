@@ -30,9 +30,29 @@ func downloadPreview(source, key string) error {
 // A synchronous image edit can outlive the gateway's HTTP timeout, even
 // when the underlying task succeeds. Submit once and checkpoint the ID.
 func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details string) (string, error) {
+	var source string
+	if c.base == aiidBase {
+		// Background edits on AIID require a fetchable URL, including
+		// reference sheets and the composite white-model source.
+		if !strings.HasPrefix(public(), "https://") || env("ADMIN_TOKEN") == "" {
+			return "", errors.New("缺少可签名的 HTTPS 图片地址")
+		}
+		key := token(20) + ".jpg"
+		if err := os.WriteFile(path(key), reference, 0600); err != nil {
+			_ = os.Remove(path(key))
+			return "", errors.New("参考图暂存失败")
+		}
+		if _, err := db.Exec(ctx, "INSERT INTO media(key,oid,kind) VALUES($1,$2,'ai_reference')", key, j.Oid); err != nil {
+			_ = os.Remove(path(key))
+			return "", errors.New("无法登记参考图")
+		}
+		source = link(key)
+	} else {
+		source = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(reference)
+	}
 	input := []M{
 		{"type": "input_text", "text": prompt},
-		{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(reference)},
+		{"type": "input_image", "image_url": source},
 	}
 	aspect, resolution := "3:4", "1k"
 	if j.Kind == "model_grid" {
@@ -42,12 +62,16 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 	} else if j.Input.People >= 3 {
 		aspect = "4:3"
 	}
-	body, err := json.Marshal(M{
-		"model": c.Image, "background": true,
-		"tools":    []M{{"type": "image_generation"}},
-		"metadata": M{"resolution": resolution, "aspect_ratio": aspect},
-		"input":    []M{{"role": "user", "content": input}},
-	})
+	tool := M{"type": "image_generation"}
+	bodyFields := M{"model": c.Image, "background": true, "tools": []M{tool}, "input": []M{{"role": "user", "content": input}}}
+	if c.base == aiidBase {
+		tool["ratio"] = aspect
+		bodyFields["stream"] = false
+		bodyFields["resolution"] = resolution
+	} else {
+		bodyFields["metadata"] = M{"resolution": resolution, "aspect_ratio": aspect}
+	}
+	body, err := json.Marshal(bodyFields)
 	if err != nil {
 		return "", errors.New("参考照片编码失败")
 	}
@@ -90,10 +114,20 @@ func (c modelConfig) waitPreview(id, operation string) (string, error) {
 			case "queued", "in_progress", "pending", "running":
 				return nil
 			case "completed", "succeeded":
-				if len(result.Output) != 1 || result.Output[0].URL == "" {
+				var source string
+				for _, item := range result.Output {
+					if item.URL == "" {
+						continue
+					}
+					if source != "" {
+						return errors.New("图像任务返回多张图片")
+					}
+					source = item.URL
+				}
+				if source == "" {
 					return errors.New("图像任务未返回成图地址")
 				}
-				if err := downloadPreview(result.Output[0].URL, key); err != nil {
+				if err := downloadPreview(source, key); err != nil {
 					return err
 				}
 				completed = true

@@ -17,7 +17,7 @@
       <view class="step-mark">{{index < order.progress.completed?'✓':index===order.progress.completed?(order.progress.hold?'!':index+1):''}}</view>{{item}}
     </view>
   </view>
-</view><view>请确保拥有照片授权。上传肖像即同意由 IAPI 生成预览和所需补充视图，确认后由 AIID 使用确认稿及其视图建模。</view>
+</view><view>请确保拥有照片授权。上传肖像即同意由 AIID（备用服务为 IAPI）生成预览和所需补充视图，确认后由 AIID 使用确认稿及其视图建模。</view>
 <block wx:if="{{stage==='paid'||stage==='preview'}}"><t-input placeholder="底座艺术刻字（选填，最多 18 字）" maxlength="18" value="{{engraving}}" data-k="engraving" bind:change="change"/>
 <image wx:if="{{lettering}}" class="lettering-proof" src="{{lettering}}" mode="widthFix"/><view wx:if="{{lettering && engraving.length > (order.people===1?10:order.people===2?15:18)}}" class="sub">长句的笔画较细，缩短文字会让实物更清晰。</view><view wx:if="{{letterError}}" class="sub">{{letterError}}</view><t-radio-group value="{{style}}" data-k="style" bind:change="change"><t-radio value="clay" label="黏土风"/><t-radio value="chibi" label="Q 版"/></t-radio-group>
 <view class="sub">{{order.people>1?"一张全员合照，或按顺序每人一张单人照":"同一人的 1–3 张照片"}}</view><view wx:if="{{order.failed}}">{{order.frontIssue||"上次预览失败"}}，未扣次数。</view><t-button wx:if="{{order.retryPreview}}" block bind:tap="retryPreview" loading="{{busy}}">使用原照片重试</t-button><view class="sub">按首图保留原姿势、视线及自然侧脸，互动造型建议上传全身合照。</view><t-button wx:if="{{order.draws<3}}" block shape="round" bind:tap="upload">上传照片生成预览</t-button>
@@ -42,7 +42,7 @@
 <t-button wx:if="{{order.space.locked}}" block data-action="clear" bind:tap="privacy">取消查看密码</t-button>
 <t-button block theme="danger" variant="text" data-action="delete" bind:tap="privacy">注销回忆空间</t-button></block>
 </block>
-<block wx:if="{{order.space.managed && !order.space.deleted && stage!=='refund_review' && stage!=='refunded'}}"><view class="sub"><switch data-k="aiIntro" checked="{{aiIntro}}" bindchange="change"/>添加 5 秒 AI 花开片头，仅向 IAPI 发送文字。</view><t-button block data-kind="memory" bind:tap="upload">上传 5–15 张回忆照片</t-button><t-button block bind:tap="film">查看合成短片</t-button>
+<block wx:if="{{order.space.managed && !order.space.deleted && stage!=='refund_review' && stage!=='refunded'}}"><view class="sub"><switch data-k="aiIntro" checked="{{aiIntro}}" bindchange="change"/>添加 5 秒 AI 花开片头，仅向视频服务发送文字。</view><t-button block data-kind="memory" bind:tap="upload">上传 5–15 张回忆照片</t-button><t-button block bind:tap="film">查看合成短片</t-button>
 <t-button block bind:tap="listFiles">下载空间照片与成片</t-button>
 <t-button wx:for="{{files}}" wx:key="key" block data-index="{{index}}" disabled="{{saving}}" bind:tap="saveFile">保存{{item.kind==='video'?'成片':'照片'}} {{index+1}} 到相册</t-button>
 <t-button block data-action="unpublish" bind:tap="spaceAction">取消发布</t-button>

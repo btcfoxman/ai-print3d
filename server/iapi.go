@@ -68,6 +68,33 @@ func keyCipher() (cipher.AEAD, error) {
 	}
 	return cipher.NewGCMWithRandomNonce(block)
 }
+
+const aiidBase = aiidOrigin + "/v1"
+
+func activeModels() (modelConfig, error) {
+	var provider string
+	if err := db.QueryRow(ctx, "SELECT provider FROM model_settings WHERE singleton").Scan(&provider); err != nil {
+		return modelConfig{}, err
+	}
+	return modelsFor(provider)
+}
+
+func modelsFor(provider string) (modelConfig, error) {
+	switch provider {
+	case "", "iapi":
+		return models()
+	case "aiid":
+		c := modelConfig{base: aiidBase, key: env("AIID_KEY")}
+		err := db.QueryRow(ctx, "SELECT aiid_text,aiid_image,aiid_video FROM model_settings WHERE singleton").Scan(&c.Text, &c.Image, &c.Video)
+		if err != nil {
+			return c, errors.New("AIID 配置读取失败")
+		}
+		return c, nil
+	default:
+		return modelConfig{}, errors.New("未知模型服务")
+	}
+}
+
 func models() (modelConfig, error) {
 	c := modelConfig{"gpt-5.6-terra", "nano-banana-3", "omni-flash-1.2", iapiBase, env("IAPI_KEY"), 0}
 	if raw := env("IAPI_BASE_URL"); raw != "" {
@@ -101,7 +128,20 @@ func adminAI(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	c, err := models()
+	var active string
+	if db.QueryRow(ctx, "SELECT provider FROM model_settings WHERE singleton").Scan(&active) != nil {
+		fail(w, 503, "模型配置读取失败")
+		return
+	}
+	provider := r.URL.Query().Get("provider")
+	if provider == "" {
+		provider = active
+	}
+	if provider != "aiid" && provider != "iapi" {
+		fail(w, 400, "未知模型服务")
+		return
+	}
+	c, err := modelsFor(provider)
 	if r.Method == "POST" {
 		var b struct {
 			Text, Image, Video, Key string
@@ -109,6 +149,10 @@ func adminAI(w http.ResponseWriter, r *http.Request) {
 			Save                    bool
 		}
 		if !input(w, r, &b) {
+			return
+		}
+		if provider == "aiid" && (b.Key != "" || b.Base != nil && *b.Base != aiidBase) {
+			fail(w, 400, "AIID 仅使用服务器配置的地址和密钥")
 			return
 		}
 		if b.Base != nil {
@@ -148,24 +192,46 @@ func adminAI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if b.Save {
-			var secret []byte
-			if strings.TrimSpace(b.Key) != "" {
-				g, e := keyCipher()
-				if e != nil {
-					fail(w, 503, e.Error())
-					return
-				}
-				secret = g.Seal(nil, nil, []byte(c.key), nil)
-			}
-			tag, e := db.Exec(ctx, `INSERT INTO ai_settings(singleton,text_model,image_model,video_model,secret,base_url) VALUES(true,$1,$2,$3,$4,$5)
-    ON CONFLICT(singleton) DO UPDATE SET text_model=$1,image_model=$2,video_model=$3,secret=coalesce($4,ai_settings.secret),base_url=$5 WHERE ai_settings.base_url=$5 OR $4 IS NOT NULL`, c.Text, c.Image, c.Video, secret, c.base)
-			if e != nil || tag.RowsAffected() != 1 {
+			tx, e := db.Begin(ctx)
+			if e != nil {
 				fail(w, 503, "保存失败")
 				return
 			}
+			defer tx.Rollback(ctx)
+			if provider == "aiid" {
+				if _, e = tx.Exec(ctx, "UPDATE model_settings SET provider='aiid',aiid_text=$1,aiid_image=$2,aiid_video=$3 WHERE singleton", c.Text, c.Image, c.Video); e != nil {
+					fail(w, 503, "保存失败")
+					return
+				}
+			} else {
+				var secret []byte
+				if strings.TrimSpace(b.Key) != "" {
+					g, e := keyCipher()
+					if e != nil {
+						fail(w, 503, e.Error())
+						return
+					}
+					secret = g.Seal(nil, nil, []byte(c.key), nil)
+				}
+				tag, e := tx.Exec(ctx, `INSERT INTO ai_settings(singleton,text_model,image_model,video_model,secret,base_url) VALUES(true,$1,$2,$3,$4,$5)
+    ON CONFLICT(singleton) DO UPDATE SET text_model=$1,image_model=$2,video_model=$3,secret=coalesce($4,ai_settings.secret),base_url=$5 WHERE ai_settings.base_url=$5 OR $4 IS NOT NULL`, c.Text, c.Image, c.Video, secret, c.base)
+				if e != nil || tag.RowsAffected() != 1 {
+					fail(w, 503, "保存失败")
+					return
+				}
+				if _, e = tx.Exec(ctx, "UPDATE model_settings SET provider='iapi' WHERE singleton"); e != nil {
+					fail(w, 503, "保存失败")
+					return
+				}
+			}
+			if tx.Commit(ctx) != nil {
+				fail(w, 503, "保存失败")
+				return
+			}
+			active = provider
 		}
 	}
-	send(w, M{"base": c.base, "models": c, "configured": err == nil && c.key != "", "verified": r.Method == "POST"})
+	send(w, M{"active": active, "provider": provider, "base": c.base, "models": c, "configured": err == nil && c.key != "", "verified": r.Method == "POST"})
 }
 
 var aiClient = &http.Client{Transport: publicTransport, Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -175,7 +241,7 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader, options
 		return err
 	}
 	if c.key == "" {
-		return errors.New("未配置 IAPI 密钥")
+		return errors.New("未配置 AI 服务密钥")
 	}
 	method := "GET"
 	if body != nil {
@@ -345,10 +411,10 @@ func referenceImage(photos []string) ([]byte, error) {
 
 func (c modelConfig) edit(j *job) (string, error) {
 	u, _ := url.Parse(c.base)
-	background := c.Image == "nano-banana-3" && (u.Hostname() == "api.iapi.si" || u.Hostname() == "iapi.si")
+	background := c.Image == "nano-banana-3" && (u.Hostname() == "api.iapi.si" || u.Hostname() == "iapi.si" || c.base == aiidBase)
 	if j.External != "" {
 		if !background {
-			return "", errors.New("图像任务已提交，请检查原有 IAPI 配置")
+			return "", errors.New("图像任务已提交，请检查任务原有的服务商配置")
 		}
 		return c.waitPreview(j.External, j.imageOperation())
 	}

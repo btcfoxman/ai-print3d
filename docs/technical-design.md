@@ -41,7 +41,7 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 
 ## 生成与存储
 
-[IAPI](https://docs.iapi.si/api-reference/cn/openapi.json) 的 `/v1/chat/completions` 通过 `gpt-5.6-terra` 编写提示词，IAPI 的 `nano-banana-3` 通过 `POST /v1/responses` 传入文字和内嵌 JPEG，使用 `background=true`。工作进程保存返回的 ID 后用 `GET /v1/responses/{id}` 查询进度，恢复时复用同一任务，避免长连接超时和重复提交。其他图像配置使用 `/v1/images/edits` 上传 JPEG。IAPI 图像插件拒绝 `response_format=b64_json`，仅接受 `url` 或省略该字段。服务端下载结果并校验，不向结果地址转发 IAPI 密钥。禁止将带签名的结果地址写入日志。管理员可以在「最近任务」和「AI 调用日志」中按请求 ID 排查故障。预览成功才更新样稿和扣次。回忆视频可选 `aiIntro=true`，用 `omni-flash-1.2` 提交 `/v1/videos` 文字生成片头，保存任务编号后轮询，按订单复用生成结果。回忆照片只用于本地合成。
+[AIID](https://docs.aiid.edu.kg/llms.txt) 的 `/v1/chat/completions` 通过 `gpt-5.6-terra` 编写提示词和检查构图。`nano-banana-3` 通过 `POST /v1/responses` 异步生图，使用 `background=true`、`tools[].ratio` 和 15 分钟签名的 HTTPS 参考图。过期文件进入清理队列。IAPI 旧任务仍使用原配置与内嵌 JPEG。`/admin/ai?provider=aiid` 或 `provider=iapi` 可独立验证，保存时切换新任务的服务商。工作进程保存返回的 ID 后用 `GET /v1/responses/{id}` 查询进度，恢复时复用同一任务，避免长连接超时和重复提交。其他图像配置使用 `/v1/images/edits` 上传 JPEG。IAPI 图像插件拒绝 `response_format=b64_json`，仅接受 `url` 或省略该字段。服务端下载结果并校验，不向结果地址转发接口密钥。禁止将带签名的结果地址写入日志。管理员可以在「最近任务」和「AI 调用日志」中按请求 ID 排查故障。预览成功才更新样稿和扣次。回忆视频可选 `aiIntro=true`，用 `omni-flash-1.2` 提交 `/v1/videos` 文字生成片头，保存任务编号后轮询，按订单复用生成结果。回忆照片只用于本地合成。
 
 [图生 3D](https://docs.aiid.edu.kg/api-reference/en/tripo/image-to-model) 使用独立 `AIID_KEY` 向 `https://api.aiid.edu.kg/v3/generation/image-to-model` 提交 `sd3d-3.0`。单图 `input` 是所选版本的白模原图临时链接。多视图 `input.front` 仍为该原图，按配置附加 `back/left/right/top/bottom`。不发送顾客肖像、提示词或空字段。保存任务编号，按[任务查询](https://docs.aiid.edu.kg/api-reference/en/tripo/task-status)获取 GLB。下载中断可按原任务编号恢复。
 

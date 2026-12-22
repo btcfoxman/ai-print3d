@@ -69,7 +69,7 @@ export function AICalls({
   trace?: { id: number };
 }) {
   const panel = useRef<HTMLDetailsElement>(null);
-  const [open, setOpen] = useState(false),
+  const [open, setOpen] = useState(true),
     [job, setJob] = useState(0),
     [page, setPage] = useState(0),
     [query, setQuery] = useState(""),
@@ -123,7 +123,7 @@ export function AICalls({
   }, [open, job, page, query, failed, rev]);
   return (
     <article className="ai-calls">
-      <details ref={panel} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <details open ref={panel} onToggle={(e) => setOpen(e.currentTarget.open)}>
         <summary>AI 调用日志</summary>
         <p>按调用开始时间倒序排列，保留 30 天。展开时每 15 秒刷新。</p>
         <form

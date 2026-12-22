@@ -34,7 +34,7 @@ func missing(region string) []string {
 		if env("IAPI_KEY") == "" {
 			bad = append(bad, "IAPI_KEY")
 		}
-	} else if c, err := models(); err != nil || c.key == "" {
+	} else if c, err := activeModels(); err != nil || c.key == "" {
 		bad = append(bad, "IAPI_KEY")
 	}
 	for _, k := range names {

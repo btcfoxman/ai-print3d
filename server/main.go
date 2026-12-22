@@ -311,6 +311,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 type actionInput struct {
+	AIProvider                                       string            `json:"ai_provider,omitempty"`
 	Views                                            map[string]string `json:"views,omitempty"`
 	Engine                                           string            `json:"engine,omitempty"`
 	RetryPreview                                     int64
@@ -351,6 +352,9 @@ func change(w http.ResponseWriter, r *http.Request) {
 	result := M{"ok": true}
 	conflict := errors.New("invalid transition")
 	enqueue := func(kind string) error {
+		if err := tx.QueryRow(ctx, "SELECT provider FROM model_settings WHERE singleton").Scan(&b.AIProvider); err != nil {
+			return err
+		}
 		_, er := tx.Exec(ctx, "INSERT INTO jobs(oid,kind,payload) VALUES($1,$2,$3)", id, kind, b)
 		return er
 	}

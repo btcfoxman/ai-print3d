@@ -811,8 +811,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                 <label className="intro-choice">
                   <input name="aiIntro" type="checkbox" style={{ width: 18 }} />{" "}
                   {t(
-                    "Add a 5-second AI flower opening. Only text is sent to IAPI.",
-                    "添加 5 秒 AI 花开片头，仅向 IAPI 发送文字。",
+                    "Add a 5-second AI flower opening. Only text is sent to the AI video service.",
+                    "添加 5 秒 AI 花开片头，仅向视频服务发送文字。",
                   )}
                 </label>
               )}
@@ -824,8 +824,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                       "我已获照片授权，同意用这些照片合成短片。",
                     )
                   : t(
-                      "I have portrait rights and agree to IAPI generating previews and any additional views, and AIID creating a 3D model from the approved design and its views.",
-                      "我已获肖像授权，同意由 IAPI 生成预览和所需补充视图，由 AIID 使用确认稿及其视图建模。",
+                      "I have portrait rights and agree to AIID (or IAPI when configured) generating previews and any additional views, and AIID creating a 3D model from the approved design and its views.",
+                      "我已获肖像授权，同意由 AIID（备用服务为 IAPI）生成预览和所需补充视图，由 AIID 使用确认稿及其视图建模。",
                     )}
               </p>
               <button className="primary" disabled={busy}>

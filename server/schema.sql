@@ -43,6 +43,10 @@ ALTER TABLE media ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'disk';
 CREATE TABLE IF NOT EXISTS model_settings(
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), directions text[] NOT NULL DEFAULT '{}');
 INSERT INTO model_settings DEFAULT VALUES ON CONFLICT DO NOTHING;
+ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'iapi' CHECK(provider IN ('iapi','aiid'));
+ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS aiid_text text NOT NULL DEFAULT 'gpt-5.6-terra';
+ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS aiid_image text NOT NULL DEFAULT 'nano-banana-3';
+ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS aiid_video text NOT NULL DEFAULT 'omni-flash-1.2';
 CREATE TABLE IF NOT EXISTS ai_settings(
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), text_model text NOT NULL,
  image_model text NOT NULL, video_model text NOT NULL, secret bytea);

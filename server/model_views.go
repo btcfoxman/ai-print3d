@@ -107,6 +107,16 @@ func queueModelStep(tx pgx.Tx, id, preview string, people int) error {
 			}
 		}
 	}
+	if kind == "model_grid" {
+		// A previously submitted Responses task belongs to its original account.
+		if err := tx.QueryRow(ctx, `SELECT coalesce((
+          SELECT CASE WHEN state='failed' AND external_id<>'' AND payload->>'terminal' IS DISTINCT FROM 'true'
+            THEN coalesce(payload->>'ai_provider','iapi') END FROM jobs
+          WHERE oid=$1 AND kind='model_grid' AND payload->>'Preview'=$2 AND payload->>'engine'=$3
+          ORDER BY id DESC LIMIT 1),provider) FROM model_settings WHERE singleton`, id, preview, model3D).Scan(&b.AIProvider); err != nil {
+			return err
+		}
+	}
 	// Poll a known task after transport or download failure. Only a confirmed
 	// terminal failure permits replacing a known ID on explicit admin retry.
 	_, err = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload,external_id)

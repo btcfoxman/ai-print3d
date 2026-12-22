@@ -32,6 +32,8 @@ func schedule() {
 	for {
 		_, e := db.Exec(ctx, `DELETE FROM ai_calls WHERE started<now()-interval '30 days';
  DELETE FROM customer_sessions WHERE expires<=now();
+ WITH expired AS (DELETE FROM media WHERE kind='ai_reference' AND created<now()-interval '16 minutes' RETURNING key,backend)
+ INSERT INTO media_deletions(key,backend) SELECT key,backend FROM expired ON CONFLICT DO NOTHING;
  UPDATE orders SET stage='paused' WHERE stage IN ('paid','preview') AND updated<now()-interval '72 hours';
  UPDATE orders SET stage='refund_review' WHERE stage='paused' AND updated<now()-interval '7 days';
  UPDATE jobs SET state='queued' WHERE state='running' AND kind in ('model','model_grid','video','preview','mono') AND external_id<>'' AND updated<now()-interval '30 minutes';
@@ -107,7 +109,7 @@ func (j *job) complete(key string, success bool) bool {
 			if e != nil || cmd.RowsAffected() != 1 {
 				return false
 			}
-			_, e = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload) VALUES($1,'mono',$2)`, j.Oid, actionInput{Preview: key, People: max(1, j.Input.People)})
+			_, e = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload) VALUES($1,'mono',$2)`, j.Oid, actionInput{Preview: key, People: max(1, j.Input.People), AIProvider: j.Input.AIProvider})
 		} else {
 			_, e = tx.Exec(ctx, "UPDATE orders SET stage=case when preview<>'' then 'preview' else 'paid' end WHERE id=$1 AND stage='drawing'", j.Oid)
 		}
@@ -194,7 +196,7 @@ func (j *job) process() (string, error) {
 	invalid := errors.New("generation failed")
 	switch j.Kind {
 	case "preview", "mono", "model_grid":
-		c, e := models()
+		c, e := modelsFor(j.Input.AIProvider)
 		if e != nil {
 			j.Failure = e.Error()
 			return "", e
@@ -312,7 +314,7 @@ func (j *job) opening() (string, error) {
 	if err != pgx.ErrNoRows {
 		return "", errors.New("无法读取片头")
 	}
-	c, err := models()
+	c, err := modelsFor(j.Input.AIProvider)
 	if err != nil {
 		return "", err
 	}
