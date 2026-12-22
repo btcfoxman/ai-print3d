@@ -34,8 +34,10 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 		{"type": "input_text", "text": prompt},
 		{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(reference)},
 	}
-	aspect := "3:4"
-	if j.Kind == "mono" || j.Input.People == 2 {
+	aspect, resolution := "3:4", "1k"
+	if j.Kind == "model_grid" {
+		aspect, resolution = "2:3", "2k"
+	} else if j.Kind == "mono" || j.Input.People == 2 {
 		aspect = "1:1"
 	} else if j.Input.People >= 3 {
 		aspect = "4:3"
@@ -43,7 +45,7 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 	body, err := json.Marshal(M{
 		"model": c.Image, "background": true,
 		"tools":    []M{{"type": "image_generation"}},
-		"metadata": M{"resolution": "1k", "aspect_ratio": aspect},
+		"metadata": M{"resolution": resolution, "aspect_ratio": aspect},
 		"input":    []M{{"role": "user", "content": input}},
 	})
 	if err != nil {

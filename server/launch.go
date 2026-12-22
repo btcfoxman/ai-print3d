@@ -15,7 +15,7 @@ const capacitySQL = `SELECT greatest(0,2-count(*)) FROM orders
   AND events.created>=date_trunc('day',now(),'Asia/Shanghai')))`
 
 func missing(region string) []string {
-	names := []string{"PUBLIC_ORIGIN", "TOKENHUB_KEY", "SUPPORT_EMAIL"}
+	names := []string{"PUBLIC_ORIGIN", "AIID_KEY", "SUPPORT_EMAIL"}
 	switch region {
 	case "alipay":
 		names = append(names, "ALIPAY_BASE_URL", "ALIPAY_APP_ID", "ALIPAY_SECRET")

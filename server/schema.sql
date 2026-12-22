@@ -40,6 +40,9 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS checkout_binding ON orders(checkout_id);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_until timestamptz;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'disk';
+CREATE TABLE IF NOT EXISTS model_settings(
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), directions text[] NOT NULL DEFAULT '{}');
+INSERT INTO model_settings DEFAULT VALUES ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS ai_settings(
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), text_model text NOT NULL,
  image_model text NOT NULL, video_model text NOT NULL, secret bytea);

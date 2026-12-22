@@ -824,8 +824,8 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                       "我已获照片授权，同意用这些照片合成短片。",
                     )
                   : t(
-                      "I have portrait rights and agree to IAPI processing these photos for previews and Tencent AI modeling the approved design.",
-                      "我已获肖像授权，同意将照片提交至 IAPI 生成预览，并由腾讯 AI 对确认稿建模。",
+                      "I have portrait rights and agree to IAPI generating previews and any additional views, and AIID creating a 3D model from the approved design and its views.",
+                      "我已获肖像授权，同意由 IAPI 生成预览和所需补充视图，由 AIID 使用确认稿及其视图建模。",
                     )}
               </p>
               <button className="primary" disabled={busy}>

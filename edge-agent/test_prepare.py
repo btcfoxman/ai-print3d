@@ -1,11 +1,42 @@
+import tempfile
 import unittest
+from pathlib import Path
 
 import trimesh as tm
 
-from prepare import PRODUCTS, lettering_shape, prepare
+from prepare import PRODUCTS, lettering_shape, load_model, prepare
 
 
 class PrintTests(unittest.TestCase):
+    def test_glb_transforms_and_stl(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "couple.glb"
+            scene = tm.Scene()
+            for x in (-15, 15):
+                scene.add_geometry(tm.creation.box([10, 100, 12]),
+                                   transform=tm.transformations.translation_matrix([x, 50, 0]))
+            source.write_bytes(scene.export(file_type="glb"))
+            mesh, up = load_model(source)
+            self.assertEqual(up, "y")
+            self.assertAlmostEqual(mesh.extents[0], 40)
+            result = prepare(mesh, up=up, people=2)
+            self.assertTrue(result.is_volume)
+            self.assertEqual(result.body_count, 1)
+            target = source.with_suffix(".stl")
+            result.export(target)
+            printed, up = load_model(target)
+            self.assertEqual(up, "z")
+            self.assertAlmostEqual(printed.extents[2], PRODUCTS[2]["height"], places=2)
+
+    def test_replace_generated_base(self):
+        body = tm.creation.box([10, 12, 92]).apply_translation([0, 0, 54])
+        platform = tm.creation.box([90, 70, 10]).apply_translation([0, 0, 5])
+        source = tm.boolean.union([body, platform], engine="manifold")
+        printed = prepare(source, base_cut_percent=10)
+        self.assertEqual(printed.body_count, 1)
+        self.assertAlmostEqual(printed.extents[0], PRODUCTS[1]["width"], places=2)
+        self.assertAlmostEqual(printed.extents[2], PRODUCTS[1]["height"], places=2)
+
     def test_shared_base(self):
         for n, spec in PRODUCTS.items():
             with self.subTest(people=n):

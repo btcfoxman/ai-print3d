@@ -75,7 +75,7 @@ func adminTaskReason(w http.ResponseWriter, r *http.Request) {
 	}
 	base, _ := url.Parse(c.base)
 	var response string
-	if db.QueryRow(r.Context(), `SELECT j.external_id FROM jobs j WHERE j.id=$1 AND j.kind IN ('preview','mono')
+	if db.QueryRow(r.Context(), `SELECT j.external_id FROM jobs j WHERE j.id=$1 AND j.kind IN ('preview','mono','model_grid')
    AND j.state='failed' AND j.external_id<>'' AND EXISTS (
      SELECT FROM ai_calls a WHERE a.job_id=j.id AND a.host=$2 AND a.model=$3
      AND a.operation IN ('白模进度','图像进度') AND a.failure LIKE '%The task failed.%')`, jobID, base.Hostname(), c.Image).Scan(&response) != nil {

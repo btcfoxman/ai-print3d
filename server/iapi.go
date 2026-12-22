@@ -352,6 +352,9 @@ func (c modelConfig) edit(j *job) (string, error) {
 		}
 		return c.waitPreview(j.External, j.imageOperation())
 	}
+	if j.Kind == "model_grid" {
+		return c.generateGrid(j, background)
+	}
 	if j.Kind == "mono" {
 		reference, err := j.whiteReference()
 		if err != nil {
@@ -400,7 +403,12 @@ func (c modelConfig) requestImage(j *job, background bool, reference []byte, pro
 	form := multipart.NewWriter(&body)
 	// IAPI's si-image parser rejects b64_json before it submits an edit.
 	// Request a URL but keep uploading the private JPEG directly.
-	for k, v := range map[string]string{"model": c.Image, "prompt": prompt, "n": "1", "resolution": "1k", "response_format": "url"} {
+	fields := map[string]string{"model": c.Image, "prompt": prompt, "n": "1", "resolution": "1k", "response_format": "url"}
+	if j.Kind == "model_grid" {
+		fields["resolution"] = "2k"
+		fields["aspect_ratio"] = "2:3"
+	}
+	for k, v := range fields {
 		form.WriteField(k, v)
 	}
 	part, err := form.CreatePart(textproto.MIMEHeader{"Content-Disposition": {`form-data; name="image"; filename="portrait.jpg"`}, "Content-Type": {"image/jpeg"}})

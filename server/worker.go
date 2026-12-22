@@ -24,6 +24,8 @@ type job struct {
 	Input               actionInput
 	Credits             int
 	Failure             string
+	terminal            bool
+	tiles               map[string]string
 }
 
 func schedule() {
@@ -32,8 +34,8 @@ func schedule() {
  DELETE FROM customer_sessions WHERE expires<=now();
  UPDATE orders SET stage='paused' WHERE stage IN ('paid','preview') AND updated<now()-interval '72 hours';
  UPDATE orders SET stage='refund_review' WHERE stage='paused' AND updated<now()-interval '7 days';
- UPDATE jobs SET state='queued' WHERE state='running' AND kind in ('model','video','preview','mono') AND external_id<>'' AND updated<now()-interval '30 minutes';
- WITH stale AS (UPDATE jobs SET state='failed' WHERE state='running' AND updated<now()-interval '30 minutes' RETURNING oid,kind) UPDATE orders SET stage=case when stale.kind='model' then 'model_failed' when preview<>'' then 'preview' else 'paid' end FROM stale WHERE id=oid AND stage IN ('drawing','modeling') AND stale.kind IN ('preview','model');`)
+ UPDATE jobs SET state='queued' WHERE state='running' AND kind in ('model','model_grid','video','preview','mono') AND external_id<>'' AND updated<now()-interval '30 minutes';
+ WITH stale AS (UPDATE jobs SET state='failed' WHERE state='running' AND updated<now()-interval '30 minutes' RETURNING oid,kind) UPDATE orders SET stage=case when stale.kind in ('model','model_grid') then 'model_failed' when preview<>'' then 'preview' else 'paid' end FROM stale WHERE id=oid AND stage IN ('drawing','modeling') AND stale.kind IN ('preview','model','model_grid');`)
 		if e != nil {
 			log.Print("scheduler error")
 		}
@@ -41,10 +43,20 @@ func schedule() {
 		time.Sleep(time.Minute)
 	}
 }
+func (j *job) claim(previews bool) error {
+	return db.QueryRow(ctx, `UPDATE jobs SET state='running',updated=now() WHERE id=(
+ SELECT q.id FROM jobs q WHERE q.state='queued' AND (q.kind IN ('preview','mono'))=$1
+ AND (q.kind NOT IN ('model_grid','model') OR NOT EXISTS(
+     SELECT FROM jobs w WHERE w.oid=q.oid AND w.kind='mono' AND w.state IN ('queued','running')
+       AND w.payload->>'Preview'=q.payload->>'Preview'))
+ AND (q.kind<>'model' OR NOT EXISTS(
+     SELECT FROM media m WHERE m.oid=q.oid AND m.kind='model_view' AND m.backend='pending_s3'))
+ ORDER BY q.id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,oid,kind,payload,external_id`, previews).Scan(&j.ID, &j.Oid, &j.Kind, &j.Input, &j.External)
+}
 func runner(previews bool) {
 	for {
 		var j job
-		e := db.QueryRow(ctx, `UPDATE jobs SET state='running',updated=now() WHERE id=(SELECT id FROM jobs WHERE state='queued' AND (kind IN ('preview','mono'))=$1 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,oid,kind,payload,external_id`, previews).Scan(&j.ID, &j.Oid, &j.Kind, &j.Input, &j.External)
+		e := j.claim(previews)
 		if e != nil {
 			if e != pgx.ErrNoRows {
 				log.Print("queue unavailable")
@@ -53,7 +65,7 @@ func runner(previews bool) {
 			continue
 		}
 		result, e := j.process()
-		if e == nil && !storeMedia(j.Oid, j.Kind, result) {
+		if e == nil && j.Kind != "model_grid" && !storeMedia(j.Oid, j.Kind, result) {
 			e = errors.New("保存生成结果失败")
 			j.Failure = e.Error()
 		}
@@ -84,7 +96,7 @@ func (j *job) complete(key string, success bool) bool {
 	if success {
 		state = "done"
 	}
-	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,result_key=CASE WHEN kind IN ('preview','mono') AND $2='done' THEN $5::text END,updated=now() WHERE id=$1 AND state='running'", j.ID, state, j.Credits, j.Failure, key)
+	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,payload=CASE WHEN $6 THEN payload || '{\"terminal\":true}'::jsonb ELSE payload END,result_key=CASE WHEN kind IN ('preview','mono','model','model_grid') AND $2='done' THEN $5::text END,updated=now() WHERE id=$1 AND state='running'", j.ID, state, j.Credits, j.Failure, key, j.terminal)
 	if e != nil || cmd.RowsAffected() != 1 {
 		return false
 	}
@@ -98,6 +110,12 @@ func (j *job) complete(key string, success bool) bool {
 			_, e = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload) VALUES($1,'mono',$2)`, j.Oid, actionInput{Preview: key, People: max(1, j.Input.People)})
 		} else {
 			_, e = tx.Exec(ctx, "UPDATE orders SET stage=case when preview<>'' then 'preview' else 'paid' end WHERE id=$1 AND stage='drawing'", j.Oid)
+		}
+	case "model_grid":
+		if success {
+			e = j.saveGrid(tx, key)
+		} else {
+			_, e = tx.Exec(ctx, "UPDATE orders SET stage='model_failed',updated=now() WHERE id=$1 AND stage='modeling'", j.Oid)
 		}
 	case "model":
 		st := "model_failed"
@@ -125,22 +143,18 @@ type output struct {
 
 var slow = &http.Client{Timeout: 180 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func (j *job) tencent(endpoint string, body M) (o output, e error) {
+func (j *job) legacyModelStatus() (o output, e error) {
+	const endpoint = "api/3d/query"
+	body := M{"model": "hy-3d-3.6", "id": j.External}
 	data, _ := json.Marshal(body)
 	req, _ := http.NewRequest("POST", "https://tokenhub.tencentmaas.com/v1/"+endpoint, bytes.NewReader(data))
 	req.Header.Set("Authorization", "Bearer "+env("TOKENHUB_KEY"))
 	req.Header.Set("Content-Type", "application/json")
-	label := "建模提交"
-	if endpoint == "api/3d/query" {
-		label = "建模进度"
-	}
+	label := "建模进度"
 	a := aiRecord{jobID: j.ID, operation: label, model: "hy-3d-3.6", endpoint: "/" + endpoint}
 	e = a.run(slow, req, func(raw []byte) error {
 		if json.Unmarshal(raw, &o) != nil {
 			return errors.New("建模响应格式错误")
-		}
-		if endpoint == "api/3d/submit" && o.ID == "" {
-			return errors.New("建模未返回任务编号")
 		}
 		return nil
 	})
@@ -179,7 +193,7 @@ func download(source, key string) error {
 func (j *job) process() (string, error) {
 	invalid := errors.New("generation failed")
 	switch j.Kind {
-	case "preview", "mono":
+	case "preview", "mono", "model_grid":
 		c, e := models()
 		if e != nil {
 			j.Failure = e.Error()
@@ -187,7 +201,14 @@ func (j *job) process() (string, error) {
 		}
 		c.jobID = j.ID
 		key, e := c.edit(j)
-		if e == nil {
+		if e == nil && j.Kind == "model_grid" {
+			j.tiles, e = splitGrid(key)
+			if e != nil {
+				j.terminal = true
+				_ = os.Remove(path(key))
+				key = ""
+			}
+		} else if e == nil {
 			if j.Kind == "mono" {
 				e = validateWhite(key)
 			} else {
@@ -200,26 +221,23 @@ func (j *job) process() (string, error) {
 		}
 		if e != nil {
 			j.Failure = e.Error()
+			j.terminal = j.terminal || j.Kind == "model_grid" && errors.Is(e, errTaskFailed)
 		}
 		return key, e
 	case "model":
-		if j.External == "" {
-			var preview string
-			if db.QueryRow(ctx, "SELECT preview FROM orders WHERE id=$1", j.Oid).Scan(&preview) != nil {
-				return "", invalid
+		// Only already submitted legacy jobs may contact Tencent.
+		if j.Input.Engine != "" || j.External == "" {
+			c := modelConfig{base: aiidOrigin, key: env("AIID_KEY")}
+			key, err := j.generateGLB(c)
+			if err != nil {
+				j.Failure = cleanMessage(err.Error(), c.key)
+				j.terminal = errors.Is(err, errTaskFailed)
 			}
-			out, e := j.tencent("api/3d/submit", M{"model": "hy-3d-3.6", "generate_type": "Geometry", "face_count": 500000, "image_url": link(preview), "result_format": "STL"})
-			if e != nil || out.ID == "" {
-				return "", invalid
-			}
-			j.External = out.ID
-			if _, e = db.Exec(ctx, "UPDATE jobs SET external_id=$2 WHERE id=$1", j.ID, j.External); e != nil {
-				return "", invalid
-			}
+			return key, err
 		}
 		for i := 0; i < 160; i++ {
 			time.Sleep(6 * time.Second)
-			out, e := j.tencent("api/3d/query", M{"model": "hy-3d-3.6", "id": j.External})
+			out, e := j.legacyModelStatus()
 			if errors.Is(e, errTaskFailed) {
 				break
 			}

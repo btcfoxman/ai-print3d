@@ -18,7 +18,7 @@ func TestProductionGates(t *testing.T) {
 	db = nil
 	defer func() { db = previous }()
 	t.Setenv("PAYMENT_CHANNELS", "cn,us")
-	for k, v := range map[string]string{"SALES_ENABLED": "true", "TOKENHUB_KEY": "test", "PUBLIC_ORIGIN": "https://3d.kuaxixing.com", "STRIPE_SECRET": "sk_test_no", "STRIPE_WEBHOOK": "whsec_example", "SUPPORT_EMAIL": "support@example.org", "WX_KEY": "invalid"} {
+	for k, v := range map[string]string{"SALES_ENABLED": "true", "AIID_KEY": "mock-3d", "PUBLIC_ORIGIN": "https://3d.kuaxixing.com", "STRIPE_SECRET": "sk_test_no", "STRIPE_WEBHOOK": "whsec_example", "SUPPORT_EMAIL": "support@example.org", "WX_KEY": "invalid"} {
 		t.Setenv(k, v)
 	}
 	if enabled("us") || enabled("cn") || enabled("other") {
@@ -67,7 +67,7 @@ func checkoutDatabase(t *testing.T) {
 	if _, e = db.Exec(ctx, schema); e != nil {
 		t.Fatal(e)
 	}
-	for k, v := range map[string]string{"SALES_ENABLED": "true", "TOKENHUB_KEY": "test", "PUBLIC_ORIGIN": "http://localhost", "STRIPE_SECRET": "sk_test_example", "STRIPE_WEBHOOK": "whsec_example", "SUPPORT_EMAIL": "shop@example.org", "ADMIN_TOKEN": token(16)} {
+	for k, v := range map[string]string{"SALES_ENABLED": "true", "AIID_KEY": "mock-3d", "PUBLIC_ORIGIN": "http://localhost", "STRIPE_SECRET": "sk_test_example", "STRIPE_WEBHOOK": "whsec_example", "SUPPORT_EMAIL": "shop@example.org", "ADMIN_TOKEN": token(16)} {
 		t.Setenv(k, v)
 	}
 }

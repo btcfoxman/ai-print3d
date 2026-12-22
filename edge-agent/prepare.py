@@ -104,7 +104,7 @@ def letters(text, font, width, front):
     return result
 
 
-def prepare(person, text="", font=None, up="z", people=1):
+def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0):
     spec = PRODUCTS[people]
     width, depth, height = spec["width"], spec["depth"], spec["height"]
     front = round(depth * 0.395)
@@ -113,6 +113,15 @@ def prepare(person, text="", font=None, up="z", people=1):
     person.process(validate=True)
     person.fill_holes()
     person.fix_normals(multibody=True)
+    if base_cut_percent:
+        if not 0 < base_cut_percent < 50 or not person.is_volume:
+            raise ValueError("Review base height and mesh before cutting")
+        # Operator measures the top of the generated pedestal on the upright mesh.
+        low, high = person.bounds
+        cut = low[2] + person.extents[2] * base_cut_percent / 100
+        block = tm.creation.box(person.extents * 2)
+        block.apply_translation([*person.bounds.mean(axis=0)[:2], cut - person.extents[2]])
+        person = tm.boolean.difference([person, block], engine="manifold")
     if not person.is_volume or not 1 <= person.body_count <= people:
         raise ValueError("Inspect disconnected or non-manifold mesh manually")
     person.apply_scale((height - 11.7) / person.extents[2])
@@ -142,6 +151,14 @@ def prepare(person, text="", font=None, up="z", people=1):
     return merged
 
 
+def load_model(source):
+    if source.suffix.lower() == ".glb":
+        # Bake transforms and instances into the geometry before sizing the print.
+        scene = tm.load_scene(source, file_type="glb", skip_materials=True, process=True)
+        return scene.to_mesh(), "y"
+    return tm.load_mesh(source, process=True), "z"
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path)
@@ -149,12 +166,16 @@ if __name__ == "__main__":
     cli.add_argument("--people", type=int, choices=sorted(PRODUCTS), default=1)
     cli.add_argument("--text", default="")
     cli.add_argument("--font", type=Path)
-    cli.add_argument("--up", choices=["z", "y"], default="z")
+    cli.add_argument("--up", choices=["z", "y"], help="default Y for GLB, Z for STL")
+    cli.add_argument("--base-cut-percent", type=float,
+                     help="measured pedestal height as percent of total height, 0 if already removed")
     args = cli.parse_args()
+    if args.source.suffix.lower() == ".glb" and args.base_cut_percent is None:
+        cli.error("Inspect the GLB pedestal and set --base-cut-percent before adding a print base")
     if args.target.exists() or args.target.suffix.lower() != ".stl":
         cli.error("Choose a new STL filename")
-    model = tm.load_mesh(args.source, process=True)
-    mesh = prepare(model, args.text, args.font, args.up, args.people)
+    model, default_up = load_model(args.source)
+    mesh = prepare(model, args.text, args.font, args.up or default_up, args.people, args.base_cut_percent or 0)
     mesh.export(args.target)
     print(
         json.dumps(

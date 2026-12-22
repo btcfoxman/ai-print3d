@@ -430,8 +430,8 @@ export default function Home() {
               [
                 "What happens to my photos?",
                 "照片如何处理？",
-                "With your permission, IAPI processes portraits for previews. Tencent AI converts the approved design into a model. Never upload portraits without permission. The waitlist only collects your email for launch news.",
-                "经你授权后，IAPI 处理肖像照片生成预览，腾讯 AI 使用确认后的造型建模。请确保已获得肖像授权。下单时保存收货地址，之后可在“我的订单”修改或删除。开售通知仅收集邮箱用于上线提醒。",
+                "With your permission, IAPI generates previews and additional views as needed. AIID converts the approved design and its views into a 3D model. Never upload portraits without permission. The waitlist only collects your email for launch news.",
+                "经你授权后，IAPI 生成预览并按需补充视图，AIID 使用确认稿及其视图建模。请确保已获得肖像授权。下单时保存收货地址，之后可在“我的订单”修改或删除。开售通知仅收集邮箱用于上线提醒。",
               ],
             ].map(([a, b, c, d]) => (
               <details key={a}>

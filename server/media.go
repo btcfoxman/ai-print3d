@@ -48,11 +48,11 @@ func file(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	expiry := q.Get("expires")
 	n, _ := strconv.ParseInt(expiry, 10, 64)
-	signed := kind == "preview" && n > time.Now().Unix() && same(q.Get("sig"), sign(key, expiry)) && env("ADMIN_TOKEN") != ""
+	signed := (kind == "preview" || kind == "model_view" || kind == "mono") && n > time.Now().Unix() && same(q.Get("sig"), sign(key, expiry)) && env("ADMIN_TOKEN") != ""
 	if kind == "video" {
 		signed = canWatch(r, id, key)
 	}
-	if !admin(r) && !signed && (kind == "model" || !permit(r, id, kind == "memory" || kind == "video" || kind == "intro")) {
+	if !admin(r) && !signed && (kind == "model" || kind == "model_grid" || kind == "model_view" || !permit(r, id, kind == "memory" || kind == "video" || kind == "intro")) {
 		fail(w, 403, "Denied")
 		return
 	}

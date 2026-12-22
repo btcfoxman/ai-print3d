@@ -88,7 +88,7 @@ function AISettings({
               更改地址时请重新填写对应密钥。请使用兼容 IAPI 的公网 HTTPS 地址。
             </p>
             <p>
-              文本生成提示词，图像先生成彩图，再以彩图生成白模，两次独立计费，视频生成可选片头。确认造型后仍由腾讯混元建模。
+              文本生成提示词，图像先生成彩图，再以彩图生成白模，两次独立计费，视频生成可选片头。建模补图也使用这里的图像模型。
             </p>
             <div>
               {[
@@ -129,6 +129,111 @@ function AISettings({
             <button disabled={busy}>验证并保存</button>
             <p role="status">{message}</p>
           </form>
+        )}
+      </details>
+    </article>
+  );
+}
+const viewLabels: Record<string, string> = {
+  back: "背面",
+  left: "左侧",
+  right: "右侧",
+  top: "顶部",
+  bottom: "底部",
+};
+function ModelSettings({
+  api,
+}: {
+  api: (path: string, body?: unknown) => Promise<Response>;
+}) {
+  const [saved, setSaved] = useState<{
+    model: string;
+    base: string;
+    configured: boolean;
+    directions: string[];
+  }>();
+  const [directions, choose] = useState<string[]>([]);
+  const [busy, lock] = useState(false);
+  const [message, say] = useState("");
+  useEffect(() => {
+    api("admin/model")
+      .then((r) => r.json())
+      .then((data) => {
+        setSaved(data);
+        choose(data.directions);
+      })
+      .catch(() => say("无法读取建模设置"));
+  }, []);
+  async function save() {
+    lock(true);
+    say("正在检查建模权限…");
+    try {
+      const r = await api("admin/model", { directions });
+      setSaved(await r.json());
+      say("已验证权限并保存，仅对之后确认的造型生效。");
+    } catch (e) {
+      say((e as Error).message);
+    } finally {
+      lock(false);
+    }
+  }
+  return (
+    <article>
+      <details>
+        <summary>
+          3D 建模 ·{" "}
+          {saved
+            ? saved.configured
+              ? saved.directions.length
+                ? saved.directions.length + 1 + " 视图"
+                : "单图"
+              : "待配置密钥"
+            : message || "读取中"}
+        </summary>
+        {saved && (
+          <>
+            <p>
+              {saved.base} · {saved.model} · GLB
+            </p>
+            <p>
+              正面始终使用确认版本的白模原图。勾选任一方向，AI
+              仅生成一张六宫格，系统切分后将六张小图保存至
+              S3。正面小图仅供检查。
+            </p>
+            <fieldset className="angles" disabled={busy}>
+              <legend>建模时附带的视角</legend>
+              {Object.entries(viewLabels).map(([side, title]) => (
+                <label key={side}>
+                  <input
+                    type="checkbox"
+                    checked={directions.includes(side)}
+                    onChange={(e) => {
+                      choose(
+                        e.target.checked
+                          ? [...directions, side]
+                          : directions.filter((d) => d !== side),
+                      );
+                      say("");
+                    }}
+                  />
+                  {title}
+                </label>
+              ))}
+            </fieldset>
+            <p aria-live="polite">
+              {directions.length
+                ? "每单增加 1 次六宫格生图费用，提交白模原图和 " +
+                  directions.length +
+                  " 个补充视角。"
+                : "仅使用正面，无额外补图费用。"}
+            </p>
+            <button disabled={busy || !saved.configured} onClick={save}>
+              验证权限并保存
+            </button>
+            <p role="status">
+              {saved.configured ? message : "请在服务器配置独立的 AIID_KEY。"}
+            </p>
+          </>
         )}
       </details>
     </article>
@@ -363,7 +468,10 @@ function Admin() {
     if (!r.ok) {
       const info = await r.json().catch(() => ({}));
       throw Error(
-        (path.endsWith("/manual-payment") || path === "admin/ai") && info.error
+        (path.endsWith("/manual-payment") ||
+          path === "admin/ai" ||
+          path === "admin/model") &&
+          info.error
           ? info.error
           : "权限不足、数据不匹配或状态已变化",
       );
@@ -405,6 +513,13 @@ function Admin() {
       const c = prompt("录入实际生产成本（人民币分）");
       if (!c) return;
       b.cost = Number(c);
+    } else if (a === "retry") {
+      if (
+        !confirm(
+          "将复用已有补图和可恢复的任务。上游已明确失败或未返回编号时，重新提交可能产生费用。继续吗？",
+        )
+      )
+        return;
     } else if (!confirm("已实际完成此操作？")) return;
     try {
       await api("orders/" + id + "/" + a, b);
@@ -487,6 +602,7 @@ function Admin() {
         </button>
       </header>
       <AISettings api={api} refresh={refresh} />
+      <ModelSettings api={api} />
       <AICalls api={api} trace={trace} />
       <article>
         <b>
@@ -712,16 +828,44 @@ function Admin() {
                   空间文件 · 已下载 {o.downloads} 次
                 </button>
               )}
+              {o.directions?.length > 0 && (
+                <p>
+                  六宫格 · S3 已保存 {o.synced} / 6 · 建模附带{" "}
+                  {o.directions.map((d: string) => viewLabels[d]).join("、")}　
+                  {o.grid && (
+                    <button
+                      onClick={() =>
+                        asset("files/" + o.grid, o.id + "-grid.jpg")
+                      }
+                    >
+                      下载六宫格
+                    </button>
+                  )}
+                  {Object.keys(o.views || {}).map((d) => (
+                    <button
+                      key={d}
+                      onClick={() =>
+                        asset("files/" + o.views[d], o.id + "-" + d + ".jpg")
+                      }
+                    >
+                      下载{d === "front" ? "正面小图（仅核对）" : viewLabels[d]}
+                    </button>
+                  ))}
+                </p>
+              )}
               {o.model && (
                 <button
                   onClick={() =>
                     asset(
                       "files/" + o.model,
-                      o.id + "-" + (o.people || 1) + "p.stl",
+                      o.id +
+                        "-" +
+                        (o.people || 1) +
+                        (o.model.endsWith(".glb") ? "p.glb" : "p.stl"),
                     )
                   }
                 >
-                  下载 STL
+                  下载 {o.model.endsWith(".glb") ? "GLB" : "STL"}
                 </button>
               )}
               {o.preview && (
@@ -736,6 +880,15 @@ function Admin() {
                   >
                     含底座彩图
                   </button>
+                  {o.white && (
+                    <button
+                      onClick={() =>
+                        asset("files/" + o.white, o.id + "-front.jpg")
+                      }
+                    >
+                      建模正面原图
+                    </button>
+                  )}
                   {o.mono_state === "done" ? (
                     <button
                       onClick={() =>
@@ -761,7 +914,7 @@ function Admin() {
                   <button
                     onClick={() => asset("files/" + o.preview, o.id + ".jpg")}
                   >
-                    建模原图
+                    不含底座彩图
                   </button>
                 </>
               )}
@@ -795,18 +948,23 @@ function Admin() {
       <h2>最近任务</h2>
       {data.jobs.map((j: any) => (
         <article key={j.id}>
-          任务 #{j.id}　{j.oid}　{j.kind === "mono" ? "AI 白模" : j.kind}　
-          {j.state}　
+          任务 #{j.id}　{j.oid}　
+          {j.kind === "model_grid"
+            ? "AI 白模六宫格"
+            : j.kind === "mono"
+              ? "AI 白模"
+              : j.kind}
+          　{j.state}　
           <button onClick={() => selectTrace({ id: j.id })}>
             查看调用日志
           </button>
-          {["mono", "preview"].includes(j.kind) &&
+          {["mono", "preview", "model_grid"].includes(j.kind) &&
             j.state === "failed" &&
             j.failure?.includes("The task failed.") &&
             !j.failure.includes("content_blocked") && (
               <button onClick={() => checkReason(j.id)}>查询上游原因</button>
             )}
-          {j.kind === "model" && "消耗 " + j.credits + " 积分"}
+          {j.kind === "model" && (j.engine || "消耗 " + j.credits + " 积分")}
           <CallResult failure={j.failure} requestID={j.request_id} />
         </article>
       ))}

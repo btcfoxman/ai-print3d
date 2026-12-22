@@ -56,10 +56,12 @@ def settings(file, channels):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         k, sep, v = line.partition("=")
-        if not sep or k not in LEGACY + ALIPAY + ["IAPI_KEY"] or k in values:
+        if not sep or k not in LEGACY + ALIPAY + ["IAPI_KEY","AIID_KEY"] or k in values:
             sys.exit("Unexpected or repeated entry in launch file")
         values[k] = v.strip()
-    required = ["TOKENHUB_KEY", "SUPPORT_EMAIL"]
+    required = ["SUPPORT_EMAIL", "AIID_KEY"]
+    if values.get("TOKENHUB_KEY"):
+        required.append("TOKENHUB_KEY")
     if values.get("IAPI_KEY"):
         required.append("IAPI_KEY")
     if "alipay" in channels:

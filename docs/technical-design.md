@@ -43,15 +43,17 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 
 [IAPI](https://docs.iapi.si/api-reference/cn/openapi.json) 的 `/v1/chat/completions` 通过 `gpt-5.6-terra` 编写提示词，IAPI 的 `nano-banana-3` 通过 `POST /v1/responses` 传入文字和内嵌 JPEG，使用 `background=true`。工作进程保存返回的 ID 后用 `GET /v1/responses/{id}` 查询进度，恢复时复用同一任务，避免长连接超时和重复提交。其他图像配置使用 `/v1/images/edits` 上传 JPEG。IAPI 图像插件拒绝 `response_format=b64_json`，仅接受 `url` 或省略该字段。服务端下载结果并校验，不向结果地址转发 IAPI 密钥。禁止将带签名的结果地址写入日志。管理员可以在「最近任务」和「AI 调用日志」中按请求 ID 排查故障。预览成功才更新样稿和扣次。回忆视频可选 `aiIntro=true`，用 `omni-flash-1.2` 提交 `/v1/videos` 文字生成片头，保存任务编号后轮询，按订单复用生成结果。回忆照片只用于本地合成。
 
-腾讯云 TokenHub 负责 [Hy3D 3.6](https://cloud.tencent.com/document/product/1823/141364)。图生 3D 使用已确认彩图、Geometry、50 万目标面数、STL 输出。先保存供应商任务 ID，恢复时沿用现有 ID。单色对比通过前端滤镜呈现。独立 FFmpeg 任务把 5–15 张照片合成为 1080×1920 静音短片。管理人主动发布前没有公开播放地址。
+[图生 3D](https://docs.aiid.edu.kg/api-reference/en/tripo/image-to-model) 使用独立 `AIID_KEY` 向 `https://api.aiid.edu.kg/v3/generation/image-to-model` 提交 `sd3d-3.0`。单图 `input` 是所选版本的白模原图临时链接。多视图 `input.front` 仍为该原图，按配置附加 `back/left/right/top/bottom`。不发送顾客肖像、提示词或空字段。保存任务编号，按[任务查询](https://docs.aiid.edu.kg/api-reference/en/tripo/task-status)获取 GLB。下载中断可按原任务编号恢复。
+
+管理端 `GET/POST /admin/model` 设置 `directions`，空数组代表单图。确认时锁定配置。多视图从同版白模生成一张 2 列 3 行的六宫格，上排正背、中排左右、下排顶底。六张切图统一入队，按方向写入 S3 Center 的 `ai-print3d/models/`，全部提交成功后再签发临时链接。正面切图仅供检查。白模失败先重试对应版本的白模，再重试建模。补图失败或比例异常会暂停，不自动重复付费。独立 FFmpeg 任务把 5–15 张照片合成为 1080×1920 静音短片。管理人主动发布前没有公开播放地址。
 
 回忆空间的照片、片头、成片及配套 HTML 先落私有卷，再由 Scheduler 根据数据库队列同步至 S3 Center。配置 `S3_CENTER_API`、`S3_CENTER_TOKEN`、`S3_CENTER_BUCKET=assets`，令牌仅限 `ai-print3d/` 前缀及上传、读取、删除。各地区共用该流程。私有卷保留缓存，缓存缺失时由服务端申请 GET 临时授权，校验桶、对象键及字节数。注销立即撤销访问并异步清理本地和远端文件。失败自动重试。保护策略不能撤回已下载的文件或历史备份。
 
-单文件上限 256 MiB。印制用肖像、确认稿和 STL 独立存放，国内仍使用原有私有卷或 COS。
+单文件上限 256 MiB。印制用肖像、确认稿、GLB 和旧 STL 独立存放，国内仍使用原有私有卷或 COS。
 
 ## 开售前验收
 
 - 使用 Stripe 测试商户和微信测试订单核对回调、查单、取消、原路退款与对账，确认地址完整。现有后台退款按钮仅在渠道已实际退款后登记。
 - 核验媒体地域、保留周期、管理权恢复、授权和商户协议。确认反代不会记录签名 URL。使用非真实客户数据完成一次素材清理和备份恢复演练。
-- 确认真实混元返回结构、存储域名、任务时长和账单。装载有授权的测试图，逐一核对预览、STL、实打及扫码。
+- 确认真实 AIID 返回结构、存储域名、任务时长和账单。装载有授权的测试图，逐一核对预览、STL、实打及扫码。
 - 小程序审核前保持微信下单关闭。独立站支付宝使用独立开关，开售步骤见 [launch.md](launch.md)。
