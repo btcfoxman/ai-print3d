@@ -17,7 +17,17 @@ const alertError = () =>
 Page({
   data: {
     stage: "",
-    milestones: ["付款", "传图", "选图", "建模", "打印", "质检", "发货"],
+    milestones: [
+      "付款",
+      "传图",
+      "选图",
+      "建模",
+      "打印",
+      "质检",
+      "发货",
+      "收货",
+      "完成",
+    ],
     style: "clay",
     aiIntro: false,
     engraving: "",
@@ -495,6 +505,33 @@ Page({
       await call("/orders/" + order.id + "/retry-preview", {
         retryPreview: order.retryPreview,
       });
+      await this.refresh();
+    } catch {
+      alertError();
+    } finally {
+      this.setData({ busy: false });
+    }
+  },
+  async confirmDelivery() {
+    if (this.data.busy) return;
+    const { id, stage } = this.data.order;
+    if (!["shipped", "received"].includes(stage)) return;
+    const receive = stage === "shipped";
+    this.setData({ busy: true });
+    try {
+      const response = await wx.showModal({
+        title: receive ? "确认收货" : "完成订单",
+        content: receive
+          ? "请确认已收到包裹。"
+          : "请核对摆件与刻字，确认无误后完成订单。",
+      });
+      if (
+        !response.confirm ||
+        this.data.order.id !== id ||
+        this.data.order.stage !== stage
+      )
+        return;
+      await call("/orders/" + id + (receive ? "/receive" : "/complete"), {});
       await this.refresh();
     } catch {
       alertError();

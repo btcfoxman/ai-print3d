@@ -11,7 +11,7 @@
 <block wx:else><t-input placeholder="接收开售通知的邮箱" data-k="email" bind:change="change"/><t-button theme="primary" block shape="round" bind:tap="notify">开售提醒</t-button></block></block>
 <block wx:else><view class="sub">{{order.people||1}} 人款 · ¥{{order.price/100}} · {{order.id}}</view>
 <view wx:if="{{order.progress}}" class="order-progress {{order.progress.hold?'hold':''}}">
-  <view class="progress-title"><text>{{order.progress.title}}</text><text wx:if="{{order.progress.completed>=0}}" class="step-count">已完成 {{order.progress.completed}} / 7</text></view>
+  <view class="progress-title"><text>{{order.progress.title}}</text><text wx:if="{{order.progress.completed>=0}}" class="step-count">已完成 {{order.progress.completed}} / {{milestones.length}}</text></view>
   <view wx:if="{{order.progress.completed>=0}}" class="progress-track">
     <view wx:for="{{milestones}}" wx:key="*this" class="step {{index < order.progress.completed?'done':index===order.progress.completed?'current':''}}">
       <view class="step-mark">{{index < order.progress.completed?'✓':index===order.progress.completed?(order.progress.hold?'!':index+1):''}}</view>{{item}}
@@ -28,6 +28,7 @@
 <block wx:if="{{stage==='pending'}}"><view>正在确认付款，已付款请勿重复下单。未付款约 32 分钟后自动关单。</view><t-button block bind:tap="closeCheckout">关闭未付款订单</t-button></block>
 <t-button wx:if="{{stage==='paid'||stage==='preview'||stage==='paused'}}" bind:tap="cancelOrder">申请取消订单</t-button>
 <view wx:if="{{order.tracking}}">物流单号 {{order.tracking}}</view>
+<t-button wx:if="{{stage==='shipped'||stage==='received'}}" block theme="primary" loading="{{busy}}" bind:tap="confirmDelivery">{{stage==='shipped'?'确认收货':'完成订单'}}</t-button>
 <view wx:if="{{order.space.deleted}}" class="sub">回忆空间已永久注销，扫码仅显示注销提示。</view>
 <block wx:elif="{{order.space}}">
 <view class="sub">回忆空间隐私 · {{order.space.locked?'已加密，扫码须输入密码':'未加密'}}</view>

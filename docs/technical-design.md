@@ -23,6 +23,8 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 |POST /uploads/{id}?kind=photo 或 memory|multipart 字段 file 上传单张图片。核验像素和容量，重新编码后返回 key|
 |POST /orders/{id}/lettering|订单用户提交 engraving 查看浮雕字样 PNG，不写入订单、不调用生图。彩图和白模使用 `?view=color&art=1` 或 `?view=mono&art=1` 获取带字预览。|
 |POST /orders/{id}/previews|携带 photos、style、engraving。成功绘图才计次|
+|POST /orders/{id}/receive|购买人确认收货，仅允许 shipped 转为 received。进度进入 8/9|
+|POST /orders/{id}/complete|购买人确认完成，仅允许 received 转为 completed。进度进入 9/9|
 |POST /orders/{id}/confirm|携带 preview 选中图片键、latestPreview 页面最新图片键及 cameraConfirmed。原子锁定所选图、原照片、风格和刻字并提交建模。已锁定或页面过期时返回 409|
 |POST /orders/{id}/cancel|确认前进入退款复核|
 |GET /admin/ai/logs|仅管理员可查看近 30 天的调用。job 精确匹配任务编号，q 搜索订单、模型、请求 ID、状态码，failed=1 仅失败，page 从 0 开始，每页 25 条。|

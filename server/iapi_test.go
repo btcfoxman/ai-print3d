@@ -89,7 +89,7 @@ func TestGenerationPipeline(t *testing.T) {
 				t.Fatal(err)
 			}
 			file.Close()
-			if r.FormValue("response_format") != "url" || r.FormValue("n") != "1" || r.FormValue("resolution") != "1k" || meta.Header.Get("Content-Type") != "image/jpeg" || r.FormValue("model") != "nano-banana-3" || !strings.Contains(r.FormValue("prompt"), frontRules) {
+			if r.FormValue("response_format") != "url" || r.FormValue("n") != "1" || r.FormValue("resolution") != "1k" || meta.Header.Get("Content-Type") != "image/jpeg" || r.FormValue("model") != "nano-banana-3" || !strings.Contains(r.FormValue("prompt"), frontRules) || !strings.Contains(r.FormValue("prompt"), printBrief(1)) {
 				t.Fatal("image request")
 			}
 			send(w, M{"data": []M{{"url": assetURL}}})

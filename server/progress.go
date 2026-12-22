@@ -46,7 +46,11 @@ func productionProgress(stage string, hasPreview, needsAddress bool) orderProgre
 	case "packing":
 		return orderProgress{6, "质检通过，正在打包", "Passed inspection and being packed", false}
 	case "shipped":
-		return orderProgress{7, "已发货", "Shipped", false}
+		return orderProgress{7, "已发货，等待收货", "Shipped · Awaiting receipt", false}
+	case "received":
+		return orderProgress{8, "已收货，待确认完成", "Received · Check your order", false}
+	case "completed":
+		return orderProgress{9, "订单已完成", "Order complete", false}
 	case "expired":
 		return orderProgress{-1, "未付款，订单已关闭", "Unpaid order closed", true}
 	case "refund_review":

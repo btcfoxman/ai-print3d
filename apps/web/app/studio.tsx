@@ -22,6 +22,8 @@ export const stages: Record<string, string> = {
   quality: "质检中",
   packing: "打包中",
   shipped: "已发货",
+  received: "已收货",
+  completed: "已完成",
   refund_review: "退款审核中",
   refunded: "已退款",
   paused: "已暂停",
@@ -464,15 +466,6 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
                 {t("Retry with the same photos", "用原照片重试")}
               </button>
             )}
-          {data.manual &&
-            !["refunded", "refund_review"].includes(data.stage) && (
-              <p role="status">
-                {t(
-                  "Your transfer has been received. No further payment is required.",
-                  "客服已确认转账到账，无需再使用支付宝付款。",
-                )}
-              </p>
-            )}
           {data.needsAddress && ["paid", "paused"].includes(data.stage) && (
             <>
               <h3>补填收件信息</h3>
@@ -550,6 +543,34 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
               {t("Shipment", "物流单号")} · {data.tracking}
             </p>
           )}
+          {!memory &&
+            (data.stage === "shipped" || data.stage === "received") && (
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() => {
+                  const receive = data.stage === "shipped";
+                  if (
+                    window.confirm(
+                      receive
+                        ? t(
+                            "Have you received your parcel?",
+                            "请确认已收到包裹。",
+                          )
+                        : t(
+                            "Is everything in order? This will mark your order complete.",
+                            "请核对摆件与刻字，确认无误后完成订单。",
+                          ),
+                    )
+                  )
+                    act(receive ? "receive" : "complete");
+                }}
+              >
+                {data.stage === "shipped"
+                  ? t("Confirm receipt", "确认收货")
+                  : t("Complete order", "完成订单")}
+              </button>
+            )}
           {multiple && (
             <section
               className="design-picker"

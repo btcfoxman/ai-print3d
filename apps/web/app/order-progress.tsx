@@ -15,12 +15,24 @@ export default function OrderProgress({
   cn: boolean;
 }) {
   const steps = cn
-    ? ["付款", "传图", "选图", "建模", "打印", "质检", "发货"]
-    : ["Pay", "Photo", "Pick", "Model", "Print", "Check", "Ship"];
+    ? ["付款", "传图", "选图", "建模", "打印", "质检", "发货", "收货", "完成"]
+    : [
+        "Pay",
+        "Photo",
+        "Pick",
+        "Model",
+        "Print",
+        "Check",
+        "Ship",
+        "Receive",
+        "Done",
+      ];
   const { completed, hold } = progress;
   return (
     <section
-      className={"order-progress" + (hold ? " hold" : "")}
+      className={
+        "order-progress" + (hold ? " hold" : "") + (cn ? "" : " english")
+      }
       aria-label={cn ? "订单进度" : "Order progress"}
     >
       <div className="progress-title" role="status">

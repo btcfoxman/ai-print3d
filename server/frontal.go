@@ -17,6 +17,15 @@ import (
 const frontRules = "Render the finished sculpture from its front with a level, straight-on camera centered perpendicular to the intended front of the shared base. Use eye-level orthographic projection, zero camera roll, no oblique or overhead camera. This constrains ONLY the camera. Preserve every person's original head tilt, face direction, profile, gaze, torso twist, body lean and expression. Never rotate faces or straighten people to face the viewer."
 const poseRules = "Use the reference pose as the blueprint: preserve seated, kneeling or crouching positions, embraces, held children, arm and hand gestures, bent legs and meaningful held objects. Do not convert everyone to a generic standing pose. Infer missing limbs naturally when cropped. Use only necessary supports such as a compact seat; make fragile features thicker and connect floating elements discreetly."
 
+// Describe visible forms for image-to-mesh reconstruction. The base and
+// lettering are added downstream to the preview and the production mesh.
+func printBrief(people int) string {
+	spec := portrait(people)
+	return fmt.Sprintf(`Design the actual shape for image-to-3D reconstruction (GLB/STL) and X2D FDM printing. The figures span %d mm vertically and must fit a %d x %d mm oval footprint added later. Do not draw that base or any dimensions.
+Sculpt closed, watertight-looking solid volumes with continuous surfaces and strong connections at every joint. Avoid torn or open surfaces, paper-thin shells, floating parts and long unsupported overhangs. Keep the original gestures using rounded, lightly joined fingers with shallow grooves. Group hair into thick locks anchored to the head or shoulders. Join glasses, straps and held props securely to the figure. Keep the silhouette clear, with readable features and sculpted relief so they remain legible in one material without painted lines.
+Every independent standing or seated figure needs broad, flat, load-bearing contacts on the same bottom plane through soles, knees, clothing or a sturdy seat. Keep weight over those contacts. A carried person must visibly rest against supporting arms or torso. Avoid point contacts and invisible supports.`, spec.Height-12, spec.Width, spec.Depth)
+}
+
 var errAngle = errors.New("正面检查未通过：镜头明显倾斜或从斜上方拍摄")
 var errCount = errors.New("正面检查未通过：人物数量不符")
 

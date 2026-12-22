@@ -98,7 +98,7 @@ func TestApproveEarlierDesign(t *testing.T) {
 }
 
 func TestProgressMilestones(t *testing.T) {
-	for stage, n := range map[string]int{"pending": 0, "paid": 1, "drawing": 2, "preview": 2, "modeling": 3, "review": 3, "model_failed": 3, "queued": 4, "printing": 4, "clear_bed": 5, "quality": 5, "packing": 6, "shipped": 7, "paused": 2, "expired": -1, "refund_review": -1, "refunded": -1} {
+	for stage, n := range map[string]int{"pending": 0, "paid": 1, "drawing": 2, "preview": 2, "modeling": 3, "review": 3, "model_failed": 3, "queued": 4, "printing": 4, "clear_bed": 5, "quality": 5, "packing": 6, "shipped": 7, "received": 8, "completed": 9, "paused": 2, "expired": -1, "refund_review": -1, "refunded": -1} {
 		p := productionProgress(stage, true, false)
 		if p.Completed != n || p.Title == "" || p.English == "" {
 			t.Fatalf("%s: %+v", stage, p)

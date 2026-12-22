@@ -380,7 +380,7 @@ func (c modelConfig) edit(j *job) (string, error) {
 		return "", errors.New("无法解析 JPEG 参考图")
 	}
 	composition := portraitComposition(people, len(photos))
-	prompt := fmt.Sprintf("Create ONE full-body %s sculpture in color. %s %s Preserve each identity, relative age, hairstyle and clothing. Keep each person identifiable without changing their orientation. %s Show the full composition from hair to shoes with a narrow clear margin. Show ONLY the isolated figures. Feet, shoes, knees or seated clothing are the lowest visible points. Leave pure white empty background visible below and between the figures. No base of any kind, disc, slab, platform, rug, ground plane, floor, cast shadow, scenery, text, watermark or collage.", style, composition, frontRules, poseRules)
+	prompt := fmt.Sprintf("Create ONE full-body %s sculpture in color. %s %s Preserve each identity, relative age, hairstyle and clothing. Keep each person identifiable without changing their orientation. %s %s Show the full composition from hair to shoes with a narrow clear margin. Show ONLY the isolated figures. Show stable contact surfaces at the very bottom. Keep the background pure white below and in any open gaps without separating touching figures. No base of any kind, disc, slab, platform, rug, ground plane, floor, cast shadow, scenery, text, watermark or collage.", style, composition, frontRules, poseRules, printBrief(people))
 	details := fmt.Sprintf("%d 人 · %d 张 · image/jpeg · %d×%d · %d B · 1k", people, len(photos), cfg.Width, cfg.Height, len(reference))
 	return c.requestImage(j, background, reference, prompt, details)
 }

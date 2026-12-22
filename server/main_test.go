@@ -70,5 +70,18 @@ func TestIntegration(t *testing.T) {
 		call("POST", p+"/"+a, env("ADMIN_TOKEN"), "{}", 200)
 	}
 	call("POST", p+"/ship", env("ADMIN_TOKEN"), `{"tracking":"111","code":"wrong"}`, 409)
+	call("POST", p+"/receive", k, "{}", 409)
+	var deliveryCode string
+	if err := db.QueryRow(ctx, "SELECT code FROM spaces WHERE id=$1", id).Scan(&deliveryCode); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", p+"/ship", env("ADMIN_TOKEN"), `{"tracking":"111","code":"`+deliveryCode+`"}`, 200)
+	call("POST", p+"/complete", k, "{}", 409)
+	call("POST", p+"/receive", "bad", "{}", 403)
+	call("POST", p+"/receive", env("ADMIN_TOKEN"), "{}", 409)
+	call("POST", p+"/receive", k, "{}", 200)
+	call("POST", p+"/receive", k, "{}", 409)
+	call("POST", p+"/complete", k, "{}", 200)
+	call("POST", p+"/complete", k, "{}", 409)
 	call("POST", "/spaces/"+id+"/accept", k, `{"token":"bad"}`, 409)
 }

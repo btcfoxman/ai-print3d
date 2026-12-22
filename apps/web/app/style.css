@@ -349,6 +349,25 @@ select {
   margin: 18px 0 26px;
   padding: 20px clamp(8px, 2vw, 22px);
 }
+.order-progress.english ol {
+  min-width: 440px;
+}
+.order-progress.english {
+  overflow-x: auto;
+}
+@media (max-width: 520px) {
+  .studio .order-progress.english ol {
+    min-width: 0;
+    flex-wrap: wrap;
+    row-gap: 14px;
+  }
+  .studio .order-progress.english li {
+    flex: 0 0 33.333%;
+  }
+  .order-progress.english li:nth-child(3n)::after {
+    display: none;
+  }
+}
 .order-progress.hold {
   background: #fff4e7;
   border-color: #f1dcca;
@@ -444,6 +463,19 @@ select {
   clip-path: inset(50%);
 }
 @media (max-width: 410px) {
+  .order-progress li span {
+    width: 21px;
+    height: 21px;
+    font-size: 12px;
+  }
+  .order-progress li:not(:last-child)::after {
+    top: 10px;
+    left: calc(50% + 10px);
+    width: calc(100% - 20px);
+  }
+  .order-progress li.current span {
+    box-shadow: 0 0 0 3px #f3ddce;
+  }
   .order-progress {
     margin-inline: -11px;
     padding-inline: 4px;

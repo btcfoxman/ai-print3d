@@ -70,7 +70,7 @@ func TestBackgroundPreviewResumesWithoutResubmission(t *testing.T) {
 				t.Fatal("group composition missing")
 			}
 			data, _ := os.ReadFile(path(photo))
-			if parts[0].Type != "input_text" || !strings.Contains(parts[0].Text, frontRules) || !strings.Contains(parts[0].Text, poseRules) || parts[1].Type != "input_image" || parts[1].Image != "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(data) {
+			if parts[0].Type != "input_text" || !strings.Contains(parts[0].Text, frontRules) || !strings.Contains(parts[0].Text, poseRules) || !strings.Contains(parts[0].Text, printBrief(6)) || parts[1].Type != "input_image" || parts[1].Image != "data:image/jpeg;base64,"+base64.StdEncoding.EncodeToString(data) {
 				t.Fatal("bad inputs")
 			}
 			send(w, M{"id": id, "status": "queued"})

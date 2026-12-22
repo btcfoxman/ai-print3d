@@ -503,6 +503,10 @@ func change(w http.ResponseWriter, r *http.Request) {
 			}
 		case a == "cancel" && (stage == "paid" || stage == "preview" || stage == "paused"):
 			next = "refund_review"
+		case a == "receive" && stage == "shipped" && authorized(r, owner, wxOrder):
+			next = "received"
+		case a == "complete" && stage == "received" && authorized(r, owner, wxOrder):
+			next = "completed"
 		case !admin(r):
 			e = conflict
 		case a == "retry" && stage == "model_failed":
