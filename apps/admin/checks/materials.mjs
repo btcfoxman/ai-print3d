@@ -75,6 +75,38 @@ try {
     const errors = [];
     let details = structuredClone(history),
       requests = 0;
+    const requirements = {
+      quality: "ultra",
+      smoothness: "smooth",
+      texture: false,
+    };
+    const task = {
+      id: 32,
+      kind: "model",
+      oid: id,
+      state: "failed",
+      model: "sd3d-3.0",
+      model_ready: true,
+      provider: "aiid",
+      updated: created,
+      created,
+      count: 1,
+      request_id: "req-32",
+      failure: "下载中断",
+      retry_count: 0,
+      directions: ["back"],
+      requirements,
+    };
+    const presets = {
+      preview: {
+        prompt: "Show {{style}}",
+        system: "Soft light",
+        resolution: "1k",
+        edge: 1792,
+        ratio: "auto",
+      },
+    };
+    let savedPreset;
     page.on("pageerror", (err) => {
       errors.push(err.message);
       console.log(err.message);
@@ -95,6 +127,55 @@ try {
         });
       if (url.endsWith("/launch"))
         return r.fulfill({ json: { sales: true, remaining: 2 } });
+      if (url.endsWith("/admin/ai/jobs"))
+        return r.fulfill({ json: { total: 1, records: [task] } });
+      if (url.endsWith("/admin/ai/logs")) {
+        assert.equal(new URL(r.request().url()).searchParams.get("job"), "32");
+        return r.fulfill({
+          json: {
+            total: 1,
+            records: [
+              {
+                id: 18,
+                job_id: 32,
+                oid: id,
+                operation: "模型下载",
+                started: created,
+                model: task.model,
+                host: "files.example",
+                method: "GET",
+                endpoint: "/{model_url}",
+                options: "GLB · 请求 2 次",
+                http_status: 206,
+                elapsed_ms: 5602,
+                request_id: task.request_id,
+                error_code: "",
+                failure: task.failure,
+              },
+            ],
+          },
+        });
+      }
+      if (url.endsWith("/admin/ai/presets")) {
+        if (r.request().method() === "POST")
+          savedPreset = r.request().postDataJSON();
+        return r.fulfill({
+          json: {
+            presets: savedPreset ? { preview: savedPreset.preset } : presets,
+            defaults: presets,
+          },
+        });
+      }
+      if (url.endsWith("/admin/model"))
+        return r.fulfill({
+          json: {
+            configured: true,
+            model: "sd3d-3.0",
+            base: "https://api.aiid.edu.kg",
+            directions: ["back", "left", "right", "top", "bottom"],
+            requirements,
+          },
+        });
       if (url.endsWith("/materials")) return r.fulfill({ json: details });
       if (
         url.endsWith("/admin/orders/" + id + "/jobs/30/retry") &&
@@ -285,6 +366,50 @@ try {
           .getByText("模型已生成 · " + label)
           .waitFor();
       }
+      await dlg
+        .getByRole("button", { name: /生成模型 #32.*第1次失败/ })
+        .click();
+      await page.screenshot({ path: dir + "/collapsed-" + width + ".png" });
+      await dlg.getByRole("link", { name: "AI 任务 #32", exact: true }).click();
+      const detail = page.getByRole("dialog", { name: "AI 任务 #32" });
+      await detail.getByText("下载中断").waitFor();
+      await detail.locator(".mat-thumb img").first().waitFor();
+      await page.screenshot({ path: dir + "/task-" + width + ".png" });
+      await detail.getByRole("link", { name: /调用日志/ }).click();
+      await page
+        .getByRole("table", { name: "AI 调用日志" })
+        .getByRole("button", { name: "详情", exact: true })
+        .click();
+      await page
+        .getByRole("dialog")
+        .getByText(/GLB · 请求 2 次/)
+        .waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("table").getByRole("link", { name: "#32" }).click();
+      await page
+        .getByRole("dialog")
+        .getByRole("link", { name: "AI 设置" })
+        .click();
+      await page.getByText("3D 建模 · 6 视图").waitFor();
+      assert.equal(await page.getByLabel("模型精度").inputValue(), "ultra");
+      await page.screenshot({ path: dir + "/settings-" + width + ".png" });
+      await page
+        .getByRole("navigation", { name: "生成环节" })
+        .getByText("彩图预览")
+        .click();
+      await page.getByLabel("预设提示词").fill("Hello {{style}}");
+      await page.getByLabel("分辨率").selectOption("2k");
+      await page.getByRole("button", { name: "保存预设" }).click();
+      await page.getByText(/已保存。仅影响/).waitFor();
+      assert.equal(savedPreset.preset.prompt, "Hello {{style}}");
+      assert.equal(savedPreset.preset.resolution, "2k");
+      assert.equal(savedPreset.kind, "preview");
+      assert.equal(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+        ),
+        true,
+      );
       assert.deepEqual(errors, []);
       console.log("Passed at width", width);
     } catch (error) {
