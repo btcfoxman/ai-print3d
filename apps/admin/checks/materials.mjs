@@ -20,6 +20,8 @@ const created = "2026-11-01T12:30:00Z";
 const id = "sample-order-001";
 const history = {
   stage: "review",
+  nodeConfigured: true,
+  tasks: [],
   revision: 0,
   grid: "model_grid.jpg",
   refined: null,
@@ -135,8 +137,29 @@ try {
       };
       if (
         r.request().method() === "POST" &&
+        step !== "retry" &&
         url.includes("/orders/" + id + "/")
       ) {
+        if (url.includes("/node/")) {
+          const body = r.request().postDataJSON();
+          assert.equal(body.revision, details.revision);
+          details.revision++;
+          if (step === "cancel") details.tasks[0].state = "cancelled";
+          else {
+            assert.equal(body.cut, 8);
+            assert.equal(body.instruction, "修补孔洞");
+            details.tasks.unshift({
+              id: 91,
+              state: "queued",
+              step,
+              revision: details.revision,
+              updated: created,
+              instruction: body.instruction,
+              cut: body.cut,
+            });
+          }
+          return r.fulfill({ json: {} });
+        }
         if (step === "refine" || step === "slice") {
           const q = new URL(r.request().url()).searchParams;
           assert.equal(q.get("revision"), String(details.revision));
@@ -367,6 +390,21 @@ try {
         });
       };
       await perform("审核通过");
+      const dialogue = async (d) =>
+        d.accept(
+          d.type() === "prompt"
+            ? d.message().includes("百分比")
+              ? "8"
+              : "修补孔洞"
+            : undefined,
+        );
+      page.on("dialog", dialogue);
+      await dlg.getByRole("button", { name: "PC 智能精修" }).click();
+      await dlg.getByText(/PC #91.*待领取/).waitFor();
+      await page.screenshot({ path: dir + "/node-" + width + ".png" });
+      await dlg.getByRole("button", { name: "取消任务" }).click();
+      await dlg.getByText(/PC #91.*已取消/).waitFor();
+      page.off("dialog", dialogue);
       await upload("refine", "fixture.stl");
       await perform("精修审核通过");
       await upload("slice", "print.gcode");

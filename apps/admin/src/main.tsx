@@ -604,6 +604,7 @@ function Admin() {
 
   useEffect(() => {
     if (page !== "orders") inspect("");
+    if (page !== "settings") showNodeKey("");
   }, [page]);
   const [space, setSpace] = useState<{
     id: string;
@@ -983,23 +984,27 @@ function Admin() {
                         手动补单
                       </button>
                     )}
-                  {[
-                    "refine_review",
-                    "slice_review",
-                    "refining",
-                    "slicing",
-                  ].includes(o.stage) && (
-                    <button className="primary" onClick={() => inspect(o.id)}>
-                      {o.stage === "refine_review"
-                        ? "审核精修"
-                        : o.stage === "slice_review"
-                          ? "审核切片"
-                          : o.stage === "refining"
-                            ? "上传精修模型"
-                            : "上传切片"}
-                    </button>
+                  {o.nodeActive && (
+                    <button onClick={() => inspect(o.id)}>查看 PC 任务</button>
                   )}
-                  {actions[o.stage] && (
+                  {!o.nodeActive &&
+                    [
+                      "refine_review",
+                      "slice_review",
+                      "refining",
+                      "slicing",
+                    ].includes(o.stage) && (
+                      <button className="primary" onClick={() => inspect(o.id)}>
+                        {o.stage === "refine_review"
+                          ? "审核精修"
+                          : o.stage === "slice_review"
+                            ? "审核切片"
+                            : o.stage === "refining"
+                              ? "上传精修模型"
+                              : "上传切片"}
+                      </button>
+                    )}
+                  {!o.nodeActive && actions[o.stage] && (
                     <button
                       className="primary"
                       onClick={() => execute(o.id, actions[o.stage][0])}
@@ -1010,7 +1015,7 @@ function Admin() {
                         : actions[o.stage][1]}
                     </button>
                   )}
-                  {o.stage === "quality" && (
+                  {!o.nodeActive && o.stage === "quality" && (
                     <button onClick={() => execute(o.id, "reprint")}>
                       重打
                     </button>

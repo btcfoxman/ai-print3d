@@ -315,6 +315,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	var data json.RawMessage
 	e := db.QueryRow(ctx, `SELECT jsonb_build_object('nodeConfigured',EXISTS(SELECT FROM workshop WHERE digest<>''),'nodeSeen',(SELECT seen FROM workshop),'pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.work_rev as revision,
+    EXISTS(SELECT FROM node_tasks t WHERE t.oid=o.id AND t.revision=o.work_rev AND t.state IN ('queued','running')) as "nodeActive",
     (SELECT CASE WHEN model_ready THEN state END FROM jobs WHERE oid=o.id AND kind='model' ORDER BY jobs.id DESC LIMIT 1) as "modelTransfer",
     o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
     (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
