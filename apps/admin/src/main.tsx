@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
-import { Box } from "lucide-react";
+import { Box, FolderOpen } from "lucide-react";
 import "./style.css";
+import { OrderMaterials } from "./order-materials";
 import { Header, OrderList, Status, Shipping, currentPage } from "./workspace";
 import { AICalls, CallResult } from "./ai-calls";
 const actions: Record<string, string[]> = {
@@ -475,8 +476,10 @@ function Admin() {
     [saving, setSaving] = useState(false),
     [problem, setProblem] = useState(""),
     [notice, setNotice] = useState("");
+  const [materials, inspect] = useState("");
   const [trace, selectTrace] = useState<{ id: number }>();
   useEffect(() => {
+    if (page !== "orders") inspect("");
     if (page !== "logs") selectTrace(undefined);
   }, [page]);
   const [space, setSpace] = useState<{
@@ -528,28 +531,32 @@ function Admin() {
       setSaving(false);
     }
   }
-  async function api(path: string, body?: any) {
-    const r = await fetch("/api/v1/" + path, {
-      method: body ? "POST" : "GET",
-      headers: {
-        Authorization: "Bearer " + key,
-        "Content-Type": "application/json",
-      },
-      body: body && JSON.stringify(body),
-    });
-    if (!r.ok) {
-      const info = await r.json().catch(() => ({}));
-      throw Error(
-        (path.endsWith("/manual-payment") ||
-          path.startsWith("admin/ai") ||
-          path === "admin/model") &&
-          info.error
-          ? info.error
-          : "权限不足、数据不匹配或状态已变化",
-      );
-    }
-    return r;
-  }
+  const api = useCallback(
+    async (path: string, body?: any, signal?: AbortSignal) => {
+      const r = await fetch("/api/v1/" + path, {
+        signal,
+        method: body ? "POST" : "GET",
+        headers: {
+          Authorization: "Bearer " + key,
+          "Content-Type": "application/json",
+        },
+        body: body && JSON.stringify(body),
+      });
+      if (!r.ok) {
+        const info = await r.json().catch(() => ({}));
+        throw Error(
+          (path.endsWith("/manual-payment") ||
+            path.startsWith("admin/ai") ||
+            path === "admin/model") &&
+            info.error
+            ? info.error
+            : "权限不足、数据不匹配或状态已变化",
+        );
+      }
+      return r;
+    },
+    [key],
+  );
   async function refresh() {
     try {
       const [orders, launch] = await Promise.all(
@@ -637,8 +644,10 @@ function Admin() {
         setSpace((s) => (s ? { ...s, downloads: s.downloads + 1 } : s));
         await refresh();
       }
+      return true;
     } catch (e) {
       say(String(e));
+      return false;
     }
   }
   if (!data)
@@ -755,10 +764,24 @@ function Admin() {
                 </p>
               ))}
 
+            {materials && (
+              <OrderMaterials
+                key={materials}
+                id={materials}
+                revision={data}
+                api={api}
+                asset={asset}
+                close={() => inspect("")}
+              />
+            )}
             <OrderList
               orders={data.orders}
               action={(o) => (
                 <>
+                  <button className="link" onClick={() => inspect(o.id)}>
+                    <FolderOpen size={15} />
+                    物料
+                  </button>
                   {["pending", "expired"].includes(o.stage) &&
                     o.provider === "alipay" &&
                     o.checkout_id && (

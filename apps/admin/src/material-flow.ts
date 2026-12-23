@@ -1,0 +1,379 @@
+type Kind = "preview" | "mono" | "model_grid" | "model" | "video";
+export interface Material {
+  key: string;
+  kind: string;
+  created: string;
+  side?: string;
+  storage?: string;
+  published?: boolean;
+  draft?: boolean;
+}
+interface Job {
+  id: number;
+  kind: Kind;
+  state: string;
+  updated: string;
+  failure: string;
+  result: string | null;
+  preview: string | null;
+  photos: string[];
+  views: string[];
+  intro: boolean;
+  style: string | null;
+  engraving: string | null;
+}
+export interface History {
+  stage: string;
+  people: number;
+  created: string;
+  style: string;
+  engraving: string;
+  paid: boolean;
+  needsAddress: boolean;
+  tracking: string;
+  qr: boolean;
+  space: string;
+  confirmed: boolean;
+  preview: string | null;
+  model: string | null;
+  white: string | null;
+  directions: string[];
+  size: (number | null)[];
+  files: Material[];
+  jobs: Job[];
+  events: { action: string; created: string }[];
+}
+export type Item = {
+  label: string;
+  file?: Material;
+  value?: string;
+  composed?: boolean;
+};
+export type Row = { title?: string; job?: Job; input: Item[]; output: Item[] };
+export const sides: Record<string, string> = {
+  front: "正面小图 · 仅核对",
+  back: "背面",
+  left: "左侧",
+  right: "右侧",
+  top: "顶部",
+  bottom: "底部",
+};
+const labels: Record<string, string> = {
+  photo: "定制原图",
+  preview: "彩图",
+  mono: "白模",
+  model_grid: "六宫格",
+  model_view: "切图",
+  model: "模型",
+  memory: "回忆素材",
+  intro: "AI 片头",
+  video: "回忆短片",
+  html: "离线网页源码",
+  audio: "音频",
+  text: "文本",
+};
+const steps = [
+  ["order", "下单与付款"],
+  ["preview", "照片与造型"],
+  ["mono", "白模生成"],
+  ["model_grid", "多视图"],
+  ["model", "建模与审核"],
+  ["print", "切片与打印"],
+  ["quality", "质检与绑码"],
+  ["ship", "打包与发货"],
+  ["receive", "收货与完成"],
+  ["video", "回忆空间"],
+] as const;
+type Step = (typeof steps)[number][0];
+const events: Record<string, string> = {
+  confirm: "确认造型",
+  approve: "审核通过",
+  print: "开打",
+  finish: "打印完成",
+  clear: "清床",
+  reprint: "重打",
+  "bind-qr": "质检通过并绑码",
+  ship: "已发货",
+  receive: "已收货",
+  complete: "已完成",
+};
+export const time = (v: string) =>
+  new Date(v).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+const text = (label: string, value: string): Item => ({ label, value });
+const style = (s: string | null) =>
+  s === "clay" ? "黏土" : s === "chibi" ? "Q 版" : "未选择";
+
+export function materialFlow(d: History) {
+  const files = new Map(d.files.map((f) => [f.key, f]));
+  const byKind = (...kinds: string[]) =>
+    d.files.filter((f) => kinds.includes(f.kind));
+  const jobs = (kind: Kind) => d.jobs.filter((j) => j.kind === kind);
+  const versions = byKind("preview");
+  function name(f: Material) {
+    if (f.side)
+      return sides[f.side] + (f.storage === "pending_s3" ? " · 待同步" : "");
+    if (f.kind === "preview")
+      return (
+        "彩图 V" +
+        (versions.indexOf(f) + 1) +
+        (f.key === d.preview ? (d.confirmed ? " · 已确认" : " · 当前") : "")
+      );
+    if (f.kind === "video")
+      return f.published ? "已发布短片" : f.draft ? "当前草稿" : "历史短片";
+    if (f.kind === "model") return f.key === d.model ? "当前模型" : "历史模型";
+    return labels[f.kind] || f.kind;
+  }
+  function pick(key: string | null, label?: string, composed = false): Item[] {
+    const f = key && files.get(key);
+    return f ? [{ file: f, label: label || name(f), composed }] : [];
+  }
+  const gallery = (list: Material[]) => list.flatMap((f) => pick(f.key));
+  const log = (...actions: string[]) =>
+    d.events
+      .filter((e) => actions.includes(e.action))
+      .map((e) => text(events[e.action], time(e.created)));
+  const mono = jobs("mono")
+    .filter((j) => j.preview === d.preview)
+    .at(-1);
+  const white = d.white || mono?.result || null;
+  const multi = !!d.directions?.length || !!jobs("model_grid").length;
+  const modeling: Step =
+    !white && mono && mono.state !== "done"
+      ? "mono"
+      : multi && !jobs("model").length
+        ? "model_grid"
+        : "model";
+  const stages: Record<string, Step> = {
+    pending: "order",
+    paid: d.needsAddress ? "order" : "preview",
+    paused: d.needsAddress ? "order" : "preview",
+    drawing: "preview",
+    preview: "preview",
+    modeling,
+    model_failed: modeling,
+    review: "model",
+    queued: "print",
+    printing: "print",
+    clear_bed: "quality",
+    quality: "quality",
+    packing: "ship",
+    shipped: "receive",
+    received: "receive",
+    completed: "receive",
+    expired: "order",
+    refunded: "order",
+    refund_review: "order",
+  };
+  const stopped = ["expired", "refunded", "refund_review"].includes(d.stage);
+  const current = stages[d.stage] || "order";
+  const at = steps.findIndex(([key]) => key === current);
+  const done = d.stage === "completed";
+  const hold =
+    stopped ||
+    d.needsAddress ||
+    d.stage === "model_failed" ||
+    d.stage === "paused";
+  const rows: Record<Step, Row[]> = {
+    order: [],
+    preview: [],
+    mono: [],
+    model_grid: [],
+    model: [],
+    print: [],
+    quality: [],
+    ship: [],
+    receive: [],
+    video: [],
+  };
+  const spec =
+    d.people +
+    " 人款" +
+    (d.size.every(Boolean)
+      ? " · 高 " +
+        d.size[0] +
+        " mm · 底座 " +
+        d.size[1] +
+        " × " +
+        d.size[2] +
+        " mm"
+      : "");
+  rows.order.push({
+    input: [text("商品规格", spec), text("下单", time(d.created))],
+    output: [
+      text(
+        "付款",
+        d.stage === "refunded"
+          ? "已退款"
+          : d.stage === "refund_review"
+            ? "退款审核中"
+            : d.paid
+              ? "已入账"
+              : d.stage === "expired"
+                ? "订单已关闭"
+                : "等待付款",
+      ),
+      ...(d.needsAddress ? [text("收件地址", "待补填")] : []),
+    ],
+  });
+  const linked = new Set<string>();
+  const tiles = byKind("model_view").sort(
+    (a, b) =>
+      Object.keys(sides).indexOf(a.side || "") -
+      Object.keys(sides).indexOf(b.side || ""),
+  );
+  const intro = byKind("intro");
+  for (const j of d.jobs) {
+    const row: Row = {
+      job: j,
+      input: [],
+      output: pick(j.result, undefined, j.kind === "preview"),
+    };
+    if (j.result) linked.add(j.result);
+    switch (j.kind) {
+      case "preview":
+        row.input = [
+          text("风格", style(j.style)),
+          text("刻字", j.engraving || "无"),
+          ...j.photos.flatMap((k, i) => pick(k, "原图 " + (i + 1))),
+        ];
+        break;
+      case "mono":
+        row.input = pick(j.preview, undefined, true);
+        if (j.result === white && white)
+          row.output = pick(
+            white,
+            d.confirmed ? "正面白模 · 已选版本" : "正面白模",
+          );
+        break;
+      case "model_grid":
+      case "model":
+        row.input = [
+          ...pick(white, "正面 · 原尺寸白模"),
+          ...j.views.flatMap((k) => pick(k)),
+        ];
+        if (j.kind === "model_grid" && j.result)
+          row.output.push(...gallery(tiles));
+        break;
+      case "video":
+        row.input = [
+          ...j.photos.flatMap((k, i) => pick(k, "照片 " + (i + 1))),
+          ...(j.intro ? gallery(intro) : []),
+        ];
+        if (j.result) {
+          const html = j.result.replace(/\.mp4$/, ".html");
+          row.output.push(...pick(html));
+          linked.add(html);
+        }
+        break;
+    }
+    j.photos.forEach((k) => linked.add(k));
+    rows[j.kind].push(row);
+  }
+  // Keep legacy outputs and unused uploads visible without inventing job links.
+  function remaining(step: Step, inputs: string[], outputs: string[]) {
+    const unused = (names: string[]) =>
+      byKind(...names).filter((f) => !linked.has(f.key));
+    const input = gallery(unused(inputs)),
+      output = gallery(unused(outputs));
+    if (input.length || output.length)
+      rows[step].push({ title: "其他已存物料", input, output });
+  }
+  remaining("preview", ["photo"], ["preview"]);
+  remaining("mono", [], ["mono"]);
+  remaining(
+    "model_grid",
+    [],
+    jobs("model_grid").some((j) => j.result)
+      ? ["model_grid"]
+      : ["model_grid", "model_view"],
+  );
+  remaining("model", [], ["model"]);
+  remaining(
+    "video",
+    [
+      "memory",
+      "audio",
+      "text",
+      ...(jobs("video").some((j) => j.intro) ? [] : ["intro"]),
+    ],
+    ["video", "html"],
+  );
+  if (d.confirmed)
+    rows.preview.push({
+      input: [text("定稿", style(d.style) + " · " + (d.engraving || "无刻字"))],
+      output: [...pick(d.preview, undefined, true), ...log("confirm")],
+    });
+  const approved = log("approve");
+  if (approved.length)
+    rows.model.push({ input: pick(d.model), output: approved });
+  rows.print.push({
+    input: [
+      ...pick(d.model),
+      ...(d.confirmed
+        ? [text("打印规格", spec), text("底座刻字", d.engraving || "无")]
+        : []),
+    ],
+    output: log("print", "finish", "reprint"),
+  });
+  const qr: Item[] = d.qr
+    ? [{ label: "底座二维码", file: { key: "qr", kind: "qr", created: "" } }]
+    : [];
+  rows.quality.push({
+    input: log("clear"),
+    output: [...log("bind-qr"), ...qr],
+  });
+  rows.ship.push({
+    input: qr,
+    output: [
+      ...(d.tracking ? [text("物流单号", d.tracking)] : []),
+      ...log("ship"),
+    ],
+  });
+  rows.receive.push({
+    input: d.tracking ? [text("物流单号", d.tracking)] : [],
+    output: log("receive", "complete"),
+  });
+  const space: Record<string, string> = {
+    deleted: "已注销",
+    missing: "未开通",
+    open: "未发布",
+    draft: "有草稿",
+    published: "已发布",
+  };
+  return steps.map(([key, title], i) => {
+    const parallel = key === "video";
+    const skip = key === "model_grid" && !multi && d.confirmed;
+    const active = key === current;
+    const complete = !parallel && !skip && !stopped && (i < at || done);
+    const state = parallel
+      ? space[d.space]
+      : skip
+        ? "单图跳过"
+        : complete
+          ? "已完成"
+          : active
+            ? hold
+              ? "需关注"
+              : "当前"
+            : stopped
+              ? "已停止"
+              : "待进行";
+    return {
+      key,
+      title,
+      active,
+      complete,
+      state,
+      rows: rows[key],
+      hold: active && hold,
+      skip,
+      parallel,
+    };
+  });
+}

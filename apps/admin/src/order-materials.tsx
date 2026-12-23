@@ -1,0 +1,492 @@
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useId,
+} from "react";
+import {
+  ArrowDown,
+  ArrowRight,
+  Box,
+  Check,
+  ChevronRight,
+  Download,
+  FolderOpen,
+  Images,
+  LocateFixed,
+  Maximize2,
+  Play,
+  RefreshCw,
+  X,
+} from "lucide-react";
+import {
+  materialFlow,
+  time,
+  type History,
+  type Item,
+  type Material,
+} from "./material-flow";
+import { Status } from "./workspace";
+import "./materials.css";
+
+const ModelPreview = lazy(() => import("./model-preview"));
+type Props = {
+  id: string;
+  revision: unknown;
+  api: (
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ) => Promise<Response>;
+  asset: (path: string, name: string) => Promise<boolean>;
+  close: () => void;
+};
+type Tools = Pick<Props, "id" | "api" | "asset">;
+const base = (id: string) =>
+  "admin/orders/" + encodeURIComponent(id) + "/materials";
+function Media({
+  item,
+  tools,
+}: {
+  item: Item & { file: Material };
+  tools: Tools;
+}) {
+  const { id, api, asset } = tools;
+  const { key, kind, created } = item.file;
+  const pop = useId();
+  const card = useRef<HTMLDivElement>(null);
+  const [load, start] = useState(false);
+  const [attempt, retry] = useState(0);
+  const [failed, fail] = useState(false);
+  const [downloading, busy] = useState(false);
+  const [downloadError, warn] = useState(false);
+  const [data, set] = useState<{ url?: string; text?: string; model?: Blob }>();
+  const qr = kind === "qr",
+    model = kind === "model",
+    audio = /\.(ogg|mp3|wav|m4a)$/.test(key),
+    video = /\.(mp4|webm)$/.test(key),
+    text = /\.(html|txt|json)$/.test(key);
+  const image = !model && !audio && !video && !text;
+  const source = qr ? "qr/" + id : base(id) + "/" + key;
+  const path = source + (item.composed ? "?view=color&art=1" : "");
+  useEffect(() => {
+    if (!image || load) return;
+    const node = card.current!;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) start(true);
+      },
+      { root: node.closest(".mat-scroll"), rootMargin: "180px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [load, image]);
+  useEffect(() => {
+    if (!load) return;
+    const c = new AbortController();
+    let url = "";
+    fail(false);
+    set(undefined);
+    api(path, undefined, c.signal)
+      .then((r) => r.blob())
+      .then((blob) => {
+        if (text)
+          return blob
+            .slice(0, 65536)
+            .text()
+            .then((t) => {
+              if (!c.signal.aborted)
+                set({
+                  text: t + (blob.size > 65536 ? "\n…仅预览前 64 KB" : ""),
+                });
+            });
+        if (c.signal.aborted) return;
+        if (model) set({ model: blob });
+        else {
+          url = URL.createObjectURL(blob);
+          set({ url });
+        }
+      })
+      .catch(() => {
+        if (!c.signal.aborted) fail(true);
+      });
+    return () => {
+      c.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [load, api, path, attempt, model, text]);
+  async function save() {
+    busy(true);
+    const count = ["memory", "video", "html"].includes(kind);
+    const ok = await asset(
+      count ? "downloads/" + key : source,
+      qr ? id + ".png" : kind + "-" + key,
+    );
+    warn(!ok);
+    busy(false);
+  }
+  const playProps = {
+    src: data?.url,
+    controls: true,
+    controlsList: "nodownload",
+    onError: () => fail(true),
+    "aria-label": item.label,
+  };
+  return (
+    <div ref={card} className={"mat-file " + (!image ? "wide" : "")}>
+      <div className="mat-frame">
+        {failed ? (
+          <button onClick={() => retry((n) => n + 1)}>加载失败 · 重试</button>
+        ) : !load && !image ? (
+          <button onClick={() => start(true)}>
+            {model ? (
+              <Box size={17} />
+            ) : text ? (
+              <FolderOpen size={16} />
+            ) : (
+              <Play size={16} />
+            )}
+            {model
+              ? "查看 " + key.split(".").pop()?.toUpperCase()
+              : text
+                ? "查看文本"
+                : audio
+                  ? "播放音频"
+                  : "播放视频"}
+          </button>
+        ) : !data ? (
+          <small>加载中…</small>
+        ) : data.model ? (
+          <Suspense fallback="加载查看器…">
+            <ModelPreview file={data.model} glb={key.endsWith(".glb")} />
+          </Suspense>
+        ) : text ? (
+          <pre>{data.text || "空文件"}</pre>
+        ) : video ? (
+          <video playsInline {...playProps} />
+        ) : audio ? (
+          <audio {...playProps} />
+        ) : (
+          <>
+            <button
+              className="mat-thumb"
+              popoverTarget={pop}
+              aria-label={"放大" + item.label}
+            >
+              <img src={data.url} alt={item.label} onError={() => fail(true)} />
+              <Maximize2 size={15} />
+            </button>
+            <div className="mat-zoom" popover="auto" id={pop}>
+              <button
+                popoverTarget={pop}
+                popoverTargetAction="hide"
+                aria-label="收起大图"
+              >
+                <X />
+              </button>
+              <img alt={item.label} src={data.url} />
+            </div>
+          </>
+        )}
+      </div>
+      <div className="mat-caption">
+        <div>
+          {item.label}
+          {created && <small>{time(created)}</small>}
+        </div>
+        <button
+          className="link"
+          disabled={downloading}
+          aria-label={"下载" + item.label}
+          title="下载原件"
+          onClick={save}
+        >
+          <Download size={15} />
+        </button>
+      </div>
+      {downloadError && <span role="alert">下载失败，请重试</span>}
+    </div>
+  );
+}
+
+function Items({
+  items,
+  tools,
+  empty,
+}: {
+  items: Item[];
+  tools: Tools;
+  empty: string;
+}) {
+  return (
+    <div className="mat-gallery">
+      {!items.length ? (
+        <small>{empty}</small>
+      ) : (
+        items.map((it, n) =>
+          it.file ? (
+            <Media
+              key={it.file.key + n}
+              tools={tools}
+              item={{ ...it, file: it.file }}
+            />
+          ) : (
+            <div className="mat-text" key={n}>
+              <small>{it.label}</small>
+              {it.value}
+            </div>
+          ),
+        )
+      )}
+    </div>
+  );
+}
+const kinds: Record<string, string> = {
+  preview: "生成彩图",
+  mono: "生成白模",
+  model_grid: "生成六宫格",
+  model: "生成模型",
+  video: "短片合成",
+};
+function Timeline({ data, tools }: { data: History; tools: Tools }) {
+  const flow = useMemo(() => materialFlow(data), [data]);
+  const current = flow.find((s) => s.active)!;
+  const [visible, show] = useState<string>(current.key);
+  const scroll = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLElement>(null);
+  function jump(key: string, animate = true) {
+    const root = scroll.current!;
+    const node = root.querySelector<HTMLElement>("#mat-" + key)!;
+    const smooth =
+      animate && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    root.scrollTo({
+      top: node.offsetTop - 12,
+      behavior: smooth ? "smooth" : "instant",
+    });
+    show(key);
+  }
+  useLayoutEffect(() => {
+    jump(current.key, false);
+  }, []);
+  useEffect(() => {
+    const button = rail.current?.querySelector<HTMLElement>(
+      '[aria-current="location"]',
+    );
+    button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [visible]);
+  function sync() {
+    const root = scroll.current!;
+    const section = [...root.querySelectorAll<HTMLElement>("section")]
+      .reverse()
+      .find((n) => n.offsetTop <= root.scrollTop + 36);
+    if (section) show(section.id.slice(4));
+  }
+  return (
+    <>
+      <div className="mat-summary">
+        <Status stage={data.stage} />
+        <strong>{data.needsAddress ? "待补地址" : current.title}</strong>
+        <span>
+          {data.people} 人款{data.engraving ? " · " + data.engraving : ""}
+        </span>
+        <button className="link" onClick={() => jump(current.key)}>
+          <LocateFixed size={15} />
+          定位当前
+        </button>
+      </div>
+      <div className="mat-body">
+        <nav ref={rail} aria-label="订单工序">
+          {flow.map((s, i) => (
+            <button
+              key={s.key}
+              className={
+                (s.active ? "current " : "") +
+                (s.complete ? "done " : "") +
+                (s.hold ? "hold " : "") +
+                (s.parallel ? "parallel" : "")
+              }
+              aria-current={visible === s.key ? "location" : undefined}
+              aria-controls={"mat-" + s.key}
+              onClick={() => jump(s.key)}
+            >
+              <i>
+                {s.complete ? (
+                  <Check size={15} />
+                ) : s.parallel ? (
+                  <Images size={15} />
+                ) : (
+                  String(i + 1).padStart(2, "0")
+                )}
+              </i>
+              <b>{s.title}</b>
+              <small>{s.state}</small>
+              <ChevronRight size={14} />
+            </button>
+          ))}
+        </nav>
+        <div ref={scroll} tabIndex={0} className="mat-scroll" onScroll={sync}>
+          {flow.map((s, i) => (
+            <section
+              key={s.key}
+              id={"mat-" + s.key}
+              className={s.active ? "active" : ""}
+            >
+              <div className="mat-heading">
+                <span>
+                  {s.parallel ? "＋" : String(i + 1).padStart(2, "0")}
+                </span>
+                <h3>{s.title}</h3>
+                {s.active ? (
+                  <Status stage={data.stage} />
+                ) : (
+                  <small>{s.state}</small>
+                )}
+                {s.key === "model_grid" && data.directions?.length > 0 && (
+                  <small>补充 {data.directions.length} 个视角</small>
+                )}
+              </div>
+              {!s.rows.length ? (
+                <p>
+                  {s.skip
+                    ? "该订单使用单图建模"
+                    : s.parallel && data.space === "deleted"
+                      ? "空间已注销，物料已清除"
+                      : s.parallel
+                        ? "暂无空间物料"
+                        : "暂无输入或输出物料"}
+                </p>
+              ) : (
+                s.rows.map(({ title, job, input, output }, index) => (
+                  <div className="mat-row" key={job?.id ?? "record" + index}>
+                    {job ? (
+                      <div className="mat-job">
+                        <b>
+                          {kinds[job.kind]} #{job.id}
+                        </b>
+                        <Status
+                          stage={
+                            job.state === "queued" ? "queued_job" : job.state
+                          }
+                        />
+                        <small>{time(job.updated)}</small>
+                      </div>
+                    ) : (
+                      title && <b>{title}</b>
+                    )}
+                    {job?.state === "failed" && (
+                      <p className="warning">
+                        {job.failure || "该任务执行失败"}
+                      </p>
+                    )}
+                    <div className="mat-pair">
+                      <div>
+                        <div className="mat-label">输入</div>
+                        <Items
+                          items={input}
+                          tools={tools}
+                          empty="暂无输入记录"
+                        />
+                      </div>
+                      <ArrowRight size={17} />
+                      <ArrowDown size={17} />
+                      <div>
+                        <div className="mat-label">输出</div>
+                        <Items
+                          items={output}
+                          tools={tools}
+                          empty={
+                            job?.state === "failed"
+                              ? "生成失败，未产出文件"
+                              : job?.state === "done"
+                                ? "未记录对应文件"
+                                : "暂无输出记录"
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </section>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+export function OrderMaterials(props: Props) {
+  const modal = useRef<HTMLDialogElement>(null);
+  const [data, set] = useState<History>();
+  const [attempt, reload] = useState(0);
+  const [error, fail] = useState(false);
+  const [loading, busy] = useState(true);
+  useEffect(() => {
+    const node = modal.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  useEffect(() => {
+    const c = new AbortController();
+    busy(true);
+    props
+      .api(base(props.id), undefined, c.signal)
+      .then((r) => r.json())
+      .then((d) => {
+        if (!c.signal.aborted) {
+          set(d);
+          fail(false);
+        }
+      })
+      .catch(() => {
+        if (!c.signal.aborted) {
+          fail(true);
+          set(undefined);
+        }
+      })
+      .finally(() => {
+        if (!c.signal.aborted) busy(false);
+      });
+    return () => c.abort();
+  }, [props.id, props.api, props.revision, attempt]);
+  return (
+    <dialog
+      className="mat-modal"
+      ref={modal}
+      onClose={props.close}
+      aria-labelledby="mat-title"
+    >
+      <div className="mat-bar">
+        <FolderOpen size={20} />
+        <h2 id="mat-title">订单物料</h2>
+        <code>{props.id}</code>
+        <button
+          disabled={loading}
+          onClick={() => reload((n) => n + 1)}
+          aria-label="刷新物料"
+        >
+          <RefreshCw size={16} />
+        </button>
+        <button aria-label="关闭物料" onClick={() => modal.current?.close()}>
+          <X size={19} />
+        </button>
+      </div>
+      {data ? (
+        <Timeline data={data} tools={props} />
+      ) : (
+        <div className="mat-placeholder" role="status">
+          {error ? (
+            <button onClick={() => reload((n) => n + 1)}>
+              读取失败，点击重试
+            </button>
+          ) : (
+            "正在加载物料…"
+          )}
+        </div>
+      )}
+    </dialog>
+  );
+}

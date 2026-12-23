@@ -1,0 +1,178 @@
+// Smoke test against the built admin with synthetic order data and no backend.
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+import { readFile, mkdir } from "node:fs/promises";
+import { preview } from "vite";
+
+const server = await preview({
+  base: "/admin/",
+  preview: { host: "127.0.0.1", port: 4189, strictPort: true },
+});
+const browser = await chromium.launch({
+  channel: "chrome",
+  args: ["--enable-unsafe-swiftshader"],
+});
+const dir = "../../output/playwright";
+await mkdir(dir, { recursive: true });
+const created = "2026-11-01T12:30:00Z";
+const id = "sample-order-001";
+const history = {
+  stage: "review",
+  people: 3,
+  created,
+  style: "clay",
+  engraving: "星光",
+  paid: true,
+  confirmed: true,
+  preview: "preview.jpg",
+  model: "model.stl",
+  white: "mono.jpg",
+  directions: ["back"],
+  size: [120, 155, 75],
+  files: [
+    "photo.jpg",
+    "preview.jpg",
+    "mono.jpg",
+    "model_grid.jpg",
+    "model.stl",
+    "video.mp4",
+    "audio.wav",
+    "html.html",
+  ]
+    .map((key) => ({ kind: key.split(".")[0], key, created }))
+    .concat(
+      ["front", "back", "left", "right", "top", "bottom"].map((side) => ({
+        side,
+        key: side + ".jpg",
+        kind: "model_view",
+        created,
+      })),
+    ),
+  events: [{ action: "confirm", created }],
+  space: "draft",
+  jobs: ["preview", "mono", "model_grid", "model"].map((kind, i) => ({
+    kind,
+    id: i + 1,
+    state: "done",
+    updated: created,
+    photos: i ? [] : ["photo.jpg"],
+    views: i === 3 ? ["back.jpg"] : [],
+    preview: "preview.jpg",
+    result: ["preview.jpg", "mono.jpg", "model_grid.jpg", "model.stl"][i],
+    style: "clay",
+    engraving: "星光",
+  })),
+};
+const picture = await readFile("../../server/testdata/family.jpg");
+const triangle =
+  "solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid a\n";
+try {
+  for (const width of [1440, 390]) {
+    const page = await browser.newPage({ viewport: { width, height: 880 } });
+    const errors = [];
+    page.on("pageerror", (err) => {
+      errors.push(err.message);
+      console.log(err.message);
+    });
+    page.setDefaultTimeout(8000);
+    await page.addInitScript(() =>
+      sessionStorage.setItem("adminKey", "fixture"),
+    );
+    await page.route("**/ws/**", (r) => r.abort());
+    await page.route("**/api/v1/**", (r) => {
+      const url = new URL(r.request().url).pathname;
+      if (url.endsWith("/orders"))
+        return r.fulfill({
+          json: {
+            orders: [{ ...history, id, currency: "cny", price: 15900 }],
+            jobs: [],
+          },
+        });
+      if (url.endsWith("/launch"))
+        return r.fulfill({ json: { sales: true, remaining: 2 } });
+      if (url.endsWith("/materials")) return r.fulfill({ json: history });
+      if (url.endsWith(".jpg"))
+        return r.fulfill({ contentType: "image/jpeg", body: picture });
+      if (url.endsWith(".html"))
+        return r.fulfill({
+          contentType: "text/plain",
+          body: "<script>throw Error('unsafe')</script>",
+        });
+      if (url.endsWith(".stl"))
+        return r.fulfill({ contentType: "model/stl", body: triangle });
+      errors.push(url);
+      return r.abort();
+    });
+    await page.goto("http://127.0.0.1:4189/admin/");
+    await page.getByRole("button", { name: "物料", exact: true }).click();
+    const dlg = page.getByRole("dialog");
+    const jump = async (step) => {
+      await dlg.locator('button[aria-controls="mat-' + step + '"]').click();
+      await page.waitForFunction((step) => {
+        const node = document.getElementById("mat-" + step);
+        return (
+          Math.abs(
+            node.getBoundingClientRect().top -
+              node.parentNode.getBoundingClientRect().top -
+              12,
+          ) < 2
+        );
+      }, step);
+    };
+    await dlg.getByText("定位当前").waitFor();
+    assert.equal(
+      await dlg.locator("nav .current").getAttribute("aria-controls"),
+      "mat-model",
+    );
+    assert.equal(
+      await dlg
+        .locator("#mat-model")
+        .getByText(/仅核对/)
+        .count(),
+      0,
+    );
+    await dlg.locator("#mat-model").getByText("查看 STL").click();
+    await dlg.getByText(/拖动旋转/).waitFor();
+    await page.screenshot({ path: dir + "/model-" + width + ".png" });
+    await jump("preview");
+    await dlg.locator("#mat-preview .mat-thumb").first().click();
+    await page.locator(".mat-zoom:popover-open").waitFor();
+    await page.keyboard.press("Escape");
+    assert.ok(await dlg.isVisible());
+    await jump("model_grid");
+    await dlg
+      .getByText(/正面小图/)
+      .first()
+      .waitFor();
+    await page.waitForTimeout(450);
+    await page.screenshot({ path: dir + "/grid-" + width + ".png" });
+    await jump("video");
+    await dlg.getByText("播放音频").waitFor();
+    await dlg.getByText("播放视频").waitFor();
+    await dlg.getByText("查看文本").click();
+    await dlg
+      .locator("pre")
+      .getByText(/<script>/)
+      .waitFor();
+    assert.ok(
+      await dlg
+        .locator(".mat-scroll")
+        .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    );
+    await dlg.getByText("定位当前").click();
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('nav [aria-current="location"]')
+          ?.getAttribute("aria-controls") === "mat-model",
+    );
+    await page.keyboard.press("Escape");
+    await dlg.waitFor({ state: "hidden" });
+    assert.deepEqual(errors, []);
+    console.log("Passed at width", width);
+    await page.close();
+  }
+} finally {
+  await browser.close();
+  await server.close();
+}

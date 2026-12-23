@@ -41,3 +41,15 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci && npm run build
+      - name: Check desktop and mobile order materials with synthetic data
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          npm install --no-save --ignore-scripts playwright@1.56.1
+          node checks/materials.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: materials-screenshots
+          path: output/playwright/
+          retention-days: 1
