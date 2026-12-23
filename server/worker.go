@@ -98,7 +98,7 @@ func (j *job) complete(key string, success bool) bool {
 	if success {
 		state = "done"
 	}
-	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,payload=CASE WHEN $6 THEN payload || '{\"terminal\":true}'::jsonb ELSE payload END,result_key=CASE WHEN kind IN ('preview','mono','model','model_grid') AND $2='done' THEN $5::text END,updated=now() WHERE id=$1 AND state='running'", j.ID, state, j.Credits, j.Failure, key, j.terminal)
+	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,payload=CASE WHEN $6 THEN payload || '{\"terminal\":true}'::jsonb ELSE payload END,result_key=CASE WHEN kind IN ('preview','mono','model','model_grid','video') AND $2='done' THEN $5::text END,updated=now() WHERE id=$1 AND state='running'", j.ID, state, j.Credits, j.Failure, key, j.terminal)
 	if e != nil || cmd.RowsAffected() != 1 {
 		return false
 	}

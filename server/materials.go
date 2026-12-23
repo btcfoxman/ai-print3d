@@ -1,0 +1,118 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"regexp"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Keep the catalogue and the byte route under the same order and space policy.
+// Transient provider references, private storage paths and request payloads
+// must never be returned to the browser.
+const orderFiles = `WITH files AS (
+ SELECT m.key,m.kind,m.created,m.backend
+ FROM media m WHERE m.oid=$1 AND (
+   m.kind IN ('photo','preview','mono','model_grid','model_view','model')
+   OR (m.kind IN ('memory','video','intro','html','audio','text')
+       AND EXISTS(SELECT FROM spaces WHERE id=$1 AND deleted_at IS NULL)))
+ AND m.key ~ '^[a-f0-9]{40}\.(jpg|mp4|stl|glb|html|mp3|m4a|wav|ogg|txt|json|png|webp|webm)$'
+) `
+
+// Read a consistent snapshot, including earlier attempts beyond the dashboard's
+// global job limit. Resolve links through files even for legacy job payloads.
+const materialQuery = orderFiles + `SELECT jsonb_build_object(
+ 'stage',o.stage,'people',o.people,'created',o.created,'style',o.style,'engraving',o.engraving,
+ 'paid',o.payment_id IS NOT NULL,'needsAddress',coalesce(o.payment_id LIKE 'manual:%' AND o.shipping IS NULL,false),
+ 'tracking',o.tracking,'qr',s.code IS NOT NULL AND s.deleted_at IS NULL,
+ 'space',CASE WHEN s.deleted_at IS NOT NULL THEN 'deleted' WHEN s.id IS NULL THEN 'missing'
+              WHEN s.published<>'' THEN 'published' WHEN s.draft<>'' THEN 'draft' ELSE 'open' END,
+ 'confirmed',o.snapshot->>'preview'=o.preview AND o.preview<>'',
+ 'preview',(SELECT key FROM files WHERE kind='preview' AND key=o.preview),
+ 'model',(SELECT key FROM files WHERE kind='model' AND key=o.model),
+ 'white',(SELECT key FROM files WHERE kind='mono' AND key=o.snapshot->>'white'),
+ 'directions',coalesce(o.snapshot->'directions','[]'),
+ 'size',jsonb_build_array(o.snapshot->'height_mm',o.snapshot->'base_width_mm',o.snapshot->'base_depth_mm'),
+ 'files',coalesce((SELECT jsonb_agg(jsonb_build_object(
+   'key',f.key,'kind',f.kind,'created',f.created,'storage',f.backend,
+   'published',f.kind='video' AND f.key=s.published,'draft',f.kind='video' AND f.key=s.draft,
+   'side',CASE WHEN f.kind='model_view' THEN
+     (SELECT side FROM unnest(ARRAY['front','back','left','right','top','bottom']) side WHERE o.snapshot->'views'->>side=f.key LIMIT 1) END
+ ) ORDER BY f.created,f.key) FROM files f),'[]'),
+ 'jobs',coalesce((SELECT jsonb_agg(jsonb_build_object(
+   'id',j.id,'kind',j.kind,'state',j.state,'updated',j.updated,'failure',j.failure,
+   'result',(SELECT key FROM files WHERE kind=j.kind AND key=j.result_key AND j.state='done'),
+   'style',CASE WHEN j.kind='preview' THEN j.payload->>'Style' END,
+   'engraving',CASE WHEN j.kind='preview' THEN j.payload->>'Engraving' END,
+   'preview',(SELECT key FROM files WHERE kind='preview' AND key=j.payload->>'Preview' AND j.kind IN ('mono','model_grid','model')),
+   'photos',coalesce((SELECT jsonb_agg(f.key ORDER BY p.n)
+      FROM jsonb_array_elements_text(nullif(j.payload->'Photos','null')) WITH ORDINALITY p(key,n)
+      JOIN files f ON f.key=p.key AND ((j.kind='preview' AND f.kind='photo') OR (j.kind='video' AND f.kind='memory'))),'[]'),
+   'intro',j.kind='video' AND j.payload->>'AIIntro'='true',
+   'views',coalesce((SELECT jsonb_agg(f.key ORDER BY v.n)
+     FROM unnest(ARRAY['back','left','right','top','bottom']) WITH ORDINALITY v(side,n)
+     JOIN files f ON f.kind='model_view' AND f.key=j.payload->'views'->>v.side
+     WHERE j.kind='model' AND o.snapshot->'views'->>v.side=f.key),'[]')
+ ) ORDER BY j.id) FROM jobs j WHERE j.oid=o.id AND
+ (j.kind IN ('preview','mono','model_grid','model') OR (j.kind='video' AND s.id IS NOT NULL AND s.deleted_at IS NULL))),'[]'),
+ 'events',coalesce((SELECT jsonb_agg(jsonb_build_object('action',action,'created',created) ORDER BY id)
+ FROM events WHERE oid=o.id AND action IN ('confirm','approve','print','finish','clear','reprint','bind-qr','ship','receive','complete')),'[]')
+) FROM orders o LEFT JOIN spaces s ON s.id=o.id WHERE o.id=$1`
+
+func orderMaterials(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
+		return
+	}
+	var data json.RawMessage
+	err := db.QueryRow(r.Context(), materialQuery, r.PathValue("id")).Scan(&data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		fail(w, 404, "Not found")
+		return
+	}
+	if err != nil {
+		fail(w, 503, "Database unavailable")
+		return
+	}
+	send(w, data)
+}
+
+// Additional formats for read-only inspection. Keep the public and signed file
+// allowlist unchanged. HTML is always shown as inert text.
+var extraMaterial = regexp.MustCompile(`^[a-f0-9]{40}\.(mp3|m4a|wav|ogg|txt|json|png|webp|webm)$`)
+var materialTypes = map[string]string{
+	".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+	".mp4": "video/mp4", ".webm": "video/webm", ".ogg": "audio/ogg",
+	".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
+	".txt": "text/plain; charset=utf-8", ".json": "text/plain; charset=utf-8", ".html": "text/plain; charset=utf-8",
+	".glb": "model/gltf-binary", ".stl": "model/stl",
+}
+
+func materialFile(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
+		return
+	}
+	id, key := r.PathValue("id"), r.PathValue("key")
+	var kind string
+	typ := materialTypes[filepath.Ext(key)]
+	if typ == "" || db.QueryRow(r.Context(), orderFiles+`SELECT kind FROM files WHERE key=$2`, id, key).Scan(&kind) != nil {
+		fail(w, 404, "Missing")
+		return
+	}
+	if restore(key) != nil {
+		fail(w, 503, "Media temporarily unavailable")
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	if kind == "preview" && r.URL.Query().Get("view") == "color" {
+		servePortrait(w, r, id, key, false)
+		return
+	}
+	w.Header().Set("Content-Type", typ)
+	http.ServeFile(w, r, path(key))
+}

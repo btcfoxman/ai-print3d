@@ -58,7 +58,7 @@ func spacePrivacy(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil {
 			_, err = tx.Exec(ctx, `WITH removed AS (
- DELETE FROM media WHERE oid=$1 AND kind IN ('memory','video','intro','html') RETURNING key,backend,bucket,object_key)
+ DELETE FROM media WHERE oid=$1 AND kind IN ('memory','video','intro','html','audio','text') RETURNING key,backend,bucket,object_key)
  INSERT INTO media_deletions(key,backend,bucket,object_key) SELECT key,backend,bucket,object_key FROM removed`, id)
 		}
 	} else {

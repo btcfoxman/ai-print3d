@@ -182,6 +182,8 @@ func routes() http.Handler {
 	m.HandleFunc("GET /files/{key}", file)
 	m.HandleFunc("GET /downloads/{key}", spaceDownload)
 	m.HandleFunc("GET /admin/orders", dashboard)
+	m.HandleFunc("GET /admin/orders/{id}/materials", orderMaterials)
+	m.HandleFunc("GET /admin/orders/{id}/materials/{key}", materialFile)
 	m.HandleFunc("POST /admin/orders/{id}/manual-payment", adminRecovery)
 	m.HandleFunc("GET /admin/waitlist", func(w http.ResponseWriter, r *http.Request) {
 		if !admin(r) {

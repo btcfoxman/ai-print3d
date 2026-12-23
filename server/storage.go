@@ -157,7 +157,7 @@ func persist(tx pgx.Tx, id, key string) (string, error) {
 	return "disk", nil
 }
 func restore(key string) error {
-	if !safeFile.MatchString(key) {
+	if !safeFile.MatchString(key) && !extraMaterial.MatchString(key) {
 		return storageErr
 	}
 	if _, e := os.Stat(path(key)); e == nil {
