@@ -351,6 +351,17 @@ export function materialFlow(d: History) {
     const skip = key === "model_grid" && !multi && d.confirmed;
     const active = key === current;
     const complete = !parallel && !skip && !stopped && (i < at || done);
+    const whiteStatus =
+      key === "mono" && !stopped && !active && !complete && mono
+        ? (
+            {
+              done: "已生成",
+              failed: "生成失败",
+              running: "生成中",
+              queued: "排队中",
+            } as Record<string, string>
+          )[mono.state]
+        : "";
     const state = parallel
       ? space[d.space]
       : skip
@@ -363,7 +374,7 @@ export function materialFlow(d: History) {
               : "当前"
             : stopped
               ? "已停止"
-              : "待进行";
+              : whiteStatus || "待进行";
     return {
       key,
       title,

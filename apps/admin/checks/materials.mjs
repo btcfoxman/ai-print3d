@@ -80,7 +80,7 @@ try {
     );
     await page.route("**/ws/**", (r) => r.abort());
     await page.route("**/api/v1/**", (r) => {
-      const url = new URL(r.request().url).pathname;
+      const url = new URL(r.request().url()).pathname;
       if (url.endsWith("/orders"))
         return r.fulfill({
           json: {
@@ -103,76 +103,81 @@ try {
       errors.push(url);
       return r.abort();
     });
-    await page.goto("http://127.0.0.1:4189/admin/");
-    await page.getByRole("button", { name: "物料", exact: true }).click();
-    const dlg = page.getByRole("dialog");
-    const jump = async (step) => {
-      await dlg.locator('button[aria-controls="mat-' + step + '"]').click();
-      await page.waitForFunction((step) => {
-        const node = document.getElementById("mat-" + step);
-        return (
-          Math.abs(
-            node.getBoundingClientRect().top -
-              node.parentNode.getBoundingClientRect().top -
-              12,
-          ) < 2
-        );
-      }, step);
-    };
-    await dlg.getByText("定位当前").waitFor();
-    assert.equal(
-      await dlg.locator("nav .current").getAttribute("aria-controls"),
-      "mat-model",
-    );
-    assert.equal(
+    try {
+      await page.goto("http://127.0.0.1:4189/admin/");
+      await page.getByRole("button", { name: "物料", exact: true }).click();
+      const dlg = page.getByRole("dialog");
+      const jump = async (step) => {
+        await dlg.locator('button[aria-controls="mat-' + step + '"]').click();
+        await page.waitForFunction((step) => {
+          const node = document.getElementById("mat-" + step);
+          return (
+            Math.abs(
+              node.getBoundingClientRect().top -
+                node.parentNode.getBoundingClientRect().top -
+                12,
+            ) < 2
+          );
+        }, step);
+      };
+      await dlg.getByText("定位当前").waitFor();
+      assert.equal(
+        await dlg.locator("nav .current").getAttribute("aria-controls"),
+        "mat-model",
+      );
+      assert.equal(
+        await dlg
+          .locator("#mat-model")
+          .getByText(/仅核对/)
+          .count(),
+        0,
+      );
+      await dlg.locator("#mat-model").getByText("查看 STL").click();
+      await dlg.getByText(/拖动旋转/).waitFor();
+      await page.screenshot({ path: dir + "/model-" + width + ".png" });
+      await jump("preview");
+      await dlg.locator("#mat-preview .mat-thumb").first().click();
+      await page.locator(".mat-zoom:popover-open").waitFor();
+      await page.keyboard.press("Escape");
+      assert.ok(await dlg.isVisible());
+      await jump("model_grid");
       await dlg
-        .locator("#mat-model")
-        .getByText(/仅核对/)
-        .count(),
-      0,
-    );
-    await dlg.locator("#mat-model").getByText("查看 STL").click();
-    await dlg.getByText(/拖动旋转/).waitFor();
-    await page.screenshot({ path: dir + "/model-" + width + ".png" });
-    await jump("preview");
-    await dlg.locator("#mat-preview .mat-thumb").first().click();
-    await page.locator(".mat-zoom:popover-open").waitFor();
-    await page.keyboard.press("Escape");
-    assert.ok(await dlg.isVisible());
-    await jump("model_grid");
-    await dlg
-      .getByText(/正面小图/)
-      .first()
-      .waitFor();
-    await page.waitForTimeout(450);
-    await page.screenshot({ path: dir + "/grid-" + width + ".png" });
-    await jump("video");
-    await dlg.getByText("播放音频").waitFor();
-    await dlg.getByText("播放视频").waitFor();
-    await dlg.getByText("查看文本").click();
-    await dlg
-      .locator("pre")
-      .getByText(/<script>/)
-      .waitFor();
-    assert.ok(
+        .getByText(/正面小图/)
+        .first()
+        .waitFor();
+      await page.waitForTimeout(450);
+      await page.screenshot({ path: dir + "/grid-" + width + ".png" });
+      await jump("video");
+      await dlg.getByText("播放音频").waitFor();
+      await dlg.getByText("播放视频").waitFor();
+      await dlg.getByText("查看文本").click();
       await dlg
-        .locator(".mat-scroll")
-        .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
-    );
-    await dlg.getByText("定位当前").click();
-    await page.waitForFunction(
-      () =>
-        document
-          .querySelector('nav [aria-current="location"]')
-          ?.getAttribute("aria-controls") === "mat-model",
-    );
-    await page.keyboard.press("Escape");
-    await dlg.waitFor({ state: "hidden" });
-    assert.deepEqual(errors, []);
-    console.log("Passed at width", width);
+        .locator("pre")
+        .getByText(/<script>/)
+        .waitFor();
+      assert.ok(
+        await dlg
+          .locator(".mat-scroll")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      );
+      await dlg.getByText("定位当前").click();
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('nav [aria-current="location"]')
+            ?.getAttribute("aria-controls") === "mat-model",
+      );
+      await page.keyboard.press("Escape");
+      await dlg.waitFor({ state: "hidden" });
+      assert.deepEqual(errors, []);
+      console.log("Passed at width", width);
+    } catch (error) {
+      await page.screenshot({ path: dir + "/failure-" + width + ".png" });
+      throw error;
+    }
     await page.close();
   }
 } finally {
   await browser.close();
-  await server.close();
+  server.httpServer.close();
 }
