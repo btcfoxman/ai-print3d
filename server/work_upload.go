@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -82,7 +83,7 @@ func saveProduction(w http.ResponseWriter, r *http.Request, task int64) {
 	size, e2 := strconv.ParseInt(q.Get("size"), 10, 64)
 	offset, e3 := strconv.ParseInt(q.Get("offset"), 10, 64)
 	if e1 != nil || e2 != nil || e3 != nil || rev < 0 || offset < 0 || offset >= size || size > maxGLBSize ||
-		!(step == "refine" && (ext == "stl" || ext == "glb") || step == "slice" && (ext == "3mf" || ext == "gcode")) ||
+		!((step == "refine" || step == "model" && task == 0) && (ext == "stl" || ext == "glb") || step == "slice" && (ext == "3mf" || ext == "gcode")) ||
 		(offset > 0 && !uploadID.MatchString(session)) {
 		fail(w, 400, "请检查生产版本、文件类型和大小（最多 256 MiB）")
 		return
@@ -98,19 +99,35 @@ func saveProduction(w http.ResponseWriter, r *http.Request, task int64) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	var stage, model string
+	var stage, model, preview string
 	var snap workSnapshot
-	if tx.QueryRow(ctx, `SELECT stage,model,coalesce(snapshot,'{}') FROM orders WHERE id=$1 AND work_rev=$2 FOR UPDATE`, id, rev).Scan(&stage, &model, &snap) != nil ||
-		!allowWork(step, stage, snap) || model == "" || (task == 0 && alreadyWorking(tx, id)) {
+	if tx.QueryRow(ctx, `SELECT stage,model,coalesce(snapshot,'{}'),CASE WHEN snapshot->>'preview'=preview THEN preview ELSE '' END FROM orders WHERE id=$1 AND work_rev=$2 FOR UPDATE`, id, rev).Scan(&stage, &model, &snap, &preview) != nil ||
+		(task == 0 && alreadyWorking(tx, id)) {
 		fail(w, 409, errWorkChanged.Error())
 		return
 	}
-	source, field, next := model, "refined", "refine_review"
-	if step == "slice" {
-		source, field, next = snap.Refined, "slice", "slice_review"
+	source, kind, field, next := model, "model", "refined", "refine_review"
+	if step == "model" {
+		// A manual output can recover a failed build without a prior model.
+		// Keep the configured engine in snapshot.model for future AI rebuilds.
+		var busy bool
+		if preview == "" || !slices.Contains(workStages, stage) ||
+			tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM jobs WHERE oid=$1 AND kind IN ('model_grid','model') AND state IN ('queued','running'))`, id).Scan(&busy) != nil || busy {
+			fail(w, 409, errWorkChanged.Error())
+			return
+		}
+		source, kind = preview, "preview"
+		if snap.White != "" {
+			source, kind = snap.White, "mono"
+		}
+	} else if !allowWork(step, stage, snap) || model == "" {
+		fail(w, 409, errWorkChanged.Error())
+		return
+	} else if step == "slice" {
+		source, kind, field, next = snap.Refined, "refine", "slice", "slice_review"
 	}
 	var exists bool
-	if tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM media WHERE oid=$1 AND key=$2 AND kind=$3)`, id, source, map[string]string{"refine": "model", "slice": "refine"}[step]).Scan(&exists) != nil || !exists {
+	if tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM media WHERE oid=$1 AND key=$2 AND kind=$3)`, id, source, kind).Scan(&exists) != nil || !exists {
 		fail(w, 409, "上一步产物缺失，请先重做上一步")
 		return
 	}
@@ -162,7 +179,9 @@ func saveProduction(w http.ResponseWriter, r *http.Request, task int64) {
 	if err == nil {
 		err = invalidateFrom(tx, id, step)
 	}
-	if err == nil {
+	if err == nil && step == "model" {
+		_, err = tx.Exec(ctx, `UPDATE orders SET model=$2,stage='review',work_rev=work_rev+1,updated=now() WHERE id=$1`, id, key)
+	} else if err == nil {
 		_, err = tx.Exec(ctx, `UPDATE orders SET snapshot=coalesce(snapshot,'{}')||jsonb_build_object($2::text,$3::text),stage=$4,work_rev=work_rev+1,updated=now() WHERE id=$1`, id, field, key, next)
 	}
 	if err == nil && task != 0 {
@@ -171,7 +190,11 @@ func saveProduction(w http.ResponseWriter, r *http.Request, task int64) {
 			err = errWorkChanged
 		}
 	}
-	if err != nil || event(tx, id, step) != nil {
+	action := step
+	if step == "model" {
+		action = "upload_model"
+	}
+	if err != nil || event(tx, id, action) != nil {
 		os.Remove(path(key))
 		fail(w, 503, "无法登记生产文件")
 		return

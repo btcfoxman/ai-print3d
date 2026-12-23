@@ -134,6 +134,7 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	if !bytes.Equal(node("GET", ticket+"input", nil, 200), fixtureGLB()) {
 		t.Fatal("wrong input")
 	}
+	upload("model", "glb", fixtureGLB(), 409)
 	upload("refine", "glb", fixtureGLB(), 409)
 	node("POST", ticket+"report", []byte(`{"message":"ok"}`), 200)
 	result := fmt.Sprintf("%sresult?ext=glb&size=%d&offset=0&revision=%.0f", ticket, len(fixtureGLB()), get()["revision"])
@@ -153,6 +154,7 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	upload("refine", "glb", []byte("short"), 422)
 	check("queued", model, fine, toolpath)
 	action("print", 200)
+	upload("model", "glb", fixtureGLB(), 409)
 	action("reprint", 409)
 	cleared, _ := json.Marshal(M{"revision": get()["revision"], "bedCleared": true})
 	post("/orders/"+id+"/reprint", cleared, true, 200)
@@ -167,6 +169,14 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	newer := upload("slice", "gcode", []byte("G1 X2 E1"), 200)
 	check("slice_review", model, fine, newer)
 	action("approve-slice", 200)
+	upload("model", "gcode", []byte("G1 X0"), 400)
+	upload("model", "glb", []byte("invalid"), 422)
+	check("queued", model, fine, newer)
+	model = upload("model", "glb", fixtureGLB(), 200)
+	check("review", model, "", "")
+	action("print", 409)
+	upload("refine", "glb", fixtureGLB(), 409)
+	action("approve", 200)
 	next := upload("refine", "glb", fixtureGLB(), 200)
 	check("refine_review", model, next, "")
 	action("approve-refine", 200)
@@ -182,6 +192,7 @@ func TestReplaceProductionOutputs(t *testing.T) {
 		}
 		return j
 	}
+	upload("model", "glb", fixtureGLB(), 409)
 	j := claim("model")
 	if j.Input.Engine != "tripo-p2" || !j.complete("", false) {
 		t.Fatal("fresh settings or failed restoration")
@@ -216,7 +227,19 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT code='keep' AND (SELECT count(*) FROM media WHERE oid=$1 AND kind='slice')=2 AND NOT EXISTS(SELECT FROM events WHERE oid=$1 AND action IN ('approve','print','bind-qr') AND NOT obsolete) FROM spaces WHERE id=$1`, id).Scan(&valid); err != nil || !valid {
 		t.Fatal("history or QR", err)
 	}
+	if !n.complete("", false) {
+		t.Fatal("failed build")
+	}
+	check("model_failed", "", "", "")
+	post(root+"/production/model?ext=stl", nil, false, 403)
+	stl := make([]byte, 134)
+	stl[80] = 1
+	manual := upload("model", "stl", stl, 200)
+	check("review", manual, "", "")
+	action("approve", 200)
+	check("refining", manual, "", "")
 	exec("UPDATE orders SET stage='shipped' WHERE id=$1", id)
+	upload("model", "glb", fixtureGLB(), 409)
 	action("reprint", 409)
 	action("model_grid", 409)
 }

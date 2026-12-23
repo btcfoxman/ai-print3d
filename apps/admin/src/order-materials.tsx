@@ -531,11 +531,11 @@ function Timeline({
   const [problem, setProblem] = useState("");
   const { stage, revision } = data;
   async function run(action: WorkAction, file?: File) {
-    if (
-      working ||
-      !confirm((file ? file.name + "\n" : "") + workMessages[action])
-    )
-      return;
+    const message =
+      file && action === "model"
+        ? "将此文件作为建模输出并重新审核？保存成功后，原模型和后续精修、切片、打印及质检结果仅供追溯。"
+        : workMessages[action];
+    if (working || !confirm((file ? file.name + "\n" : "") + message)) return;
     const path = "orders/" + encodeURIComponent(tools.id) + "/";
     setProblem("");
     setWorking("正在提交…");
@@ -620,6 +620,51 @@ function Timeline({
       setWorking("");
     }
   }
+  function upload(step: "model" | "refine" | "slice", existing: string | null) {
+    const refine = step === "refine";
+    const accept = step === "slice" ? ".3mf,.gcode" : ".glb,.stl";
+    const inputId = "work-" + step;
+    return (
+      <>
+        <input
+          hidden
+          key={revision}
+          id={inputId}
+          type="file"
+          accept={accept}
+          disabled={!!working}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void run(step, file);
+          }}
+        />
+        <button
+          className={
+            existing || (step !== "model" && data.nodeConfigured)
+              ? ""
+              : "primary"
+          }
+          disabled={!!working}
+          onClick={() => document.getElementById(inputId)?.click()}
+        >
+          {step === "model"
+            ? "上传模型"
+            : refine
+              ? existing
+                ? "重新精修"
+                : "上传精修模型"
+              : existing
+                ? "重新切片"
+                : "上传切片"}
+        </button>
+        <small>
+          {step !== "slice" ? "GLB / STL" : "已切片的 3MF / G-code"} · 最大 256
+          MiB
+        </small>
+      </>
+    );
+  }
   function workButtons(step: string) {
     if (task)
       return task.step === step ? (
@@ -675,6 +720,7 @@ function Timeline({
             data.model &&
             button("approve", "审核通过", true)}
           {data.confirmed && data.white && button("model", "重新建模")}
+          {data.confirmed && upload("model", data.model)}
         </>
       );
     if (!data.model || stage === "model_failed" || stage === "review")
@@ -688,8 +734,6 @@ function Timeline({
         <small>旧订单需先上传精修模型，才能重新切片。</small>
       ) : null;
     const existing = refine ? data.refined : data.slice;
-    const accept = refine ? ".glb,.stl" : ".3mf,.gcode";
-    const inputId = "work-" + step;
     return (
       <>
         {refine &&
@@ -698,35 +742,7 @@ function Timeline({
         {!refine &&
           stage === "slice_review" &&
           button("approve-slice", "切片审核通过", true)}
-        <input
-          hidden
-          key={revision}
-          id={inputId}
-          type="file"
-          accept={accept}
-          disabled={!!working}
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (file) void run(step, file);
-          }}
-        />
-        <button
-          className={existing || data.nodeConfigured ? "" : "primary"}
-          disabled={!!working}
-          onClick={() => document.getElementById(inputId)?.click()}
-        >
-          {refine
-            ? existing
-              ? "重新精修"
-              : "上传精修模型"
-            : existing
-              ? "重新切片"
-              : "上传切片"}
-        </button>
-        <small>
-          {refine ? "GLB / STL" : "已切片的 3MF / G-code"} · 最大 256 MiB
-        </small>
+        {upload(step, existing)}
       </>
     );
   }

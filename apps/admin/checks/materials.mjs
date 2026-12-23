@@ -161,7 +161,7 @@ try {
           }
           return r.fulfill({ json: {} });
         }
-        if (step === "refine" || step === "slice") {
+        if (url.includes("/production/")) {
           const q = new URL(r.request().url()).searchParams;
           assert.equal(q.get("revision"), String(details.revision));
           assert.equal(
@@ -173,9 +173,18 @@ try {
             kind: step,
             key,
             created,
-            source: step === "refine" ? details.model : details.refined,
+            source:
+              step === "model"
+                ? details.white
+                : step === "refine"
+                  ? details.model
+                  : details.refined,
           });
-          if (step === "refine") {
+          if (step === "model") {
+            details.model = key;
+            details.refined = details.slice = null;
+            details.stage = "review";
+          } else if (step === "refine") {
             details.refined = key;
             details.slice = null;
             details.stage = "refine_review";
@@ -439,6 +448,20 @@ try {
       await dlg.locator("#mat-slice summary").click();
       await dlg.getByRole("button", { name: "下载历史切片文件" }).waitFor();
       await page.screenshot({ path: dir + "/rework-" + width + ".png" });
+      await jump("model");
+      const modelStep = dlg.locator("#mat-model");
+      await modelStep
+        .getByRole("button", { name: "上传模型", exact: true })
+        .waitFor();
+      await upload("model", "replacement.GLB");
+      await modelStep.getByText(/^手动上传 ·/).waitFor();
+      await modelStep.getByText("查看 GLB", { exact: true }).waitFor();
+      await modelStep.locator("summary").first().waitFor();
+      assert.equal(details.refined, null);
+      assert.equal(await dlg.locator("#work-refine").count(), 0);
+      await page.screenshot({ path: dir + "/uploaded-" + width + ".png" });
+      await perform("审核通过");
+      await dlg.locator("#work-refine").waitFor({ state: "attached" });
       await perform(width === 390 ? "重新建模" : "重做多视图");
       await dlg
         .locator(".mat-summary")

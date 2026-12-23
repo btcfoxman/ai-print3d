@@ -41,7 +41,7 @@ func invalidateFrom(tx pgx.Tx, id, step string) error {
 		keys = append(keys, "refined")
 	}
 	if step == "model" || step == "model_grid" {
-		actions = append(actions, "approve")
+		actions = append(actions, "approve", "upload_model")
 	}
 	if _, err := tx.Exec(ctx, `UPDATE events SET obsolete=true WHERE oid=$1 AND action=ANY($2::text[]) AND NOT obsolete`, id, actions); err != nil {
 		return err

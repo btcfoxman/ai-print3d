@@ -346,7 +346,21 @@ export function materialFlow(d: History) {
       ? ["model_grid"]
       : ["model_grid", "model_view"],
   );
-  remaining("model", [], ["model"]);
+  for (const f of byKind("model")) {
+    if (linked.has(f.key)) continue;
+    const origin = f.source ? "手动上传" : "已存模型";
+    const row = {
+      title:
+        (f.key === d.model ? "" : "历史版本 · ") +
+        origin +
+        " · " +
+        time(f.created),
+      input: pick(f.source || null),
+      output: pick(f.key),
+    };
+    if (f.key === d.model) rows.model.unshift(row);
+    else rows.model.push(row);
+  }
   remaining(
     "video",
     [
