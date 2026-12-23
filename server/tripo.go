@@ -57,7 +57,9 @@ func (j *job) modelRequest() (M, error) {
 		return nil, err
 	}
 	var options printRequirements
-	if err := db.QueryRow(ctx, `SELECT coalesce(snapshot->'requirements',$2::jsonb) FROM orders WHERE id=$1`, j.Oid, defaultRequirements).Scan(&options); err != nil || !options.valid() {
+	if j.Input.Build != nil && j.Input.Build.Requirements != nil {
+		options = *j.Input.Build.Requirements
+	} else if err := db.QueryRow(ctx, `SELECT coalesce(snapshot->'requirements',$2::jsonb) FROM orders WHERE id=$1`, j.Oid, defaultRequirements).Scan(&options); err != nil || !options.valid() {
 		return nil, errors.New("无法读取确认版建模参数")
 	}
 	images := map[string]string{"front": link(front)}
@@ -65,7 +67,7 @@ func (j *job) modelRequest() (M, error) {
 		var bucket, name string
 		err = db.QueryRow(ctx, `SELECT m.bucket,m.object_key FROM media m JOIN orders o ON o.id=m.oid
          WHERE o.id=$1 AND o.stage='modeling' AND o.preview=$2 AND m.key=$3 AND m.kind='model_view' AND m.backend='s3'
-           AND o.snapshot->'views'->>($4::text)=m.key AND (o.snapshot->'directions') ? ($4::text)`,
+           AND o.snapshot->'views'->>($4::text)=m.key`,
 			j.Oid, j.Input.Preview, key, side).Scan(&bucket, &name)
 		if err != nil || bucket == "" || !strings.HasPrefix(name, "ai-print3d/models/") {
 			return nil, errors.New("视图未存储或与订单不符")

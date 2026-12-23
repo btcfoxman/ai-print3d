@@ -81,7 +81,7 @@ func syncSpaceFile() bool {
 	if e != nil {
 		return false
 	}
-	if !safeFile.MatchString(key) {
+	if !materialKey.MatchString(key) {
 		return false
 	}
 	e = s3Put(key, bucket, name, hash(bucket+"/"+name+":"+strconv.Itoa(attempt)))

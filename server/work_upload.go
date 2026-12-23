@@ -1,0 +1,189 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const workChunk = 8 << 20
+
+var uploadID = regexp.MustCompile("^[0-9a-f]{32}$")
+var workPart = regexp.MustCompile("^[0-9a-f]{40}[.]part$")
+var motionLine = regexp.MustCompile("(?im)^[[:blank:]]*(N[0-9]+[[:blank:]]+)?G0?[01][[:blank:]]+[XYZEF][-+.0-9]")
+
+// Check container/structure only. All machine instructions still require
+// inspection on the workstation. The service never executes uploaded G-code.
+func checkWorkFile(f *os.File, size int64, ext string) error {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	switch ext {
+	case "glb":
+		return validateGLB(f, size)
+	case "stl":
+		var h [84]byte
+		if _, err := io.ReadFull(f, h[:]); err == nil {
+			faces := int64(binary.LittleEndian.Uint32(h[80:]))
+			if faces > 0 && 84+50*faces == size {
+				return nil
+			}
+			if bytes.HasPrefix(bytes.TrimSpace(h[:]), []byte("solid")) {
+				sample := make([]byte, min(size, 4096))
+				f.ReadAt(sample, 0)
+				tail := make([]byte, min(size, 512))
+				f.ReadAt(tail, size-int64(len(tail)))
+				if bytes.Contains(sample, []byte("facet normal")) && bytes.Contains(sample, []byte("vertex")) && bytes.Contains(tail, []byte("endsolid")) {
+					return nil
+				}
+			}
+		}
+	case "3mf":
+		z, err := zip.NewReader(f, size)
+		if err == nil {
+			for _, entry := range z.File {
+				if strings.HasSuffix(strings.ToLower(entry.Name), ".gcode") && entry.UncompressedSize64 > 0 {
+					return nil
+				}
+			}
+		}
+		return errors.New("请导出含打印指令的切片 3MF，不能使用未切片的工程文件")
+	case "gcode":
+		sample, err := io.ReadAll(io.LimitReader(f, 2<<20))
+		if err == nil && !bytes.ContainsRune(sample, 0) && motionLine.Match(sample) {
+			return nil
+		}
+	}
+	return errors.New("文件格式不符或内容不完整，请重新导出")
+}
+
+// The reverse proxy limits individual requests to 24 MiB. Only the last
+// chunk publishes a file. The order lock serializes offsets and version checks.
+func workUpload(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
+		return
+	}
+	id, step := r.PathValue("id"), r.PathValue("step")
+	q := r.URL.Query()
+	ext, session := q.Get("ext"), q.Get("upload")
+	rev, e1 := strconv.ParseInt(q.Get("revision"), 10, 64)
+	size, e2 := strconv.ParseInt(q.Get("size"), 10, 64)
+	offset, e3 := strconv.ParseInt(q.Get("offset"), 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil || rev < 0 || offset < 0 || offset >= size || size > maxGLBSize ||
+		!(step == "refine" && (ext == "stl" || ext == "glb") || step == "slice" && (ext == "3mf" || ext == "gcode")) ||
+		(offset > 0 && !uploadID.MatchString(session)) {
+		fail(w, 400, "请检查生产版本、文件类型和大小（最多 256 MiB）")
+		return
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, workChunk))
+	if err != nil || len(data) == 0 || offset+int64(len(data)) > size {
+		fail(w, 400, "上传分块无效")
+		return
+	}
+	tx, err := db.Begin(r.Context())
+	if err != nil {
+		fail(w, 503, "暂时无法上传")
+		return
+	}
+	defer tx.Rollback(ctx)
+	var stage, model string
+	var snap workSnapshot
+	if tx.QueryRow(ctx, `SELECT stage,model,coalesce(snapshot,'{}') FROM orders WHERE id=$1 AND work_rev=$2 FOR UPDATE`, id, rev).Scan(&stage, &model, &snap) != nil ||
+		!slices.Contains([]string{"refining", "slicing", "queued", "quality", "packing"}, stage) || model == "" ||
+		step == "slice" && (stage == "refining" || snap.Refined == "") {
+		fail(w, 409, errWorkChanged.Error())
+		return
+	}
+	source, field, next := model, "refined", "slicing"
+	if step == "slice" {
+		source, field, next = snap.Refined, "slice", "queued"
+	}
+	var exists bool
+	if tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM media WHERE oid=$1 AND key=$2 AND kind=$3)`, id, source, map[string]string{"refine": "model", "slice": "refine"}[step]).Scan(&exists) != nil || !exists {
+		fail(w, 409, "上一步产物缺失，请先重做上一步")
+		return
+	}
+	flags := os.O_RDWR
+	if offset == 0 {
+		session = token(16)
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	part := path(hash(strings.Join([]string{id, step, ext, q.Get("revision"), q.Get("size"), session}, "/"))[:40] + ".part")
+	f, err := os.OpenFile(part, flags, 0600)
+	if err != nil {
+		fail(w, 409, "无法继续上传，请重新选择文件")
+		return
+	}
+	defer f.Close()
+	if end, err := f.Seek(0, io.SeekEnd); err != nil || end != offset {
+		fail(w, 409, "上传位置已变化，请重新上传")
+		return
+	}
+	if _, err = f.Write(data); err != nil {
+		fail(w, 503, "写入失败")
+		return
+	}
+	offset += int64(len(data))
+	if offset < size {
+		if f.Close() != nil || tx.Commit(ctx) != nil {
+			fail(w, 503, "无法保存分块")
+			return
+		}
+		send(w, M{"upload": session, "offset": offset})
+		return
+	}
+	defer os.Remove(part)
+	if err = checkWorkFile(f, size, ext); err != nil {
+		fail(w, 422, "文件不完整或格式不匹配，请核对导出格式。3MF 必须含切片指令。")
+		return
+	}
+	key := token(20) + "." + ext
+	if f.Close() != nil || os.Rename(part, path(key)) != nil {
+		fail(w, 503, "无法保存生产文件")
+		return
+	}
+	backend, bucket := "disk", ""
+	if spaceStorageReady() {
+		backend, bucket = "pending_s3", env("S3_CENTER_BUCKET")
+	}
+	name := "ai-print3d/models/" + hash(id)[:32] + "/" + step + "-" + key
+	_, err = tx.Exec(ctx, `INSERT INTO media(oid,key,kind,source_key,backend,bucket,object_key) VALUES($1,$2,$3,$4,$5,$6,$7)`, id, key, step, source, backend, bucket, name)
+	if err == nil {
+		err = invalidateFrom(tx, id, step)
+	}
+	if err == nil {
+		_, err = tx.Exec(ctx, `UPDATE orders SET snapshot=coalesce(snapshot,'{}')||jsonb_build_object($2::text,$3::text),stage=$4,work_rev=work_rev+1,updated=now() WHERE id=$1`, id, field, key, next)
+	}
+	if err != nil || event(tx, id, step) != nil {
+		os.Remove(path(key))
+		fail(w, 503, "无法登记生产文件")
+		return
+	}
+	if tx.Commit(ctx) != nil {
+		fail(w, 503, "请刷新查看最新物料")
+		return
+	}
+	signal(id)
+	send(w, M{"offset": offset, "key": key})
+}
+
+func expireWorkParts() {
+	entries, _ := os.ReadDir(env("MEDIA_DIR"))
+	for _, e := range entries {
+		if workPart.MatchString(e.Name()) {
+			if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+				_ = os.Remove(path(e.Name()))
+			}
+		}
+	}
+}

@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const materialKeyPattern = `^[a-f0-9]{40}\.(jpg|mp4|stl|glb|html|mp3|m4a|wav|ogg|txt|json|png|webp|webm)$`
+const materialKeyPattern = `^[a-f0-9]{40}\.(jpg|mp4|stl|glb|html|mp3|m4a|wav|ogg|txt|json|png|webp|webm|gcode|3mf)$`
 
 var materialKey = regexp.MustCompile(materialKeyPattern)
 
@@ -18,9 +18,9 @@ var materialKey = regexp.MustCompile(materialKeyPattern)
 // Transient provider references, private storage paths and request payloads
 // must never be returned to the browser.
 const orderFiles = `WITH files AS (
- SELECT m.key,m.kind,m.created,m.backend
+ SELECT m.key,m.kind,m.created,m.backend,m.source_key,m.view_side
  FROM media m WHERE m.oid=$1 AND (
-   m.kind IN ('photo','preview','mono','model_grid','model_view','model')
+   m.kind IN ('photo','preview','mono','model_grid','model_view','model','refine','slice')
    OR (m.kind IN ('memory','video','intro','html','audio','text')
        AND EXISTS(SELECT FROM spaces WHERE id=$1 AND deleted_at IS NULL)))
  AND m.key ~ '` + materialKeyPattern + `'
@@ -29,7 +29,11 @@ const orderFiles = `WITH files AS (
 // Read a consistent snapshot, including earlier attempts beyond the dashboard's
 // global job limit. Resolve links through files even for legacy job payloads.
 const materialQuery = orderFiles + `SELECT jsonb_build_object(
- 'stage',o.stage,'people',o.people,'created',o.created,'style',o.style,'engraving',o.engraving,
+  'stage',o.stage,'revision',o.work_rev,
+ 'grid',(SELECT key FROM files WHERE kind='model_grid' AND key=o.snapshot->>'grid'),
+ 'refined',(SELECT key FROM files WHERE kind='refine' AND key=o.snapshot->>'refined'),
+ 'slice',(SELECT key FROM files WHERE kind='slice' AND key=o.snapshot->>'slice'),
+ 'people',o.people,'created',o.created,'style',o.style,'engraving',o.engraving,
  'paid',o.payment_id IS NOT NULL,'needsAddress',coalesce(o.payment_id LIKE 'manual:%' AND o.shipping IS NULL,false),
  'tracking',o.tracking,'qr',s.code IS NOT NULL AND s.deleted_at IS NULL,
  'space',CASE WHEN s.deleted_at IS NOT NULL THEN 'deleted' WHEN s.id IS NULL THEN 'missing'
@@ -42,9 +46,10 @@ const materialQuery = orderFiles + `SELECT jsonb_build_object(
  'size',jsonb_build_array(o.snapshot->'height_mm',o.snapshot->'base_width_mm',o.snapshot->'base_depth_mm'),
  'files',coalesce((SELECT jsonb_agg(jsonb_build_object(
    'key',f.key,'kind',f.kind,'created',f.created,'storage',f.backend,
+   'source',(SELECT key FROM files src WHERE src.key=f.source_key),
    'published',f.kind='video' AND f.key=s.published,'draft',f.kind='video' AND f.key=s.draft,
-   'side',CASE WHEN f.kind='model_view' THEN
-     (SELECT side FROM unnest(ARRAY['front','back','left','right','top','bottom']) side WHERE o.snapshot->'views'->>side=f.key LIMIT 1) END
+   'side',CASE WHEN f.kind='model_view' THEN coalesce(f.view_side,
+     (SELECT side FROM unnest(ARRAY['front','back','left','right','top','bottom']) side WHERE o.snapshot->'views'->>side=f.key LIMIT 1)) END
  ) ORDER BY f.created,f.key) FROM files f),'[]'),
  'jobs',coalesce((SELECT jsonb_agg(jsonb_build_object(
    'id',j.id,'kind',j.kind,'state',j.state,'updated',j.updated,'failure',j.failure,
@@ -61,11 +66,11 @@ const materialQuery = orderFiles + `SELECT jsonb_build_object(
    'views',coalesce((SELECT jsonb_agg(f.key ORDER BY v.n)
      FROM unnest(ARRAY['back','left','right','top','bottom']) WITH ORDINALITY v(side,n)
      JOIN files f ON f.kind='model_view' AND f.key=j.payload->'views'->>v.side
-     WHERE j.kind='model' AND o.snapshot->'views'->>v.side=f.key),'[]')
+     WHERE j.kind='model' AND (o.snapshot->'views'->>v.side=f.key OR (j.payload->'build'->>'grid'=f.source_key AND f.view_side=v.side))),'[]')
  ) ORDER BY j.id) FROM jobs j WHERE j.oid=o.id AND
  (j.kind IN ('preview','mono','model_grid','model') OR (j.kind='video' AND s.id IS NOT NULL AND s.deleted_at IS NULL))),'[]'),
  'events',coalesce((SELECT jsonb_agg(jsonb_build_object('action',action,'created',created) ORDER BY id)
- FROM events WHERE oid=o.id AND action IN ('confirm','approve','print','finish','clear','reprint','bind-qr','ship','receive','complete')),'[]')
+ FROM events WHERE oid=o.id AND NOT obsolete AND action IN ('confirm','approve','refine','slice','print','finish','clear','reprint','bind-qr','ship','receive','complete')),'[]')
 ) FROM orders o LEFT JOIN spaces s ON s.id=o.id WHERE o.id=$1`
 
 func orderMaterials(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +98,7 @@ var materialTypes = map[string]string{
 	".mp4": "video/mp4", ".webm": "video/webm", ".ogg": "audio/ogg",
 	".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
 	".txt": "text/plain; charset=utf-8", ".json": "text/plain; charset=utf-8", ".html": "text/plain; charset=utf-8",
-	".glb": "model/gltf-binary", ".stl": "model/stl",
+	".gcode": "application/octet-stream", ".3mf": "application/octet-stream", ".glb": "model/gltf-binary", ".stl": "model/stl",
 }
 
 func materialFile(w http.ResponseWriter, r *http.Request) {

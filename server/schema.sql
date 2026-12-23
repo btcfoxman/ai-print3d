@@ -34,6 +34,19 @@ CREATE INDEX IF NOT EXISTS order_job_history ON jobs(oid,kind,id DESC);
 CREATE INDEX IF NOT EXISTS mono_for_preview ON jobs(oid,(payload->>'Preview'),id DESC) WHERE kind='mono';
 CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action text, created timestamptz default now());
 CREATE TABLE IF NOT EXISTS media(key text primary key, oid text references orders, kind text, created timestamptz default now());
+-- A production revision changes whenever a work ticket or its inputs change.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS work_rev bigint NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS obsolete boolean NOT NULL DEFAULT false;
+ALTER TABLE media ADD COLUMN IF NOT EXISTS source_key text;
+ALTER TABLE media ADD COLUMN IF NOT EXISTS view_side text;
+-- Preserve the current tile associations before any further runs replace them.
+UPDATE media m SET source_key=o.snapshot->>'grid',view_side=v.side
+ FROM orders o CROSS JOIN LATERAL jsonb_each_text(o.snapshot->'views') v(side,k)
+ WHERE m.oid=o.id AND m.kind='model_view' AND m.source_key IS NULL AND m.key=v.k AND o.snapshot->>'grid' IS NOT NULL;
+UPDATE jobs j SET payload=j.payload||jsonb_build_object('build',jsonb_build_object(
+ 'grid',o.snapshot->>'grid','directions',o.snapshot->'directions','requirements',o.snapshot->'requirements','revision',o.work_rev))
+ FROM orders o WHERE o.id=j.oid AND j.kind IN ('model_grid','model') AND NOT (j.payload ? 'build')
+ AND o.snapshot->>'preview'=j.payload->>'Preview';
 CREATE TABLE IF NOT EXISTS reservations(email text primary key, created timestamptz default now());
 ALTER TABLE reservations ADD COLUMN IF NOT EXISTS products integer[] NOT NULL DEFAULT '{1}';
 CREATE UNIQUE INDEX IF NOT EXISTS single_x2d_bed ON orders ((true)) WHERE stage IN ('printing','clear_bed');
@@ -129,7 +142,8 @@ CREATE OR REPLACE VIEW manual_job_retries AS
      AND (o.preview=j.payload->>'Preview' OR o.stage='preview')
      AND EXISTS(SELECT FROM preview_versions v WHERE v.oid=o.id AND v.key=j.payload->>'Preview')
    WHEN 'video' THEN EXISTS(SELECT FROM spaces s WHERE s.id=o.id AND s.deleted_at IS NULL)
-   ELSE j.kind IN ('model_grid','model') AND o.stage='model_failed'
-     AND o.preview=j.payload->>'Preview' AND o.preview<>''
-     AND (j.kind<>'model_grid' OR coalesce(o.snapshot->>'grid','')='')
+   ELSE j.kind IN ('model_grid','model') AND o.preview=j.payload->>'Preview' AND o.preview<>''
+     AND (j.payload->'build'->>'revision' IS NULL OR j.payload->'build'->>'revision'=o.work_rev::text)
+     AND (o.stage='model_failed' OR (o.stage IN ('review','refining','slicing','queued','quality','packing')
+        AND o.stage=j.payload->'build'->>'prior'))
  END;

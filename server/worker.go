@@ -54,6 +54,7 @@ func schedule() {
 		if e != nil {
 			log.Print("scheduler error")
 		}
+		expireWorkParts()
 		recoverStaleJobs()
 		reconcilePending()
 		time.Sleep(time.Minute)
@@ -69,7 +70,7 @@ func (j *job) claim(previews bool) error {
      SELECT FROM jobs w WHERE w.oid=q.oid AND w.kind='mono' AND w.state IN ('queued','running')
        AND w.payload->>'Preview'=q.payload->>'Preview'))
  AND (q.kind<>'model' OR NOT EXISTS(
-     SELECT FROM media m WHERE m.oid=q.oid AND m.kind='model_view' AND m.backend='pending_s3'))
+     SELECT FROM media m WHERE m.oid=q.oid AND m.kind='model_view' AND m.backend='pending_s3' AND (q.payload->'build'->>'grid'=m.source_key OR q.payload->'views'->>m.view_side=m.key OR m.source_key IS NULL)))
  ORDER BY q.id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,oid,kind,payload,external_id,retry_count`, previews).Scan(&j.ID, &j.Oid, &j.Kind, &j.Input, &j.External, &j.Retries)
 }
 func runner(previews bool) {
@@ -144,18 +145,8 @@ func (j *job) complete(key string, success bool) bool {
 		} else {
 			_, e = tx.Exec(ctx, "UPDATE orders SET stage=case when preview<>'' then 'preview' else 'paid' end WHERE id=$1 AND stage='drawing'", j.Oid)
 		}
-	case "model_grid":
-		if success {
-			e = j.saveGrid(tx, key)
-		} else {
-			_, e = tx.Exec(ctx, "UPDATE orders SET stage='model_failed',updated=now() WHERE id=$1 AND stage='modeling'", j.Oid)
-		}
-	case "model":
-		st := "model_failed"
-		if success {
-			st = "review"
-		}
-		_, e = tx.Exec(ctx, "UPDATE orders SET model=$2,stage=$3,updated=now() WHERE id=$1 AND stage='modeling'", j.Oid, key, st)
+	case "model_grid", "model":
+		e = j.publishBuild(tx, key, success)
 	case "video":
 		if success {
 			_, e = tx.Exec(ctx, "UPDATE spaces SET draft=$2 WHERE id=$1 AND deleted_at IS NULL", j.Oid, key)

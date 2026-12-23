@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +30,7 @@ func TestIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("ADMIN_TOKEN", token(32))
+	t.Setenv("MEDIA_DIR", t.TempDir())
 	cookie, principal := loginFixture(t)
 	id, k := token(14), token(32)
 	if _, err = db.Exec(ctx, "INSERT INTO orders(id,owner_hash,region,price,currency) VALUES($1,$2,'us',4999,'usd')", id, principal); err != nil {
@@ -65,17 +68,35 @@ func TestIntegration(t *testing.T) {
 	call("POST", p+"/confirm", k, `{"preview":"a","cameraConfirmed":true}`, 200)
 	call("POST", p+"/confirm", k, `{"preview":"a"}`, 409)
 	call("POST", p+"/approve", k, "{}", 409)
-	db.Exec(ctx, "UPDATE orders SET stage='review' WHERE id=$1", id)
-	for _, a := range []string{"approve", "print", "finish", "clear", "bind-qr"} {
-		call("POST", p+"/"+a, env("ADMIN_TOKEN"), "{}", 200)
+	model := token(20) + ".glb"
+	db.Exec(ctx, "UPDATE jobs SET state='done' WHERE oid=$1", id)
+	db.Exec(ctx, "INSERT INTO media(oid,kind,key) VALUES($1,'model',$2)", id, model)
+	db.Exec(ctx, "UPDATE orders SET stage='review',model=$2 WHERE id=$1", id, model)
+	rev := func(extra M) string {
+		var n int
+		if err := db.QueryRow(ctx, "SELECT work_rev FROM orders WHERE id=$1", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		extra["revision"] = n
+		b, _ := json.Marshal(extra)
+		return string(b)
 	}
-	call("POST", p+"/ship", env("ADMIN_TOKEN"), `{"tracking":"111","code":"wrong"}`, 409)
+	call("POST", p+"/approve", env("ADMIN_TOKEN"), rev(M{}), 200)
+	for _, file := range []struct{ step, ext, body string }{{"refine", "glb", string(fixtureGLB())}, {"slice", "gcode", "G1 X1 Y3 E1\n"}} {
+		var n int
+		db.QueryRow(ctx, "SELECT work_rev FROM orders WHERE id=$1", id).Scan(&n)
+		call("POST", fmt.Sprintf("/admin/orders/%s/production/%s?ext=%s&size=%d&offset=0&revision=%d", id, file.step, file.ext, len(file.body), n), env("ADMIN_TOKEN"), file.body, 200)
+	}
+	for _, a := range []string{"print", "finish", "clear", "bind-qr"} {
+		call("POST", p+"/"+a, env("ADMIN_TOKEN"), rev(M{}), 200)
+	}
+	call("POST", p+"/ship", env("ADMIN_TOKEN"), rev(M{"tracking": "111", "code": "wrong"}), 409)
 	call("POST", p+"/receive", k, "{}", 409)
 	var deliveryCode string
 	if err := db.QueryRow(ctx, "SELECT code FROM spaces WHERE id=$1", id).Scan(&deliveryCode); err != nil {
 		t.Fatal(err)
 	}
-	call("POST", p+"/ship", env("ADMIN_TOKEN"), `{"tracking":"111","code":"`+deliveryCode+`"}`, 200)
+	call("POST", p+"/ship", env("ADMIN_TOKEN"), rev(M{"tracking": "111", "code": deliveryCode}), 200)
 	call("POST", p+"/complete", k, "{}", 409)
 	call("POST", p+"/receive", "bad", "{}", 403)
 	call("POST", p+"/receive", env("ADMIN_TOKEN"), "{}", 409)

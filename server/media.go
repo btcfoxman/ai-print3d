@@ -52,7 +52,7 @@ func file(w http.ResponseWriter, r *http.Request) {
 	if kind == "video" {
 		signed = canWatch(r, id, key)
 	}
-	if !admin(r) && !signed && (kind == "ai_reference" || kind == "model" || kind == "model_grid" || kind == "model_view" || !permit(r, id, kind == "memory" || kind == "video" || kind == "intro")) {
+	if !admin(r) && !signed && (kind == "refine" || kind == "slice" || kind == "ai_reference" || kind == "model" || kind == "model_grid" || kind == "model_view" || !permit(r, id, kind == "memory" || kind == "video" || kind == "intro")) {
 		fail(w, 403, "Denied")
 		return
 	}

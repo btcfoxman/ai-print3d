@@ -134,7 +134,7 @@ func TestSpacePrivacy(t *testing.T) {
 	if d := call(order, nil, buyer, "", 200)["space"].(map[string]any); d["deleted"] != true {
 		t.Fatal("deleted flag")
 	}
-	call(order+"/ship", M{"tracking": "example", "code": code}, nil, env("ADMIN_TOKEN"), 200)
+	call(order+"/ship", M{"tracking": "example", "code": code, "revision": 0}, nil, env("ADMIN_TOKEN"), 200)
 	late := token(20) + ".mp4"
 	os.WriteFile(path(late), []byte("late job"), 0600)
 	if storeMedia(id, "video", late) {

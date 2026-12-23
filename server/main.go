@@ -181,6 +181,9 @@ func routes() http.Handler {
 	m.HandleFunc("POST /payments/webhooks/{provider}", payment)
 	m.HandleFunc("GET /orders/{id}", detail)
 	m.HandleFunc("POST /orders/{id}/{action}", change)
+	m.HandleFunc("POST /orders/{id}/retry", retryLatestModel)
+	m.HandleFunc("POST /admin/orders/{id}/redo/{step}", redoStep)
+	m.HandleFunc("POST /admin/orders/{id}/production/{step}", workUpload)
 	m.HandleFunc("POST /uploads/{id}", upload)
 	m.HandleFunc("GET /files/{key}", file)
 	m.HandleFunc("GET /downloads/{key}", spaceDownload)
@@ -306,12 +309,12 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data json.RawMessage
-	e := db.QueryRow(ctx, `SELECT jsonb_build_object('pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,
+	e := db.QueryRow(ctx, `SELECT jsonb_build_object('pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.work_rev as revision,
     (SELECT CASE WHEN model_ready THEN state END FROM jobs WHERE oid=o.id AND kind='model' ORDER BY jobs.id DESC LIMIT 1) as "modelTransfer",
     o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
     (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
     (select substr(e.action,length('duplicate-alipay:')+1) from events e where e.oid=o.id and e.action like 'duplicate-alipay:%' order by e.id desc limit 1) as duplicate,
-    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.people,o.price,o.currency,o.style,o.engraving,o.model,o.snapshot->>'grid' AS grid,o.snapshot->>'white' as white,(select count(*) from media m where m.oid=o.id and m.kind='model_view' and m.backend='s3') as synced,o.snapshot->'directions' AS directions,o.snapshot->'views' AS views,o.preview,(select state from jobs where oid=o.id and kind='mono' and payload->>'Preview'=o.preview order by jobs.id desc limit 1) as mono_state,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure,retry_count,retry_at,retry_of,model_ready,payload->>'engine' as engine,
+    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.people,o.price,o.currency,o.style,o.engraving,o.model,o.snapshot->>'grid' AS grid,o.snapshot->>'white' as white,(select count(*) from media m where m.oid=o.id and m.kind='model_view' and m.backend='s3' AND m.key=o.snapshot->'views'->>m.view_side) as synced,o.snapshot->'directions' AS directions,o.snapshot->'views' AS views,o.preview,(select state from jobs where oid=o.id and kind='mono' and payload->>'Preview'=o.preview order by jobs.id desc limit 1) as mono_state,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure,retry_count,retry_at,retry_of,model_ready,payload->>'engine' as engine,
     (select a.request_id from ai_calls a where a.job_id=jobs.id and (a.failure=jobs.failure or (strpos(jobs.failure,'content_blocked')>0 and a.operation in ('图像进度','白模进度'))) and a.failure<>'' and a.started>=now()-interval '30 days' order by a.id desc limit 1) as request_id
     from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
 	if e != nil {
@@ -322,6 +325,8 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 type actionInput struct {
+	Build                                            *buildTicket      `json:"build,omitempty"`
+	Revision                                         *int64            `json:"revision,omitempty"`
 	AIProvider                                       string            `json:"ai_provider,omitempty"`
 	Views                                            map[string]string `json:"views,omitempty"`
 	Engine                                           string            `json:"engine,omitempty"`
@@ -352,10 +357,12 @@ func change(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	b.Build = nil
 	var stage, prev, owner string
+	var revision int64
 	var draws, people int
 	var missingAddress, wxOrder bool
-	if tx.QueryRow(ctx, "SELECT stage,preview,draws,people,owner_hash,coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),coalesce(provider='wechat',false) FROM orders WHERE id=$1 FOR UPDATE", id).Scan(&stage, &prev, &draws, &people, &owner, &missingAddress, &wxOrder) != nil {
+	if tx.QueryRow(ctx, "SELECT stage,preview,draws,people,owner_hash,work_rev,coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),coalesce(provider='wechat',false) FROM orders WHERE id=$1 FOR UPDATE", id).Scan(&stage, &prev, &draws, &people, &owner, &revision, &missingAddress, &wxOrder) != nil {
 		fail(w, 404, "Not found")
 		return
 	}
@@ -531,24 +538,29 @@ func change(w http.ResponseWriter, r *http.Request) {
 			next = "completed"
 		case !admin(r):
 			e = conflict
-		case a == "retry" && stage == "model_failed":
-			next = "modeling"
-			e = queueModelStep(tx, id, prev, people)
+		case (a == "approve" || a == "print" || a == "finish" || a == "clear" || a == "reprint" || a == "bind-qr" || a == "ship") && (b.Revision == nil || *b.Revision != revision):
+			fail(w, 409, "生产版本已变化，请刷新订单后重新核对")
+			return
 		case a == "approve" && stage == "review":
-			next = "queued"
+			next = "refining"
+			var current bool
+			if tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM orders o JOIN media m ON m.key=o.model AND m.kind='model' AND m.oid=o.id WHERE o.id=$1)`, id).Scan(&current) != nil || !current {
+				e = conflict
+			}
 		case a == "print" && stage == "queued":
 			next = "printing"
 		case a == "finish" && stage == "printing":
 			next = "clear_bed"
 		case a == "clear" && stage == "clear_bed":
 			next = "quality"
-		case a == "reprint" && stage == "quality":
+		case a == "reprint" && (stage == "quality" || stage == "packing" || stage == "printing" || stage == "clear_bed"):
 			next = "queued"
+			e = invalidateFrom(tx, id, "print")
 		case a == "bind-qr" && stage == "quality" && b.Cost >= 0:
 			next = "packing"
 			code := token(12)
+			e = tx.QueryRow(ctx, "UPDATE spaces SET code=coalesce(code,$2) WHERE id=$1 RETURNING code", id, code).Scan(&code)
 			result["code"] = code
-			_, e = tx.Exec(ctx, "UPDATE spaces SET code=$2 WHERE id=$1", id, code)
 			if e == nil {
 				_, e = tx.Exec(ctx, "UPDATE orders SET cost_cents=$2 WHERE id=$1", id, b.Cost)
 			}
@@ -562,7 +574,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 			e = conflict
 		}
 		if e == nil {
-			_, e = tx.Exec(ctx, "UPDATE orders SET stage=$2,updated=now() WHERE id=$1", id, next)
+			_, e = tx.Exec(ctx, "UPDATE orders SET stage=$2,updated=now(),work_rev=work_rev+CASE WHEN $3 THEN 1 ELSE 0 END WHERE id=$1", id, next, a != "confirm")
 		}
 	}
 	if e != nil || event(tx, id, a) != nil || tx.Commit(ctx) != nil {

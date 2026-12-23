@@ -121,60 +121,13 @@ func adminModel(w http.ResponseWriter, r *http.Request) {
 
 // The approved version and selected directions stay fixed across retries.
 func queueModelStep(tx pgx.Tx, id, preview string, people int) error {
-	var snapshot struct {
-		Directions []string
-		Model      string
-		Views      map[string]string
-	}
-	err := tx.QueryRow(ctx, `SELECT coalesce(snapshot,'{}') FROM orders WHERE id=$1 AND preview=$2 FOR UPDATE`, id, preview).Scan(&snapshot)
+	var snapshot workSnapshot
+	var revision int64
+	err := tx.QueryRow(ctx, `SELECT coalesce(snapshot,'{}'),work_rev FROM orders WHERE id=$1 AND preview=$2 FOR UPDATE`, id, preview).Scan(&snapshot, &revision)
 	if err != nil {
 		return err
 	}
-	if !validDirections(snapshot.Directions) {
-		return errors.New("无效的建模视角")
-	}
-	if snapshot.Model == "" {
-		snapshot.Model = model3D
-	}
-	if !slices.Contains(modelChoices, snapshot.Model) || snapshot.Model != model3D && len(snapshot.Directions) > 0 {
-		return errors.New("无效的建模配置")
-	}
-	b := actionInput{Preview: preview, People: people, CameraConfirmed: true, Engine: snapshot.Model}
-	kind := "model"
-	if len(snapshot.Directions) > 0 {
-		if len(snapshot.Views) == 0 {
-			kind = "model_grid"
-		} else {
-			b.Views = make(map[string]string)
-			for _, side := range snapshot.Directions {
-				if key := snapshot.Views[side]; key != "" {
-					b.Views[side] = key
-				}
-			}
-			if !validViews(b.Views) {
-				return errors.New("无效的视图文件")
-			}
-		}
-	}
-	if kind == "model_grid" {
-		// A previously submitted Responses task belongs to its original account.
-		if err := tx.QueryRow(ctx, `SELECT coalesce((
-          SELECT CASE WHEN state='failed' AND external_id<>'' AND payload->>'terminal' IS DISTINCT FROM 'true'
-            THEN coalesce(payload->>'ai_provider','iapi') END FROM jobs
-          WHERE oid=$1 AND kind='model_grid' AND payload->>'Preview'=$2 AND payload->>'engine'=$3
-          ORDER BY id DESC LIMIT 1),provider) FROM model_settings WHERE singleton`, id, preview, b.Engine).Scan(&b.AIProvider); err != nil {
-			return err
-		}
-	}
-	// Poll a known task after transport or download failure. Only a confirmed
-	// terminal failure permits replacing a known ID on explicit admin retry.
-	_, err = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload,external_id,model_ready,ai_plan)
-   SELECT $1,$2,$3,coalesce(prev.external_id,''),coalesce(prev.model_ready,false),prev.ai_plan
-   FROM (VALUES (1)) seed(n) LEFT JOIN (
-      SELECT state,external_id,model_ready,ai_plan,payload FROM jobs WHERE oid=$1 AND kind=$2 AND payload->>'engine'=$4
-      AND payload->>'Preview'=$5 ORDER BY id DESC LIMIT 1
-   ) prev ON prev.state='failed' AND prev.external_id<>'' AND prev.payload->>'terminal' IS DISTINCT FROM 'true'`,
-		id, kind, b, b.Engine, preview)
+	_, err = enqueueBuild(tx, id, preview, people, snapshot, revision, "")
 	return err
 }
 
@@ -182,12 +135,12 @@ func queueModelStep(tx pgx.Tx, id, preview string, people int) error {
 // The grid's first tile is for inspection only.
 func (j *job) whiteFront() (string, error) {
 	var key string
-	err := db.QueryRow(ctx, `UPDATE orders o SET snapshot=coalesce(snapshot,'{}')||jsonb_build_object('white',m.key,'model',$3::text)
+	err := db.QueryRow(ctx, `UPDATE orders o SET snapshot=coalesce(snapshot,'{}')||jsonb_build_object('white',m.key)
  FROM jobs j JOIN media m ON m.key=j.result_key AND m.oid=j.oid AND m.kind='mono'
  WHERE o.id=$1 AND o.preview=$2 AND o.stage='modeling' AND j.oid=o.id AND j.kind='mono'
  AND j.payload->>'Preview'=o.preview AND j.state='done'
  AND (o.snapshot->>'white' IS NULL OR o.snapshot->>'white'=m.key)
- RETURNING m.key`, j.Oid, j.Input.Preview, j.Input.Engine).Scan(&key)
+ RETURNING m.key`, j.Oid, j.Input.Preview).Scan(&key)
 	if err != nil || !safeFile.MatchString(key) || !strings.HasSuffix(key, ".jpg") || restore(key) != nil {
 		return "", errors.New("所选版本的 AI 白模不可用，请先完成该版白模，再重试建模")
 	}
@@ -280,11 +233,11 @@ func (j *job) saveGrid(tx pgx.Tx, key string) error {
 	}
 	for side, tile := range j.tiles {
 		name := "ai-print3d/models/" + hash(j.Oid)[:32] + "/" + side + "-" + tile
-		if _, err := tx.Exec(ctx, `INSERT INTO media(key,oid,kind,backend,bucket,object_key) VALUES($1,$2,'model_view','pending_s3',$3,$4)`, tile, j.Oid, env("S3_CENTER_BUCKET"), name); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO media(key,oid,kind,backend,bucket,object_key,source_key,view_side) VALUES($1,$2,'model_view','pending_s3',$3,$4,$5,$6)`, tile, j.Oid, env("S3_CENTER_BUCKET"), name, key, side); err != nil {
 			return err
 		}
 	}
-	tag, err := tx.Exec(ctx, `UPDATE orders SET snapshot=snapshot||jsonb_build_object('views',$2::jsonb,'grid',$3::text),updated=now()
+	tag, err := tx.Exec(ctx, `UPDATE orders SET model='',work_rev=work_rev+1,snapshot=snapshot||jsonb_build_object('views',$2::jsonb,'grid',$3::text),updated=now()
  WHERE id=$1 AND preview=$4 AND stage='modeling'`, j.Oid, j.tiles, key, j.Input.Preview)
 	if err != nil || tag.RowsAffected() != 1 {
 		return errors.New("无法锁定六宫格")

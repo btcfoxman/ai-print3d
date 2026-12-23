@@ -37,9 +37,9 @@ func adminAIJobs(w http.ResponseWriter, r *http.Request) {
  WHEN j.kind<>'model' AND (j.kind<>'video' OR j.payload->>'AIIntro'='true') THEN coalesce(j.payload->>'ai_provider','iapi') END AS provider,
  calls.count,calls.request_id,
  CASE WHEN $1>0 THEN j.ai_plan END AS plan,
- CASE WHEN $1>0 AND j.kind='model' THEN o.snapshot->'requirements' END AS requirements,
- CASE WHEN j.kind='model' THEN o.snapshot->'directions' END AS directions
- FROM page JOIN jobs j USING(id) LEFT JOIN orders o ON o.id=j.oid
+ CASE WHEN $1>0 AND j.kind='model' THEN j.payload->'build'->'requirements' END AS requirements,
+ CASE WHEN j.kind='model' THEN j.payload->'build'->'directions' END AS directions
+ FROM page JOIN jobs j USING(id)
  LEFT JOIN LATERAL (
  SELECT count(*) AS count,(array_agg(a.model ORDER BY a.id) FILTER(WHERE a.model<>'' AND a.operation NOT IN ('文本','正面检查')))[1] AS model,
  (array_agg(a.request_id ORDER BY (a.failure<>'') DESC,a.id DESC) FILTER(WHERE a.request_id<>''))[1] AS request_id

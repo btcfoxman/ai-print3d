@@ -1,0 +1,158 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestReplaceProductionOutputs(t *testing.T) {
+	checkoutDatabase(t)
+	t.Setenv("MEDIA_DIR", t.TempDir())
+	t.Setenv("S3_CENTER_BUCKET", "assets")
+	t.Setenv("S3_CENTER_API", "https://storage.example")
+	t.Setenv("S3_CENTER_TOKEN", "fixture")
+	id, preview, white, model, grid := token(14), token(20)+".jpg", token(20)+".jpg", token(20)+".glb", token(20)+".jpg"
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := M{"preview": preview, "white": white, "grid": grid, "views": M{}, "directions": []string{}, "model": model3D}
+	exec("INSERT INTO orders(id,owner_hash,region,currency,price,stage,preview,model,snapshot) VALUES($1,'customer','cn','cny',8900,'review',$2,$3,$4)", id, preview, model, snap)
+	exec("INSERT INTO spaces(id,manager_hash,code) VALUES($1,'customer','keep')", id)
+	exec("INSERT INTO media(oid,kind,key) VALUES($1,'model',$2),($1,'mono',$3),($1,'model_grid',$4)", id, model, white, grid)
+	exec("INSERT INTO jobs(oid,kind,state,result_key,payload) VALUES($1,'mono','done',$2,$3)", id, white, actionInput{Preview: preview})
+	h := routes()
+	root := "/admin/orders/" + id
+	get := func() M {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", root+"/materials", nil)
+		r.Header.Set("Authorization", "Bearer "+env("ADMIN_TOKEN"))
+		h.ServeHTTP(w, r)
+		var body M
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		return body
+	}
+	post := func(url string, b []byte, admin bool, status int) M {
+		t.Helper()
+		r := httptest.NewRequest("POST", url, bytes.NewReader(b))
+		if admin {
+			r.Header.Set("Authorization", "Bearer "+env("ADMIN_TOKEN"))
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatal(url, w.Code, status, w.Body.String())
+		}
+		var v M
+		json.Unmarshal(w.Body.Bytes(), &v)
+		return v
+	}
+	action := func(a string, status int) {
+		t.Helper()
+		raw, _ := json.Marshal(M{"revision": get()["revision"]})
+		url := "/orders/" + id + "/" + a
+		if a == "model" || a == "model_grid" {
+			url = root + "/redo/" + a
+		}
+		post(url, raw, true, status)
+	}
+	upload := func(step, ext string, raw []byte, status int) string {
+		t.Helper()
+		url := fmt.Sprintf("%s/production/%s?revision=%.0f&size=%d&ext=%s&offset=", root, step, get()["revision"], len(raw), ext)
+		if status != 200 {
+			return field(post(url+"0", raw, true, status), "key")
+		}
+		chunk := post(url+"0", raw[:3], true, 200)
+		return field(post(url+"3&upload="+field(chunk, "upload"), raw[3:], true, status), "key")
+	}
+	check := func(stage string, keys ...string) {
+		t.Helper()
+		d := get()
+		if d["stage"] != stage {
+			t.Fatal("wrong stage", d["stage"], stage)
+		}
+		for i, k := range keys {
+			if field(d, []string{"model", "refined", "slice"}[i]) != k {
+				t.Fatal("wrong current output", i)
+			}
+		}
+	}
+	post(root+"/redo/model", []byte("{}"), false, 403)
+	action("approve", 200)
+	action("print", 409)
+	upload("slice", "gcode", []byte("G1 X1"), 409)
+	fine := upload("refine", "glb", fixtureGLB(), 200)
+	toolpath := upload("slice", "gcode", []byte("G1 X1 E1"), 200)
+	stale, _ := json.Marshal(M{"revision": get()["revision"]})
+	check("queued", model, fine, toolpath)
+	upload("refine", "glb", []byte("short"), 422)
+	check("queued", model, fine, toolpath)
+	action("print", 200)
+	action("model", 409)
+	action("finish", 200)
+	action("clear", 200)
+	action("bind-qr", 200)
+	action("reprint", 200)
+	check("queued", model, fine, toolpath)
+	post("/orders/"+id+"/print", stale, true, 409)
+	newer := upload("slice", "gcode", []byte("G1 X2 E1"), 200)
+	check("queued", model, fine, newer)
+	next := upload("refine", "glb", fixtureGLB(), 200)
+	check("slicing", model, next, "")
+	action("print", 409)
+	exec("UPDATE model_settings SET directions='{}',engine='tripo-p2'")
+	action("model", 200)
+	action("model", 409)
+	claim := func(kind string) job {
+		t.Helper()
+		var j job
+		if e := j.claim(false); e != nil || j.Kind != kind || j.External != "" {
+			t.Fatal("unexpected job", e, j.Kind)
+		}
+		return j
+	}
+	j := claim("model")
+	if j.Input.Engine != "tripo-p2" || !j.complete("", false) {
+		t.Fatal("fresh settings or failed restoration")
+	}
+	check("slicing", model, next, "")
+	action("model", 200)
+	j = claim("model")
+	replacement := token(20) + ".glb"
+	exec("INSERT INTO media(oid,key,kind) VALUES($1,$2,'model')", id, replacement)
+	if !j.complete(replacement, true) {
+		t.Fatal("new model")
+	}
+	check("review", replacement, "", "")
+	action("print", 409)
+	exec("UPDATE model_settings SET directions='{left,back}',engine='sd3d-3.0'")
+	action("model_grid", 200)
+	j = claim("model_grid")
+	j.tiles = map[string]string{}
+	for _, s := range gridOrder {
+		j.tiles[s] = token(20) + ".jpg"
+	}
+	if !j.complete(token(20)+".jpg", true) {
+		t.Fatal("new grid")
+	}
+	check("modeling", "", "", "")
+	exec("UPDATE media SET backend='s3' WHERE kind='model_view'")
+	n := claim("model")
+	if n.Input.Views["left"] != j.tiles["left"] || len(n.Input.Views) != 2 || n.Input.Preview != preview {
+		t.Fatal("stale views")
+	}
+	var valid bool
+	if err := db.QueryRow(ctx, `SELECT code='keep' AND (SELECT count(*) FROM media WHERE oid=$1 AND kind='slice')=2 AND NOT EXISTS(SELECT FROM events WHERE oid=$1 AND action IN ('approve','print','bind-qr') AND NOT obsolete) FROM spaces WHERE id=$1`, id).Scan(&valid); err != nil || !valid {
+		t.Fatal("history or QR", err)
+	}
+	exec("UPDATE orders SET stage='shipped' WHERE id=$1", id)
+	action("reprint", 409)
+	action("model_grid", 409)
+}

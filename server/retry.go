@@ -87,7 +87,7 @@ func (j *job) deferRetry(tx pgx.Tx) (bool, error) {
 // Bound recovery after worker crashes too. Without a checkpoint there is no
 // safe way to decide whether the interrupted submission was accepted.
 func recoverStaleJobs() {
-	rows, err := db.Query(ctx, `SELECT id,oid,kind,external_id,retry_count FROM jobs
+	rows, err := db.Query(ctx, `SELECT id,oid,kind,external_id,retry_count,payload FROM jobs
    WHERE state='running' AND updated<now()-interval '30 minutes'
      AND kind IN ('preview','mono','model_grid','model','video') ORDER BY id LIMIT 100`)
 	if err != nil {
@@ -95,7 +95,7 @@ func recoverStaleJobs() {
 	}
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (job, error) {
 		var j job
-		err := row.Scan(&j.ID, &j.Oid, &j.Kind, &j.External, &j.Retries)
+		err := row.Scan(&j.ID, &j.Oid, &j.Kind, &j.External, &j.Retries, &j.Input)
 		return j, err
 	})
 	if err != nil {
@@ -107,6 +107,21 @@ func recoverStaleJobs() {
 		j.Failure = "任务执行超时，请核对上游受理状态"
 		j.complete("", false)
 	}
+}
+
+// The order list uses the same eligibility and checkpoint rules as the materials dialog.
+func retryLatestModel(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
+		return
+	}
+	var id int64
+	if db.QueryRow(r.Context(), `SELECT j.id FROM manual_job_retries j JOIN orders o ON j.oid=o.id WHERE o.id=$1 AND o.stage='model_failed' AND j.kind IN ('model_grid','model') ORDER BY j.id DESC LIMIT 1`, r.PathValue("id")).Scan(&id) != nil {
+		fail(w, 409, "没有可恢复的建模任务，请刷新物料")
+		return
+	}
+	r.SetPathValue("job", strconv.FormatInt(id, 10))
+	retryJob(w, r)
 }
 
 // Manual retries are single attempts with a new audit record. They never
