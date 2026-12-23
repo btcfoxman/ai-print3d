@@ -22,15 +22,24 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist/edge-agent,dist/server
           Copy-Item -LiteralPath server/products.json,server/fonts -Destination dist/server -Recurse
-          foreach ($file in 'requirements.txt','node.example.json','Install.ps1','Start.cmd','workshop.py','prepare.py') {
+          foreach ($file in 'requirements.txt','node.example.json','Install.cmd','Start.cmd','workshop.py','prepare.py') {
             Copy-Item -LiteralPath "edge-agent/$file" -Destination dist/edge-agent
           }
           Copy-Item -LiteralPath docs/workstation.md -Destination dist/README.md
           python -m pip download --only-binary=:all: --dest dist/edge-agent/wheels -r edge-agent/requirements.txt
           if ($LASTEXITCODE) { throw 'Missing Windows wheels' }
-          python -m pip install --no-index --find-links dist/edge-agent/wheels -r edge-agent/requirements.txt
-          if ($LASTEXITCODE) { throw 'Installation failed' }
-          python -X utf8 -m unittest discover -s edge-agent -v
+          $package = Join-Path $env:RUNNER_TEMP 'Print3D test package'
+          Copy-Item -LiteralPath dist -Destination $package -Recurse
+          $agent = Join-Path $package 'edge-agent'
+          $installer = Join-Path $agent 'Install.cmd'
+          $config = Join-Path $agent 'node.json'
+          & $installer --no-pause
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $config)) { throw 'Offline installation failed' }
+          Set-Content -LiteralPath $config -Value '{"token":"fixture"}'
+          $before = (Get-FileHash -LiteralPath $config).Hash
+          & $installer --no-pause
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $config).Hash -ne $before) { throw 'Reinstall did not preserve node.json' }
+          & "$agent\.venv\Scripts\python.exe" -X utf8 -m unittest discover -s edge-agent -v
       - uses: actions/upload-artifact@v6
         with:
           name: Print3D-Windows-x64

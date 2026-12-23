@@ -3,7 +3,7 @@
 ## 安装与配对
 
 1. 在 Windows x64 工作站安装 Python 3.12 x64（含 py 启动器）和拓竹 Studio。下载 GitHub Actions 的 Package Windows workshop 对应版本的 Print3D-Windows-x64 压缩包，在仅操作员可读写的目录完整解压，保留 server 与 edge-agent 的相对位置。
-2. 进入 `edge-agent` 文件夹。在 PowerShell 执行 `.\Install.ps1`。脚本用包内的 wheels 安装独立环境，已有 node.json 会保留。
+2. 进入 `edge-agent` 文件夹，双击 `Install.cmd`，或在 PowerShell 中运行 `.\Install.cmd`。安装程序用包内的 wheels 创建独立环境，重复安装会保留 `node.json`。看到 `Installation complete` 后再配置节点。旧包若提示 `Install.ps1` 未签名，可将新版 `Install.cmd` 复制到旧包的 `edge-agent` 目录运行，无需更改 PowerShell 执行策略。
 3. 在站点「AI 设置 → 生产 PC 节点」生成并复制节点令牌，填入本机 `node.json` 的 `token`。它独立于管理令牌，重置会立即使旧令牌失效。更换节点前取消未完成派单。
 4. 填写 `ai`（含 /v1 的兼容服务地址）、`model` 和 `ai_key`。只允许 HTTPS 或本机回环 HTTP。节点向 /chat/completions 发送网格统计、目标高度和管理员提示词。不要在提示词中写入顾客信息。订单文件和刻字在工作站处理。请勿上传配置或分享密钥。
 5. 在 `studio` 填写实际可执行文件路径。`machine`、`process`、`filament` 分别指向已在本机验证过的 X2D、工艺、耗材完整 JSON 预设，使用绝对路径和正斜杠。先用样件按 [Studio 命令行说明](https://github.com/bambulab/BambuStudio/wiki/Command-Line-Usage) 确认该版本能导出含单盘 G-code 的 3MF。仅含继承项的配置可能无法独立使用。
