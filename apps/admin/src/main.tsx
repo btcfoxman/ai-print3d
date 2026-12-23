@@ -205,12 +205,15 @@ function ModelSettings({
     configured: boolean;
     directions: string[];
     requirements: Requirements;
+    profiles: Record<string, Requirements>;
   }>();
   const [needs, change] = useState<Requirements>({
-    quality: "ultra",
+    geometry_quality: "detailed",
+    texture_quality: "detailed",
     smoothness: "smooth",
     texture: false,
   });
+  const [engine, selectEngine] = useState("sd3d-3.0");
   const [directions, choose] = useState<string[]>([]);
   const [busy, lock] = useState(false);
   const [message, say] = useState("");
@@ -220,6 +223,7 @@ function ModelSettings({
       .then((data) => {
         setSaved(data);
         choose(data.directions);
+        selectEngine(data.model);
         change(data.requirements);
       })
       .catch(() => say("无法读取建模设置"));
@@ -228,7 +232,11 @@ function ModelSettings({
     lock(true);
     say("正在检查建模权限…");
     try {
-      const r = await api("admin/model", { directions, requirements: needs });
+      const r = await api("admin/model", {
+        model: engine,
+        directions,
+        requirements: needs,
+      });
       setSaved(await r.json());
       say("已验证权限并保存，仅对之后确认的造型生效。");
     } catch (e) {
@@ -255,56 +263,84 @@ function ModelSettings({
             <p>
               {saved.base} · {saved.model} · GLB
             </p>
-            <p>
-              正面始终使用确认版本的白模原图。勾选任一方向，AI
-              仅生成一张六宫格，系统切分后将六张小图保存至
-              S3。正面小图仅供检查。
-            </p>
-            <fieldset className="angles" disabled={busy}>
-              <legend>建模视角 · 正面必选</legend>
-              <button
-                type="button"
-                onClick={() => choose(Object.keys(viewLabels))}
-              >
-                全部六视图
-              </button>
-              {Object.entries(viewLabels).map(([side, title]) => (
-                <label key={side}>
-                  <input
-                    type="checkbox"
-                    checked={directions.includes(side)}
-                    onChange={(e) => {
-                      choose(
-                        e.target.checked
-                          ? [...directions, side]
-                          : directions.filter((d) => d !== side),
-                      );
-                      say("");
-                    }}
-                  />
-                  {title}
-                </label>
-              ))}
+            <fieldset className="ai-params" disabled={busy}>
+              <label>
+                建模模型
+                <select
+                  value={engine}
+                  onChange={(e) => {
+                    const k = e.target.value;
+                    selectEngine(k);
+                    change(saved.profiles[k]);
+                    say("");
+                    choose(
+                      k === "sd3d-3.0"
+                        ? saved.model === k
+                          ? saved.directions
+                          : Object.keys(viewLabels)
+                        : [],
+                    );
+                  }}
+                >
+                  {Object.keys(saved.profiles).map((k) => (
+                    <option key={k}>{k}</option>
+                  ))}
+                </select>
+              </label>
             </fieldset>
-            <h3>
-              制作要求 <span className="tag amber">未下发</span>
-            </h3>
+            {engine === "sd3d-3.0" ? (
+              <>
+                <p>
+                  正面始终使用确认版本的白模原图。勾选任一方向，AI
+                  仅生成一张六宫格，系统切分后将六张小图保存至
+                  S3。正面小图仅供检查。
+                </p>
+                <fieldset className="angles" disabled={busy}>
+                  <legend>建模视角 · 正面必选</legend>
+                  <button
+                    type="button"
+                    onClick={() => choose(Object.keys(viewLabels))}
+                  >
+                    全部六视图
+                  </button>
+                  {Object.entries(viewLabels).map(([side, title]) => (
+                    <label key={side}>
+                      <input
+                        type="checkbox"
+                        checked={directions.includes(side)}
+                        onChange={(e) => {
+                          choose(
+                            e.target.checked
+                              ? [...directions, side]
+                              : directions.filter((d) => d !== side),
+                          );
+                          say("");
+                        }}
+                      />
+                      {title}
+                    </label>
+                  ))}
+                </fieldset>
+              </>
+            ) : (
+              <p>该模型使用确认版白模原图，仅支持单图。</p>
+            )}
+            <h3>建模参数</h3>
             <p>
-              AIID
-              当前只接受模型和视图，以下要求仅随订单保存，不会改变上游生成结果。
+              每个模型单独保存参数。上游按模型能力处理，不支持的参数可能被忽略。
             </p>
             <fieldset className="ai-params" disabled={busy}>
               <label>
                 模型精度
                 <select
-                  value={needs.quality}
+                  value={needs.geometry_quality}
                   onChange={(e) =>
-                    change({ ...needs, quality: e.target.value })
+                    change({ ...needs, geometry_quality: e.target.value })
                   }
                 >
-                  <option value="medium">中等</option>
-                  <option value="high">高</option>
-                  <option value="ultra">超高</option>
+                  <option value="low">低</option>
+                  <option value="standard">标准</option>
+                  <option value="detailed">超高</option>
                 </select>
               </label>
               <label>
@@ -316,7 +352,7 @@ function ModelSettings({
                   }
                 >
                   <option value="smooth">平滑</option>
-                  <option value="sharp">锐利</option>
+                  <option value="micro">微细节</option>
                 </select>
               </label>
               <label>
@@ -329,6 +365,19 @@ function ModelSettings({
                 >
                   <option value="false">关闭</option>
                   <option value="true">开启</option>
+                </select>
+              </label>
+              <label>
+                纹理精度
+                <select
+                  disabled={!needs.texture}
+                  value={needs.texture_quality}
+                  onChange={(e) =>
+                    change({ ...needs, texture_quality: e.target.value })
+                  }
+                >
+                  <option value="standard">标准</option>
+                  <option value="detailed">精细</option>
                 </select>
               </label>
             </fieldset>

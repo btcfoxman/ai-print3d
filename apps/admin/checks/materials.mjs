@@ -76,7 +76,8 @@ try {
     let details = structuredClone(history),
       requests = 0;
     const requirements = {
-      quality: "ultra",
+      geometry_quality: "detailed",
+      texture_quality: "detailed",
       smoothness: "smooth",
       texture: false,
     };
@@ -170,6 +171,7 @@ try {
         return r.fulfill({
           json: {
             configured: true,
+            profiles: { "sd3d-3.0": requirements, "tripo-p2": requirements },
             model: "sd3d-3.0",
             base: "https://api.aiid.edu.kg",
             directions: ["back", "left", "right", "top", "bottom"],
@@ -391,7 +393,7 @@ try {
         .getByRole("link", { name: "AI 设置" })
         .click();
       await page.getByText("3D 建模 · 6 视图").waitFor();
-      assert.equal(await page.getByLabel("模型精度").inputValue(), "ultra");
+      assert.equal(await page.getByLabel("模型精度").inputValue(), "detailed");
       await page.screenshot({ path: dir + "/settings-" + width + ".png" });
       await page
         .getByRole("navigation", { name: "生成环节" })

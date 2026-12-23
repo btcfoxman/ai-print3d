@@ -88,7 +88,7 @@ func TestModelDownloadRecovery(t *testing.T) {
 				}
 				return w.Result(), nil
 			})}
-			key, err := downloadGLB(0, "https://files.example/result?sig=private")
+			key, err := downloadGLB(0, "https://files.example/result?sig=private", model3D)
 			if mode == "resume" {
 				got, readErr := os.ReadFile(path(key))
 				if err != nil || readErr != nil || attempts != 2 || !bytes.Equal(got, blob) {
@@ -255,27 +255,36 @@ func TestWhiteModelViews(t *testing.T) {
 						t.Fatal("unexpected image call")
 					}
 				} else {
+					if r.URL.Path == multiviewEndpoint && r.Header.Get("Authorization") == "" {
+						body, _ := io.ReadAll(r.Body)
+						if string(body) != "{}" {
+							t.Fatal("unexpected probe payload")
+						}
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusUnauthorized)
+						return w.Result(), nil
+					}
 					if r.URL.Host != "api.aiid.edu.kg" || r.Header.Get("Authorization") != "Bearer mock-3d" {
 						t.Fatal("model credential")
 					}
 					switch r.URL.Path {
 					case "/v1/models":
 						send(w, M{"data": []M{{"id": "sd3d-3.0"}}})
-					case "/v3/generation/image-to-model":
+					case modelEndpoint, multiviewEndpoint:
 						modelsSubmitted++
 						b := decodePay(r.Body)
-						if r.Method != "POST" || len(b) != 2 || b["model"] != "sd3d-3.0" {
+						if r.Method != "POST" || len(b) != 6 || b["model"] != model3D || b["geometry_quality"] != "detailed" || b["texture_quality"] != "detailed" || b["texture"] != (len(directions) == 2) || b["smoothness"] != map[bool]string{true: "micro", false: "smooth"}[len(directions) == 2] {
 							t.Fatal("model body")
 						}
 						front, _ := b["input"].(string)
 						if len(directions) > 0 {
-							views, ok := b["input"].(map[string]any)
-							if !ok || len(views) != len(directions)+1 {
-								t.Fatal("view count")
+							views, ok := b["inputs"].([]any)
+							if !ok || r.URL.Path != multiviewEndpoint || len(views) != len(directions)+1 {
+								t.Fatal("view count or endpoint")
 							}
-							front = field(views, "front")
-							for _, d := range directions {
-								if !strings.Contains(field(views, d), "/"+d+"-") {
+							front = field(views[0].(map[string]any), "front")
+							for i, d := range directions {
+								if !strings.Contains(field(views[i+1].(map[string]any), d), "/"+d+"-") {
 									t.Fatal("wrong side", d)
 								}
 							}
@@ -303,14 +312,20 @@ func TestWhiteModelViews(t *testing.T) {
 			})}
 			post("/admin/model", M{"directions": directions}, false, 403)
 			post("/admin/model", M{"directions": []string{"front"}}, true, 400)
-			post("/admin/model", M{"directions": directions}, true, 200)
+			post("/admin/model", M{"model": "tripo-p2", "directions": []string{"left"}}, true, 400)
+			post("/admin/model", M{"directions": directions, "requirements": M{"geometry_quality": "bad"}}, true, 400)
+			settings := M{"directions": directions}
+			if len(directions) == 2 {
+				settings["requirements"] = M{"geometry_quality": "detailed", "texture_quality": "detailed", "smoothness": "micro", "texture": true}
+			}
+			post("/admin/model", settings, true, 200)
 			post("/orders/"+id+"/confirm", M{"preview": preview, "cameraConfirmed": true, "views": M{"front": "https://foreign.example"}}, false, 200)
 			var j job
 			if !errors.Is(j.claim(false), pgx.ErrNoRows) {
 				t.Fatal("started before white ready")
 			}
 			exec("UPDATE jobs SET state='done',result_key=$1 WHERE kind='mono'", white)
-			exec("UPDATE model_settings SET directions='{}'")
+			exec("UPDATE model_settings SET directions='{}',models3d='{}',engine='tripo-p2'")
 			claim := func(kind string) job {
 				t.Helper()
 				var next job
@@ -384,6 +399,28 @@ func TestWhiteModelViews(t *testing.T) {
 				t.Fatal("review or log redaction")
 			}
 		})
+	}
+}
+
+func TestModelParameters(t *testing.T) {
+	for _, engine := range modelChoices {
+		b := modelBody(engine, defaultRequirements, map[string]string{"front": "url"})
+		if b["model"] != engine || b["input"] != "url" || b["inputs"] != nil || b["texture"] != false || b["geometry_quality"] != "detailed" || b["smoothness"] != "smooth" {
+			t.Fatal(b)
+		}
+	}
+	orig := aiClient
+	defer func() { aiClient = orig }()
+	for _, status := range []int{200, 404, 502} {
+		aiClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(status)
+			return w.Result(), nil
+		})}
+		if ok, err := supportsModelOptions(); ok || (err != nil) != (status == 502) {
+			t.Fatal("wrong capability", status, err)
+		}
 	}
 }
 

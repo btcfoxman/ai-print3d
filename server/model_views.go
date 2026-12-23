@@ -25,22 +25,51 @@ func validDirections(directions []string) bool {
 	return true
 }
 
+var modelChoices = []string{model3D, "tripo-p2", "tripo-v3.1", "hyper-rodin-2.5"}
+var defaultRequirements = printRequirements{Quality: "detailed", TextureQuality: "detailed", Smoothness: "smooth", Texture: false}
+
+type modelDefaults struct {
+	Engine     string
+	Directions []string
+	Profiles   map[string]printRequirements
+}
+
+func (cfg modelDefaults) selected() printRequirements {
+	if p, ok := cfg.Profiles[cfg.Engine]; ok {
+		return p
+	}
+	return defaultRequirements
+}
+
+const modelDefaultsSQL = "SELECT engine,directions,models3d FROM model_settings WHERE singleton"
+
 func adminModel(w http.ResponseWriter, r *http.Request) {
 	if !admin(r) {
 		fail(w, 403, "Denied")
 		return
 	}
-	var cfg struct {
-		Directions   []string
-		Requirements *printRequirements
-	}
+	var cfg modelDefaults
+	w.Header().Set("Cache-Control", "private, no-store")
 	key := env("AIID_KEY")
 	if r.Method == "POST" {
-		if !input(w, r, &cfg) {
+		var in struct {
+			Model        string
+			Directions   []string
+			Requirements *printRequirements
+		}
+		if !input(w, r, &in) {
 			return
 		}
-		if cfg.Requirements != nil && !cfg.Requirements.valid() {
-			fail(w, 400, "无效的制作要求")
+		if in.Model == "" {
+			in.Model = model3D
+		}
+		cfg.Engine, cfg.Directions = in.Model, in.Directions
+		if !slices.Contains(modelChoices, cfg.Engine) || cfg.Engine != model3D && len(cfg.Directions) > 0 {
+			fail(w, 400, "仅 sd3d-3.0 支持多视图")
+			return
+		}
+		if in.Requirements != nil && !in.Requirements.valid() {
+			fail(w, 400, "无效的模型参数")
 			return
 		}
 		if cfg.Directions == nil || !validDirections(cfg.Directions) {
@@ -63,31 +92,38 @@ func adminModel(w http.ResponseWriter, r *http.Request) {
 		}
 		found := false
 		for _, m := range list.Data {
-			if m.ID == model3D {
+			if m.ID == cfg.Engine {
 				found = true
 				break
 			}
 		}
 		if !found {
-			fail(w, 409, "当前密钥未开通 "+model3D)
+			fail(w, 409, "当前密钥未开通 "+cfg.Engine)
 			return
 		}
-		if _, err := db.Exec(ctx, "UPDATE model_settings SET directions=$1,requirements=coalesce($2::jsonb,requirements) WHERE singleton", cfg.Directions, cfg.Requirements); err != nil {
+		if _, err := db.Exec(ctx, `UPDATE model_settings SET engine=$1,directions=$2,
+ models3d=CASE WHEN $3::jsonb IS NULL THEN models3d ELSE jsonb_set(models3d,ARRAY[$1::text],$3::jsonb) END WHERE singleton`, cfg.Engine, cfg.Directions, in.Requirements); err != nil {
 			fail(w, 503, "保存失败")
 			return
 		}
 	}
-	if db.QueryRow(ctx, "SELECT directions,requirements FROM model_settings WHERE singleton").Scan(&cfg.Directions, &cfg.Requirements) != nil {
+	if db.QueryRow(ctx, modelDefaultsSQL).Scan(&cfg.Engine, &cfg.Directions, &cfg.Profiles) != nil {
 		fail(w, 503, "读取失败")
 		return
 	}
-	send(w, M{"directions": cfg.Directions, "requirements": cfg.Requirements, "model": model3D, "base": aiidOrigin, "configured": key != ""})
+	for _, engine := range modelChoices {
+		if _, ok := cfg.Profiles[engine]; !ok {
+			cfg.Profiles[engine] = defaultRequirements
+		}
+	}
+	send(w, M{"directions": cfg.Directions, "requirements": cfg.selected(), "model": cfg.Engine, "profiles": cfg.Profiles, "base": aiidOrigin, "configured": key != ""})
 }
 
 // The approved version and selected directions stay fixed across retries.
 func queueModelStep(tx pgx.Tx, id, preview string, people int) error {
 	var snapshot struct {
 		Directions []string
+		Model      string
 		Views      map[string]string
 	}
 	err := tx.QueryRow(ctx, `SELECT coalesce(snapshot,'{}') FROM orders WHERE id=$1 AND preview=$2 FOR UPDATE`, id, preview).Scan(&snapshot)
@@ -97,7 +133,13 @@ func queueModelStep(tx pgx.Tx, id, preview string, people int) error {
 	if !validDirections(snapshot.Directions) {
 		return errors.New("无效的建模视角")
 	}
-	b := actionInput{Preview: preview, People: people, CameraConfirmed: true, Engine: model3D}
+	if snapshot.Model == "" {
+		snapshot.Model = model3D
+	}
+	if !slices.Contains(modelChoices, snapshot.Model) || snapshot.Model != model3D && len(snapshot.Directions) > 0 {
+		return errors.New("无效的建模配置")
+	}
+	b := actionInput{Preview: preview, People: people, CameraConfirmed: true, Engine: snapshot.Model}
 	kind := "model"
 	if len(snapshot.Directions) > 0 {
 		if len(snapshot.Views) == 0 {
@@ -120,7 +162,7 @@ func queueModelStep(tx pgx.Tx, id, preview string, people int) error {
           SELECT CASE WHEN state='failed' AND external_id<>'' AND payload->>'terminal' IS DISTINCT FROM 'true'
             THEN coalesce(payload->>'ai_provider','iapi') END FROM jobs
           WHERE oid=$1 AND kind='model_grid' AND payload->>'Preview'=$2 AND payload->>'engine'=$3
-          ORDER BY id DESC LIMIT 1),provider) FROM model_settings WHERE singleton`, id, preview, model3D).Scan(&b.AIProvider); err != nil {
+          ORDER BY id DESC LIMIT 1),provider) FROM model_settings WHERE singleton`, id, preview, b.Engine).Scan(&b.AIProvider); err != nil {
 			return err
 		}
 	}
@@ -132,7 +174,7 @@ func queueModelStep(tx pgx.Tx, id, preview string, people int) error {
       SELECT state,external_id,model_ready,ai_plan,payload FROM jobs WHERE oid=$1 AND kind=$2 AND payload->>'engine'=$4
       AND payload->>'Preview'=$5 ORDER BY id DESC LIMIT 1
    ) prev ON prev.state='failed' AND prev.external_id<>'' AND prev.payload->>'terminal' IS DISTINCT FROM 'true'`,
-		id, kind, b, model3D, preview)
+		id, kind, b, b.Engine, preview)
 	return err
 }
 
@@ -145,7 +187,7 @@ func (j *job) whiteFront() (string, error) {
  WHERE o.id=$1 AND o.preview=$2 AND o.stage='modeling' AND j.oid=o.id AND j.kind='mono'
  AND j.payload->>'Preview'=o.preview AND j.state='done'
  AND (o.snapshot->>'white' IS NULL OR o.snapshot->>'white'=m.key)
- RETURNING m.key`, j.Oid, j.Input.Preview, model3D).Scan(&key)
+ RETURNING m.key`, j.Oid, j.Input.Preview, j.Input.Engine).Scan(&key)
 	if err != nil || !safeFile.MatchString(key) || !strings.HasSuffix(key, ".jpg") || restore(key) != nil {
 		return "", errors.New("所选版本的 AI 白模不可用，请先完成该版白模，再重试建模")
 	}

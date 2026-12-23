@@ -25,7 +25,8 @@ export type Tools = {
   asset: (p: string, name: string) => Promise<boolean>;
 };
 export type Requirements = {
-  quality: string;
+  geometry_quality: string;
+  texture_quality: string;
   smoothness: string;
   texture: boolean;
 };
@@ -140,10 +141,18 @@ export function Snapshot({
           )}
           {req ? (
             <p>
-              制作要求（未下发） · 精度
-              {{ medium: "中等", high: "高", ultra: "超高" }[req.quality]} ·{" "}
-              {req.smoothness === "smooth" ? "平滑" : "锐利"} · 纹理
-              {req.texture ? "开启" : "关闭"}
+              确认版参数 · 精度
+              {
+                { low: "低", standard: "标准", detailed: "超高" }[
+                  req.geometry_quality
+                ]
+              }{" "}
+              · {req.smoothness === "smooth" ? "平滑" : "微细节"} · 纹理
+              {req.texture
+                ? req.texture_quality === "detailed"
+                  ? "精细"
+                  : "标准"
+                : "关闭"}
             </p>
           ) : (
             <p>未记录精度、平滑及纹理要求。</p>
@@ -410,6 +419,11 @@ export function AIStudio({
   const kind = Object.hasOwn(labels, section) ? section : "preview";
   const [config, set] = useState<Presets | null>();
   const task = useTask(api, id);
+  useEffect(() => {
+    document
+      .querySelector(".ai-side [aria-current]")
+      ?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [kind]);
   useEffect(() => {
     const c = new AbortController();
     api("admin/ai/presets", undefined, c.signal)

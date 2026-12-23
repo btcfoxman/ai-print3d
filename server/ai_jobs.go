@@ -33,7 +33,7 @@ func adminAIJobs(w http.ResponseWriter, r *http.Request) {
  SELECT jsonb_build_object('total',(SELECT count(*) FROM matched),'records',coalesce(jsonb_agg(t ORDER BY t.id DESC),'[]')) FROM (
  SELECT j.id,j.oid,j.kind,j.state,j.updated,j.created,j.failure,j.retry_count,j.retry_at,j.retry_of,j.model_ready,j.credits,
  CASE WHEN j.kind='model' THEN coalesce(j.payload->>'engine','hy-3d-3.6') ELSE coalesce(j.ai_plan->j.kind->>'model',calls.model) END AS model,
- CASE WHEN j.kind='model' AND j.payload->>'engine'='sd3d-3.0' THEN 'aiid'
+ CASE WHEN j.kind='model' AND j.payload->>'engine' IS NOT NULL THEN 'aiid'
  WHEN j.kind<>'model' AND (j.kind<>'video' OR j.payload->>'AIIntro'='true') THEN coalesce(j.payload->>'ai_provider','iapi') END AS provider,
  calls.count,calls.request_id,
  CASE WHEN $1>0 THEN j.ai_plan END AS plan,

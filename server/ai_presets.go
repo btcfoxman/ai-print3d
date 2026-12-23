@@ -10,13 +10,14 @@ import (
 )
 
 type printRequirements struct {
-	Quality    string `json:"quality"`
-	Smoothness string `json:"smoothness"`
-	Texture    bool   `json:"texture"`
+	Quality        string `json:"geometry_quality"`
+	TextureQuality string `json:"texture_quality"`
+	Smoothness     string `json:"smoothness"`
+	Texture        bool   `json:"texture"`
 }
 
 func (p printRequirements) valid() bool {
-	return slices.Contains([]string{"medium", "high", "ultra"}, p.Quality) && slices.Contains([]string{"smooth", "sharp"}, p.Smoothness)
+	return slices.Contains([]string{"low", "standard", "detailed"}, p.Quality) && slices.Contains([]string{"smooth", "micro"}, p.Smoothness) && slices.Contains([]string{"standard", "detailed"}, p.TextureQuality)
 }
 
 type aiPreset struct {

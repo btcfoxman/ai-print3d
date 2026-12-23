@@ -92,7 +92,7 @@ func TestApproveEarlierDesign(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT snapshot->>'preview'=$2 AND snapshot->>'photo'=photo AND photo=$3 AND
   snapshot->>'style'='chibi' AND style='chibi' AND snapshot->>'engraving'='最初' AND engraving='最初'
   AND (SELECT count(*) FROM jobs WHERE oid=$1 AND kind='model_grid' AND payload->>'Preview'=$2)=1
-  AND jsonb_array_length(snapshot->'directions')=5 AND snapshot->'requirements'->>'quality'='ultra'
+  AND jsonb_array_length(snapshot->'directions')=5 AND snapshot->'requirements'->>'geometry_quality'='detailed' AND snapshot->'requirements'->>'texture'='false'
   FROM orders WHERE id=$1`, id, first, "source-"+first).Scan(&locked); err != nil || !locked {
 		t.Fatal("wrong production snapshot", err)
 	}

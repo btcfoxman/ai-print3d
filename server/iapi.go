@@ -33,6 +33,7 @@ type modelConfig struct {
 	Image     string `json:"image"`
 	Video     string `json:"video"`
 	base, key string
+	engine    string
 	jobID     int64
 	plan      map[string]aiStep
 }
@@ -97,7 +98,7 @@ func modelsFor(provider string) (modelConfig, error) {
 }
 
 func models() (modelConfig, error) {
-	c := modelConfig{"gpt-5.6-terra", "nano-banana-3", "omni-flash-1.2", iapiBase, env("IAPI_KEY"), 0, nil}
+	c := modelConfig{Text: "gpt-5.6-terra", Image: "nano-banana-3", Video: "omni-flash-1.2", base: iapiBase, key: env("IAPI_KEY")}
 	if raw := env("IAPI_BASE_URL"); raw != "" {
 		c.base = raw
 	}

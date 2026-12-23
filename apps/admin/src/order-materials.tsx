@@ -344,7 +344,9 @@ function MaterialPair({
           tools={tools}
           empty={
             job?.state === "failed"
-              ? "生成失败，未产出文件"
+              ? job.modelReady
+                ? "模型已生成，文件未保存"
+                : "生成失败，未产出文件"
               : job?.state === "done"
                 ? "未记录对应文件"
                 : "暂无输出记录"

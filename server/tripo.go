@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,48 @@ import (
 const aiidOrigin = "https://api.aiid.edu.kg"
 const model3D = "sd3d-3.0"
 const modelEndpoint = "/v3/generation/image-to-model"
+const multiviewEndpoint = "/v3/generation/multiview-to-model"
+
+// During gateway rollout an unregistered API route serves the web frontend
+// with status 200. Probe without any key, order or image. Never retry a real
+// submission under another protocol because it may have been billed already.
+func supportsModelOptions() (bool, error) {
+	c, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(c, http.MethodPost, aiidOrigin+multiviewEndpoint, strings.NewReader("{}"))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := aiClient.Do(req)
+	if err == nil {
+		defer resp.Body.Close()
+		kind := resp.Header.Get("Content-Type")
+		if resp.StatusCode == http.StatusUnauthorized && strings.Contains(kind, "application/json") {
+			return true, nil
+		}
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusOK && strings.HasPrefix(kind, "text/html") {
+			return false, nil
+		}
+	}
+	return false, temporaryCall{errors.New("暂时无法确认建模接口版本，尚未提交")}
+}
+
+func modelBody(engine string, p printRequirements, images map[string]string) M {
+	body := M{"model": engine, "geometry_quality": p.Quality, "texture_quality": p.TextureQuality, "texture": p.Texture, "smoothness": p.Smoothness}
+	if len(images) == 1 {
+		body["input"] = images["front"]
+		return body
+	}
+	inputs := make([]map[string]string, 0, len(images))
+	for _, side := range gridOrder {
+		if url := images[side]; url != "" {
+			inputs = append(inputs, map[string]string{side: url})
+		}
+	}
+	body["inputs"] = inputs
+	return body
+}
 
 var sideViews = []string{"back", "left", "right", "top", "bottom"}
 
@@ -39,9 +82,9 @@ func (j *job) modelRequest() (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	body := M{"model": model3D, "input": link(front)}
-	if len(j.Input.Views) == 0 {
-		return body, nil
+	var options printRequirements
+	if err := db.QueryRow(ctx, `SELECT coalesce(snapshot->'requirements',$2::jsonb) FROM orders WHERE id=$1`, j.Oid, defaultRequirements).Scan(&options); err != nil || !options.valid() {
+		return nil, errors.New("无法读取确认版建模参数")
 	}
 	images := map[string]string{"front": link(front)}
 	for side, key := range j.Input.Views {
@@ -64,8 +107,18 @@ func (j *job) modelRequest() (M, error) {
 			images[side] = link(key)
 		}
 	}
-	body["input"] = images
-	return body, nil
+	supported, err := supportsModelOptions()
+	if err != nil {
+		return nil, err
+	}
+	if !supported {
+		legacy := M{"model": j.Input.Engine, "input": images["front"]}
+		if len(images) > 1 {
+			legacy["input"] = images
+		}
+		return legacy, nil
+	}
+	return modelBody(j.Input.Engine, options, images), nil
 }
 
 type modelTask struct {
@@ -80,8 +133,19 @@ type modelTask struct {
 func (c modelConfig) modelCall(id string, body M, count int) (modelTask, error) {
 	var task modelTask
 	var content io.Reader
-	rec := aiRecord{jobID: c.jobID, operation: "建模提交", model: model3D, endpoint: modelEndpoint, options: fmt.Sprintf("%d 视图 · GLB", count)}
 	endpoint, method := modelEndpoint, http.MethodPost
+	if body["inputs"] != nil {
+		endpoint = multiviewEndpoint
+	}
+	if c.engine == "" {
+		c.engine = model3D
+	}
+	rec := aiRecord{jobID: c.jobID, operation: "建模提交", model: c.engine, endpoint: endpoint, options: fmt.Sprintf("%d 视图 · GLB", count)}
+	if body != nil && body["geometry_quality"] == nil {
+		rec.options += " · 旧版接口，仅提交模型与视图，未下发精度及纹理参数"
+	} else if body != nil {
+		rec.options += fmt.Sprintf(" · geometry_quality=%v · smoothness=%v · texture=%v · texture_quality=%v", body["geometry_quality"], body["smoothness"], body["texture"], body["texture_quality"])
+	}
 	if id != "" {
 		if !taskID.MatchString(id) {
 			return task, errors.New("建模任务编号无效")
@@ -154,9 +218,10 @@ func (j *job) generateGLB(c modelConfig) (string, error) {
 		}
 		j.Input.Engine = model3D
 	}
-	if j.Input.Engine != model3D {
+	if !slices.Contains(modelChoices, j.Input.Engine) || j.Input.Engine != model3D && len(j.Input.Views) > 0 {
 		return "", errors.New("未支持的建模接口")
 	}
+	c.engine = j.Input.Engine
 	c.jobID = j.ID
 	count := 1 + len(j.Input.Views)
 	if j.External == "" {
@@ -196,7 +261,7 @@ func (j *job) generateGLB(c modelConfig) (string, error) {
 					return "", errors.New("无法记录模型下载状态")
 				}
 				signal(j.Oid)
-				return downloadGLB(j.ID, task.Output.URL)
+				return downloadGLB(j.ID, task.Output.URL, c.engine)
 			}
 		}
 		time.Sleep(6 * time.Second)

@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS model_settings(
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), directions text[] NOT NULL DEFAULT '{back,left,right,top,bottom}');
 INSERT INTO model_settings DEFAULT VALUES ON CONFLICT DO NOTHING;
 ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS presets jsonb NOT NULL DEFAULT '{}';
-ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS requirements jsonb NOT NULL DEFAULT '{"quality":"ultra","smoothness":"smooth","texture":false}';
+ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS engine text NOT NULL DEFAULT 'sd3d-3.0';
+ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS models3d jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS ai_plan jsonb;
 ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'iapi' CHECK(provider IN ('iapi','aiid'));
 ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS aiid_text text NOT NULL DEFAULT 'gpt-5.6-terra';

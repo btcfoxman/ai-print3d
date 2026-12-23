@@ -60,7 +60,7 @@ func validateGLB(stream io.Reader, received int64) error {
 
 // The URL is a short-lived capability. Never store it, include it in logs
 // or send the provider API key to the file host.
-func downloadGLB(jobID int64, rawURL string) (key string, err error) {
+func downloadGLB(jobID int64, rawURL, engine string) (key string, err error) {
 	start := time.Now()
 	c, cancel := context.WithTimeout(ctx, 12*time.Minute)
 	defer cancel()
@@ -78,7 +78,7 @@ func downloadGLB(jobID int64, rawURL string) (key string, err error) {
 		if jobID == 0 {
 			return
 		}
-		rec := aiRecord{jobID: jobID, operation: "模型下载", model: model3D, endpoint: "/{model_url}",
+		rec := aiRecord{jobID: jobID, operation: "模型下载", model: engine, endpoint: "/{model_url}",
 			options: fmt.Sprintf("GLB · 已接收 %d B · 请求 %d 次", received, attempts)}
 		rec.save(start, req.URL.Hostname(), http.MethodGet, status, "", "", "", err)
 	}()
