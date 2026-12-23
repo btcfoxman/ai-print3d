@@ -16,6 +16,10 @@ class DownloadTest(unittest.TestCase):
         self.output = Path(tmp.name) / "input.glb"
         self.url = "http://127.0.0.1:1/node/tasks/1/input"
         self.progress = Mock()
+        self.real_source = pc.get_source
+        fake = patch.object(pc, "get_source", side_effect=lambda url, secret: (url, {}, None, float("inf")))
+        self.get_source = fake.start()
+        self.addCleanup(fake.stop)
 
     def test_truncated_range_then_service_unavailable_resumes_at_exact_byte(self):
         data = bytes(range(251)) * 18000
@@ -24,7 +28,7 @@ class DownloadTest(unittest.TestCase):
         class Server(BaseHTTPRequestHandler):
             def do_GET(self):
                 requested = self.headers["Range"]
-                requests.append((requested, self.headers["Authorization"]))
+                requests.append((requested, self.headers.get("Authorization")))
                 if len(requests) == 2:
                     self.send_error(503)
                     return
@@ -51,7 +55,7 @@ class DownloadTest(unittest.TestCase):
                 worker.join()
         self.assertEqual(self.output.read_bytes(), data)
         self.assertGreater(len(requests), 4)
-        self.assertEqual(requests[1], (f"bytes=132303-{132303 + pc.MIN_PART - 1}", "Bearer fixture"))
+        self.assertEqual(requests[1], (f"bytes=132303-{132303 + pc.MIN_PART - 1}", None))
         self.assertEqual(requests[1], requests[2])
         self.assertIn("100%", self.progress.call_args.args[0])
 
@@ -103,6 +107,30 @@ class DownloadTest(unittest.TestCase):
             self.output.unlink(missing_ok=True)
             with self.assertRaises(pc.DownloadError):
                 self.fetch([self.reply(b"ab", "bytes 0-3/4", 4), invalid])
+
+    def test_external_link_refresh_keeps_offset_and_isolates_secret(self):
+        def grant(url, token):
+            self.assertEqual((url, token), (self.url, "fixture"))
+            response = dict(url="https://cdn.example/input?signed=1", method="GET", size=4,
+                            headers={"X-Signed": ["yes"]}, expires_at="2099-01-01T00:00:00Z")
+            with patch.object(pc, "call", return_value=response):
+                return self.real_source(url, token)
+
+        self.get_source.side_effect = grant
+        with patch.object(pc, "build_opener") as opener, patch.object(pc.time, "sleep"):
+            opened = opener.return_value.open
+            opened.side_effect = [self.reply(b"ab", "bytes 0-3/4", 4),
+                                  pc.HTTPError("https://cdn.example", 403, "", {}, None),
+                                  self.reply(b"cd", "bytes 2-3/4")]
+            pc.download_model(self.url, "fixture", self.output, self.progress)
+            self.assertEqual(self.get_source.call_count, 2)
+            for args in opened.call_args_list:
+                req = args.args[0]
+                self.assertEqual(req.host, "cdn.example")
+                self.assertNotIn("Authorization", req.headers)
+                self.assertEqual(req.get_header("X-signed"), "yes")
+            self.assertEqual(opened.call_args.args[0].get_header("Range"), "bytes=2-3")
+        self.assertEqual(self.output.read_bytes(), b"abcd")
 
     def test_reject_cancelled_task_without_retry(self):
         with self.assertRaisesRegex(pc.DownloadError, "HTTP 409"):

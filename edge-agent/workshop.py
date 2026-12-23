@@ -1,5 +1,6 @@
 """Outbound-only Print3D workstation. No printer access or machine commands."""
 import argparse
+from datetime import datetime
 from http.client import IncompleteRead
 import json
 import os
@@ -45,6 +46,7 @@ def call(url, secret, body=None, *, timeout=180):
     headers = {"Content-Type": "application/octet-stream" if binary else "application/json"}
     if url.endswith("/api/v1/node/claim"):
         headers["X-Print3D-Auto-Base"] = "1"
+        headers["X-Print3D-External-Input"] = "1"
     if secret:
         headers["Authorization"] = "Bearer " + secret
     data = body if binary or body is None else json.dumps(body).encode()
@@ -88,12 +90,35 @@ def response_span(reply, offset, end, total):
     return start, last + 1, size
 
 
+def get_source(url, secret):
+    # Only the first-party control request receives the workshop credential.
+    grant = call(url, secret, timeout=20)
+    try:
+        parts = urlsplit(grant["url"])
+        size = grant["size"]
+        expires = datetime.fromisoformat(grant["expires_at"]).timestamp()
+        if (grant["method"] != "GET" or parts.scheme != "https" or not parts.hostname or
+                parts.username is not None or parts.fragment or type(size) is not int or
+                not 0 < size <= LIMIT or expires <= time.time()):
+            raise ValueError()
+        headers = {}
+        for name, values in (grant.get("headers") or {}).items():
+            if (name.lower() in ("authorization", "cookie", "host", "range", "proxy-authorization",
+                                 "accept-encoding", "connection", "content-length") or
+                    not isinstance(values, list) or not all(isinstance(x, str) for x in values)):
+                raise ValueError()
+            headers[name] = ", ".join(values)
+        return grant["url"], headers, size, expires
+    except (KeyError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise DownloadError("S3 外链无效或已过期，请检查工作站时间") from exc
+
+
 def download_model(url, secret, output, progress):
-    # The server pins each task to one immutable key and checks its revision
-    # on every GET. Retry only this read, never an AI or production request.
+    # Renew the same task's short-lived grant without losing the byte offset.
     opener = build_opener(NoRedirect)
     deadline = time.monotonic() + 1800
     total = None
+    expires = 0
     retries = 0
     part = 256 << 10
     fast = 0
@@ -102,13 +127,19 @@ def download_model(url, secret, output, progress):
             if time.monotonic() >= deadline:
                 raise DownloadError("下载模型超过 30 分钟，请检查工作站网络")
             offset = dest.tell()
-            end = min(offset + part, total or LIMIT)
-            request = Request(url, headers={"Authorization": "Bearer " + secret,
-                                            "Accept-Encoding": "identity",
-                                            "Range": f"bytes={offset}-{end - 1}"})
+            authorizing = expires <= time.time() + 30
             try:
+                if authorizing:
+                    target, headers, size, expires = get_source(url, secret)
+                    if total is not None and size is not None and size != total:
+                        raise DownloadError("S3 续传文件大小已变化")
+                    total = size or total
+                    authorizing = False
+                end = min(offset + part, total or LIMIT)
+                request = Request(target, headers={**headers, "Accept-Encoding": "identity",
+                                                   "Range": f"bytes={offset}-{end - 1}"})
                 started = time.monotonic()
-                with opener.open(request, timeout=20 if total else 60) as reply:
+                with opener.open(request, timeout=20) as reply:
                     start, stop, total = response_span(reply, offset, end, total)
                     if start != offset:
                         dest.seek(0)
@@ -135,8 +166,11 @@ def download_model(url, secret, output, progress):
                 part, fast = MIN_PART, 0
                 if isinstance(exc, HTTPError):
                     exc.close()
-                    if exc.code not in TRANSIENT:
-                        raise DownloadError("下载模型失败 · " + error_label(exc)) from exc
+                    if not authorizing and exc.code in (401, 403):
+                        expires = 0
+                    elif exc.code not in TRANSIENT:
+                        where = "申请模型外链失败" if authorizing else "S3 下载模型失败"
+                        raise DownloadError(where + " · " + error_label(exc)) from exc
                 detail = f"{error_label(exc)} · 已下载 {dest.tell() / (1 << 20):.1f} MiB"
                 if retries >= 3:
                     raise DownloadError("下载模型失败 · " + detail + " · 续传 3 次仍失败") from exc
@@ -263,8 +297,8 @@ def execute(cfg, task, notify=None):
             work = Path(folder)
             source = work / ("input" + suffix)
             failure = "模型下载或本地写入失败，请检查网络和可用磁盘空间"
-            report("正在下载模型")
-            download_model(route + "input", cfg["token"], source,
+            report("正在申请 S3 模型外链")
+            download_model(route + "source", cfg["token"], source,
                            lambda message, force: report(message, force=force))
             failure = "模型已下载，解析失败，请核对 GLB 或 STL 文件"
             report("下载完成，正在解析模型")

@@ -63,7 +63,7 @@ class WorkshopTest(unittest.TestCase):
             task = dict(id=1, source="mesh.stl", people=1, engraving="ABC", step="refine", revision=2, instruction="", cut=None)
             files = []
             def fetch(url, key, output, progress):
-                self.assertTrue(url.endswith("/input"))
+                self.assertTrue(url.endswith("/source"))
                 self.assertEqual(key, "node")
                 output.write_bytes(source if not files else files[-1])
 
