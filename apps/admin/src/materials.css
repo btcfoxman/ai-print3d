@@ -479,3 +479,22 @@ dialog.mat-modal {
   text-align: left;
   overflow-wrap: anywhere;
 }
+
+.node-pair {
+  background: white;
+  border: 1px solid var(--line);
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+}
+.node-pair summary {
+  cursor: pointer;
+  color: var(--teal);
+  font-weight: 600;
+}
+.work-history p {
+  overflow-wrap: anywhere;
+}
+.mat-summary {
+  flex-wrap: wrap;
+}

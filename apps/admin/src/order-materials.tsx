@@ -483,6 +483,8 @@ function StepRow({
 type WorkAction =
   | "model_grid"
   | "model"
+  | "approve-refine"
+  | "approve-slice"
   | "approve"
   | "refine"
   | "slice"
@@ -495,6 +497,10 @@ const workMessages: Record<WorkAction, string> = {
     "按当前 AI 预设重新生成六宫格，成功后自动重新建模。原模型、审核及后续生产结果将失效。两项任务可能产生费用。",
   model:
     "按当前 AI 预设重新建模，可能产生费用。成功后需重新审核、精修、切片、打印和质检。",
+  "approve-refine":
+    "已核对模型闭合、尺寸、字样和二维码槽，确认将当前版本交付切片？",
+  "approve-slice":
+    "已在 Studio 核实当前切片、耗材、支撑和打印机配置，允许现场打印？",
   approve: "已检查当前模型，确认通过审核并交付精修？",
   refine: "确认精修文件来自当前审核通过的模型？保存后需重新切片、打印和质检。",
   slice: "确认切片文件来自当前精修模型？保存后需重新打印和质检。",
@@ -576,7 +582,65 @@ function Timeline({
       setWorking("");
     }
   }
+  const task = data.tasks?.find(
+    (t) => t.revision === revision && ["queued", "running"].includes(t.state),
+  );
+  async function dispatch(step: string) {
+    let instruction = "",
+      cut = 0;
+    if (step === "cancel") {
+      if (
+        !confirm("取消任务？PC 正在执行的操作可能继续，但返回结果将不再接收。")
+      )
+        return;
+    } else {
+      const last = data.tasks?.find((t) => t.step === step);
+      const value = prompt(
+        "调整提示词（最多 600 字）。本次从上一步的当前版本重新处理。",
+        last?.instruction || "",
+      );
+      if (value === null) return;
+      instruction = value;
+      if (step === "refine") {
+        const percent = prompt(
+          "实测底座占模型总高的百分比。已去底填 0。",
+          String(last?.cut ?? ""),
+        );
+        if (percent === null) return;
+        cut = Number(percent);
+        if (!percent.trim() || !Number.isFinite(cut) || cut < 0 || cut >= 50) {
+          setProblem("底座切除比例应在 0 至 50% 之间，不含 50%");
+          return;
+        }
+      }
+      if (
+        !confirm(
+          "发给生产 PC 并调用节点 AI？新文件保存成功后，本步骤需人工复审，后续步骤全部重做。",
+        )
+      )
+        return;
+    }
+    setWorking("正在提交…");
+    setProblem("");
+    try {
+      await tools.api(
+        "admin/orders/" + encodeURIComponent(tools.id) + "/node/" + step,
+        { revision, instruction, cut },
+      );
+      await refresh();
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : "派单失败");
+    } finally {
+      setWorking("");
+    }
+  }
   function workButtons(step: string) {
+    if (task)
+      return task.step === step ? (
+        <button disabled={!!working} onClick={() => dispatch("cancel")}>
+          取消任务
+        </button>
+      ) : null;
     const button = (action: WorkAction, label: string, primary = false) => (
       <button
         type="button"
@@ -606,6 +670,8 @@ function Timeline({
       ![
         "model_failed",
         "review",
+        "refine_review",
+        "slice_review",
         "refining",
         "slicing",
         "queued",
@@ -629,6 +695,8 @@ function Timeline({
       return null;
     if (step !== "refine" && step !== "slice") return null;
     const refine = step === "refine";
+    if (!refine && stage === "refine_review")
+      return <small>等待精修审核通过</small>;
     if (!refine && !data.refined)
       return stage !== "refining" ? (
         <small>旧订单需先上传精修模型，才能重新切片。</small>
@@ -638,6 +706,17 @@ function Timeline({
     const inputId = "work-" + step;
     return (
       <>
+        {refine &&
+          stage === "refine_review" &&
+          button("approve-refine", "精修审核通过", true)}
+        {!refine &&
+          stage === "slice_review" &&
+          button("approve-slice", "切片审核通过", true)}
+        {data.nodeConfigured && (
+          <button disabled={!!working} onClick={() => dispatch(step)}>
+            {refine ? "PC 智能精修" : "PC 自动切片"}
+          </button>
+        )}
         <input
           hidden
           key={revision}
@@ -707,6 +786,12 @@ function Timeline({
         <span>
           {data.people} 人款{data.engraving ? " · " + data.engraving : ""}
         </span>
+        {task && (
+          <button className="link" onClick={() => jump(task.step)}>
+            PC {task.step === "refine" ? "精修" : "切片"} ·{" "}
+            {task.state === "queued" ? "待领取" : "处理中"}
+          </button>
+        )}
         {working && <strong role="status">{working}</strong>}
         {problem && (
           <button
@@ -774,6 +859,41 @@ function Timeline({
                 )}
                 <div className="work-actions">{workButtons(s.key)}</div>
               </div>
+              {data.tasks
+                ?.filter((t) => t.step === s.key)
+                .map((t, i) => (
+                  <details
+                    key={t.id}
+                    open={!i && t.state !== "cancelled"}
+                    className="work-history"
+                  >
+                    <summary>
+                      PC #{t.id} ·{" "}
+                      {
+                        (
+                          {
+                            queued: "待领取",
+                            running: "处理中",
+                            failed: "失败",
+                            cancelled: "已取消",
+                            done: "已回传",
+                          } as Record<string, string>
+                        )[t.state]
+                      }{" "}
+                      · {time(t.updated)}
+                      {t.result &&
+                      t.result !== data.refined &&
+                      t.result !== data.slice
+                        ? " · 历史版本"
+                        : ""}
+                    </summary>
+                    <p>
+                      {t.instruction || "默认参数"}
+                      {s.key === "refine" ? " · 原底座切除 " + t.cut + "%" : ""}
+                    </p>
+                    {t.message && <p>{t.message}</p>}
+                  </details>
+                ))}
               {!s.rows.length ? (
                 <p>
                   {s.skip
@@ -795,7 +915,9 @@ function Timeline({
                   const content = (
                     <StepRow
                       key={row.job?.id ?? "record" + index}
-                      row={row}
+                      row={
+                        old && row.title ? { ...row, title: undefined } : row
+                      }
                       tools={tools}
                       refresh={refresh}
                     />

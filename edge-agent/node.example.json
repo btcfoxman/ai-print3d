@@ -1,0 +1,11 @@
+{
+ "site": "https://3d.kuaxixing.com",
+ "token": "",
+ "ai": "http://127.0.0.1:1234/v1",
+ "ai_key": "",
+ "model": "",
+ "studio": "C:/Program Files/Bambu Studio/bambu-studio.exe",
+ "machine": "D:/Print3D/profiles/machine.json",
+ "process": "D:/Print3D/profiles/process.json",
+ "filament": "D:/Print3D/profiles/filament.json"
+}

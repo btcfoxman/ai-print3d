@@ -29,6 +29,18 @@ export interface Job {
   engraving: string | null;
 }
 export interface History {
+  nodeConfigured?: boolean;
+  tasks?: {
+    id: number;
+    step: string;
+    state: string;
+    message: string;
+    instruction: string;
+    cut: number;
+    updated: string;
+    result: string;
+    revision: number;
+  }[];
   revision: number;
   grid: string | null;
   refined: string | null;
@@ -102,6 +114,8 @@ type Step = (typeof steps)[number][0];
 const events: Record<string, string> = {
   confirm: "确认造型",
   approve: "审核通过",
+  "approve-refine": "精修通过",
+  "approve-slice": "切片通过",
   print: "开打",
   finish: "打印完成",
   clear: "清床",
@@ -184,6 +198,8 @@ export function materialFlow(d: History) {
     modeling,
     model_failed: modeling,
     review: "model",
+    refine_review: "refine",
+    slice_review: "slice",
     refining: "refine",
     slicing: "slice",
     queued: "print",
@@ -348,8 +364,14 @@ export function materialFlow(d: History) {
   const approved = log("approve");
   if (approved.length)
     rows.model.push({ input: pick(d.model), output: approved });
-  rows.refine.push({ input: pick(d.model), output: pick(d.refined) });
-  rows.slice.push({ input: pick(d.refined), output: pick(d.slice) });
+  rows.refine.push({
+    input: pick(d.model),
+    output: [...pick(d.refined), ...log("approve-refine")],
+  });
+  rows.slice.push({
+    input: pick(d.refined),
+    output: [...pick(d.slice), ...log("approve-slice")],
+  });
   for (const f of byKind("refine", "slice")) {
     if (f.key === d.refined || f.key === d.slice) continue;
     rows[f.kind === "slice" ? "slice" : "refine"].push({

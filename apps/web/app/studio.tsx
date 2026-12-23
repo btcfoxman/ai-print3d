@@ -16,6 +16,8 @@ export const stages: Record<string, string> = {
   modeling: "正在建模",
   model_failed: "建模异常，等待人工处理",
   review: "模型审核中",
+  refine_review: "精修模型审核中",
+  slice_review: "切片审核中",
   refining: "模型精修中",
   slicing: "切片准备中",
   queued: "等待打印",

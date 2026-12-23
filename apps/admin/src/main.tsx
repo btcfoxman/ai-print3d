@@ -583,6 +583,24 @@ function Admin() {
     [problem, setProblem] = useState(""),
     [notice, setNotice] = useState("");
   const [materials, inspect] = useState("");
+  const [nodeKey, showNodeKey] = useState("");
+  async function pairNode(revoke: boolean) {
+    if (
+      !confirm(
+        revoke
+          ? "停用本站 PC 节点？原令牌将立即失效。"
+          : "生成节点令牌？旧令牌将立即失效。请将新令牌仅保存在工作站。",
+      )
+    )
+      return;
+    try {
+      const r = await (await api("admin/node/pair", { revoke })).json();
+      showNodeKey(r.token);
+      await refresh();
+    } catch (e) {
+      say(String(e));
+    }
+  }
 
   useEffect(() => {
     if (page !== "orders") inspect("");
@@ -655,6 +673,7 @@ function Admin() {
         throw Error(
           (path.endsWith("/manual-payment") ||
             path.endsWith("/retry") ||
+            path.includes("/node/") ||
             path.includes("/production/") ||
             path.includes("/redo/") ||
             path.startsWith("orders/") ||
@@ -793,6 +812,51 @@ function Admin() {
           </p>
         )}
         {page === "settings" && (
+          <details className="node-pair">
+            <summary>
+              生产 PC 节点 ·{" "}
+              {data.nodeConfigured
+                ? data.nodeSeen
+                  ? "上次连接 " + new Date(data.nodeSeen).toLocaleString()
+                  : "等待连接"
+                : "未配对"}
+            </summary>
+            <p>
+              在 Windows 节点的 node.json 配置独立令牌和本地
+              AI。仅派发精修和切片任务，打印需现场启动。
+            </p>
+            <button onClick={() => pairNode(false)}>
+              {data.nodeConfigured ? "重置令牌" : "生成节点令牌"}
+            </button>
+            {data.nodeConfigured && (
+              <button onClick={() => pairNode(true)}>停用节点</button>
+            )}
+            {nodeKey && (
+              <p>
+                仅本次显示{" "}
+                <input
+                  readOnly
+                  type="password"
+                  value={nodeKey}
+                  onFocus={(e) => e.target.select()}
+                />
+                <button
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(nodeKey);
+                      showNodeKey("");
+                    } catch {
+                      say("请手动复制");
+                    }
+                  }}
+                >
+                  复制并隐藏
+                </button>
+              </p>
+            )}
+          </details>
+        )}
+        {page === "settings" && (
           <AIStudio
             api={api}
             asset={asset}
@@ -919,9 +983,20 @@ function Admin() {
                         手动补单
                       </button>
                     )}
-                  {["refining", "slicing"].includes(o.stage) && (
+                  {[
+                    "refine_review",
+                    "slice_review",
+                    "refining",
+                    "slicing",
+                  ].includes(o.stage) && (
                     <button className="primary" onClick={() => inspect(o.id)}>
-                      {o.stage === "refining" ? "上传精修模型" : "上传切片"}
+                      {o.stage === "refine_review"
+                        ? "审核精修"
+                        : o.stage === "slice_review"
+                          ? "审核切片"
+                          : o.stage === "refining"
+                            ? "上传精修模型"
+                            : "上传切片"}
                     </button>
                   )}
                   {actions[o.stage] && (

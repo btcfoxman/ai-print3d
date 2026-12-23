@@ -1,0 +1,38 @@
+name: Package Windows workshop
+on:
+  push:
+    branches: [main, verify/order-materials]
+    paths: ['edge-agent/**', 'server/fonts/**', 'server/products.json', '.github/workflows/workstation.yml', 'docs/workstation.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Assemble offline installer and run workstation tests
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/edge-agent,dist/server
+          Copy-Item -LiteralPath server/products.json,server/fonts -Destination dist/server -Recurse
+          foreach ($file in 'requirements.txt','node.example.json','Install.ps1','Start.cmd','workshop.py','prepare.py') {
+            Copy-Item -LiteralPath "edge-agent/$file" -Destination dist/edge-agent
+          }
+          Copy-Item -LiteralPath docs/workstation.md -Destination dist/README.md
+          python -m pip download --only-binary=:all: --dest dist/edge-agent/wheels -r edge-agent/requirements.txt
+          if ($LASTEXITCODE) { throw 'Missing Windows wheels' }
+          python -m pip install --no-index --find-links dist/edge-agent/wheels -r edge-agent/requirements.txt
+          if ($LASTEXITCODE) { throw 'Installation failed' }
+          python -X utf8 -m unittest discover -s edge-agent -v
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Print3D-Windows-x64
+          path: dist/
+          retention-days: 30

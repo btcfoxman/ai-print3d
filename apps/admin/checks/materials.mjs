@@ -126,6 +126,8 @@ try {
       const step = url.split("/").at(-1);
       const actions = {
         approve: "refining",
+        "approve-refine": "slicing",
+        "approve-slice": "queued",
         print: "printing",
         reprint: "queued",
         model: "modeling",
@@ -152,10 +154,10 @@ try {
           if (step === "refine") {
             details.refined = key;
             details.slice = null;
-            details.stage = "slicing";
+            details.stage = "refine_review";
           } else {
             details.slice = key;
-            details.stage = "queued";
+            details.stage = "slice_review";
           }
           details.revision++;
           return r.fulfill({ json: { key, offset: Number(q.get("size")) } });
@@ -358,26 +360,27 @@ try {
       };
       const upload = async (step, name) => {
         page.once("dialog", (d) => d.accept());
-        await dlg
-          .locator("#work-" + step)
-          .setInputFiles({
-            name,
-            mimeType: "application/octet-stream",
-            buffer: Buffer.from("sample"),
-          });
+        await dlg.locator("#work-" + step).setInputFiles({
+          name,
+          mimeType: "application/octet-stream",
+          buffer: Buffer.from("sample"),
+        });
       };
       await perform("审核通过");
       await upload("refine", "fixture.stl");
+      await perform("精修审核通过");
       await upload("slice", "print.gcode");
+      await perform("切片审核通过");
       await perform("登记开打");
       await perform("重新打印");
       await dlg.getByText("登记开打", { exact: true }).waitFor();
       await jump("refine");
       await upload("refine", "second.stl");
+      await perform("精修审核通过");
       await dlg.getByText("上传切片", { exact: true }).waitFor();
       assert.equal(await dlg.getByText("登记开打", { exact: true }).count(), 0);
       await dlg.locator("#mat-slice summary").click();
-      await dlg.getByText("历史切片文件", { exact: true }).waitFor();
+      await dlg.getByRole("button", { name: "下载历史切片文件" }).waitFor();
       await page.screenshot({ path: dir + "/rework-" + width + ".png" });
       await perform(width === 390 ? "重新建模" : "重做多视图");
       await dlg

@@ -18,3 +18,5 @@ miniprogram_npm/
 project.private.config.json
 __pycache__/
 next-env.d.ts
+edge-agent/node.json
+edge-agent/.venv/
