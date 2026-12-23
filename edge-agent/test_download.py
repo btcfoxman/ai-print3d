@@ -50,8 +50,8 @@ class DownloadTest(unittest.TestCase):
                 server.shutdown()
                 worker.join()
         self.assertEqual(self.output.read_bytes(), data)
-        self.assertEqual(len(requests), 5)
-        self.assertEqual(requests[1], ("bytes=132303-2229454", "Bearer fixture"))
+        self.assertGreater(len(requests), 4)
+        self.assertEqual(requests[1], (f"bytes=132303-{132303 + pc.MIN_PART - 1}", "Bearer fixture"))
         self.assertEqual(requests[1], requests[2])
         self.assertIn("100%", self.progress.call_args.args[0])
 
@@ -67,6 +67,27 @@ class DownloadTest(unittest.TestCase):
         with patch.object(pc, "build_opener") as opener, patch.object(pc.time, "sleep"):
             opener.return_value.open.side_effect = responses
             pc.download_model(self.url, "fixture", self.output, self.progress)
+
+    def test_slow_stream_shrinks_next_range_before_socket_goes_idle(self):
+        data = bytes(range(256)) * 1100
+        clock = [0]
+        first = self.reply(data[:262144], f"bytes 0-262143/{len(data)}")
+        read = first.read1
+
+        def slow(n):
+            clock[0] += 13
+            return read(n)
+
+        first.read1 = slow
+        with patch.object(pc.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(pc, "build_opener") as opener:
+            responses = [first, self.reply(data[65536:196608], f"bytes 65536-196607/{len(data)}"),
+                         self.reply(data[196608:], f"bytes 196608-{len(data)-1}/{len(data)}")]
+            opened = opener.return_value.open
+            opened.side_effect = responses
+            pc.download_model(self.url, "fixture", self.output, self.progress)
+            self.assertEqual(opened.call_args_list[1].args[0].get_header("Range"), "bytes=65536-196607")
+        self.assertEqual(self.output.read_bytes(), data)
 
     def test_timeout_and_proxy_ignoring_range_does_not_duplicate_bytes(self):
         self.fetch([self.reply(b"ab", "bytes 0-3/4", 4), TimeoutError(),

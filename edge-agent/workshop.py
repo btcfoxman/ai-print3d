@@ -20,7 +20,8 @@ from prepare import load_model, prepare, PRODUCTS
 
 ROOT = Path(__file__).resolve().parent
 LIMIT = 256 << 20
-PART = 2 << 20
+MIN_PART = 128 << 10
+MAX_PART = 1 << 20
 TRANSIENT = (408, 429, 500, 502, 503, 504)
 NETWORK_ERRORS = (TimeoutError, ConnectionError, IncompleteRead, URLError)
 SCHEMA = {
@@ -94,17 +95,20 @@ def download_model(url, secret, output, progress):
     deadline = time.monotonic() + 1800
     total = None
     retries = 0
+    part = 256 << 10
+    fast = 0
     with output.open("xb") as dest:
         while total is None or dest.tell() < total:
             if time.monotonic() >= deadline:
                 raise DownloadError("下载模型超过 30 分钟，请检查工作站网络")
             offset = dest.tell()
-            end = min(offset + PART, total or LIMIT)
+            end = min(offset + part, total or LIMIT)
             request = Request(url, headers={"Authorization": "Bearer " + secret,
                                             "Accept-Encoding": "identity",
                                             "Range": f"bytes={offset}-{end - 1}"})
             try:
-                with opener.open(request, timeout=60) as reply:
+                started = time.monotonic()
+                with opener.open(request, timeout=20 if total else 60) as reply:
                     start, stop, total = response_span(reply, offset, end, total)
                     if start != offset:
                         dest.seek(0)
@@ -112,11 +116,23 @@ def download_model(url, secret, output, progress):
                     while dest.tell() < stop:
                         if time.monotonic() >= deadline:
                             raise DownloadError("下载模型超过 30 分钟，请检查工作站网络")
-                        chunk = reply.read(min(65536, stop - dest.tell()))
+                        # read1 preserves bytes from slow sockets without waiting
+                        # for a whole buffer to fill. Only a 206 can resume.
+                        chunk = reply.read1(min(65536, stop - dest.tell()))
                         if not chunk:
                             raise ConnectionError("short read")
                         dest.write(chunk)
+                        if reply.status == 206 and time.monotonic() - started >= 12:
+                            break
+                elapsed = time.monotonic() - started
+                fast = fast + 1 if elapsed < 1.5 else 0
+                if elapsed >= 5:
+                    part = MIN_PART
+                elif fast >= 4:
+                    part = min(part * 2, MAX_PART)
+                    fast = 0
             except NETWORK_ERRORS as exc:
+                part, fast = MIN_PART, 0
                 if isinstance(exc, HTTPError):
                     exc.close()
                     if exc.code not in TRANSIENT:
