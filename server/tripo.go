@@ -225,7 +225,7 @@ func (j *job) generateGLB(c modelConfig) (string, error) {
 			return "", err
 		}
 		j.External = task.ID
-		tag, err := db.Exec(ctx, `UPDATE jobs SET external_id=$2,updated=now() WHERE id=$1 AND kind='model' AND oid=$3 AND state='running' AND external_id=''`, j.ID, j.External, j.Oid)
+		tag, err := db.Exec(ctx, `UPDATE jobs SET external_id=$2,updated=now() WHERE id=$1 AND kind='model' AND oid=$3 AND state='running' AND external_id='' AND retry_count=$4`, j.ID, j.External, j.Oid, j.Retries)
 		if err != nil || tag.RowsAffected() != 1 {
 			return "", errors.New("建模已提交，任务编号保存失败，请先核实")
 		}

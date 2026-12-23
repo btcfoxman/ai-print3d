@@ -26,6 +26,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_white_per_design ON jobs(oid,(payload->
  WHERE kind='mono' AND state IN ('queued','running');
 DROP INDEX IF EXISTS one_active;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS result_key text;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS retry_count integer NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS retry_of bigint;
+CREATE INDEX IF NOT EXISTS order_job_history ON jobs(oid,kind,id DESC);
 CREATE INDEX IF NOT EXISTS mono_for_preview ON jobs(oid,(payload->>'Preview'),id DESC) WHERE kind='mono';
 CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action text, created timestamptz default now());
 CREATE TABLE IF NOT EXISTS media(key text primary key, oid text references orders, kind text, created timestamptz default now());
@@ -100,3 +104,27 @@ CREATE OR REPLACE VIEW preview_versions AS
  FROM jobs j JOIN media m ON m.key=j.result_key AND m.oid=j.oid AND m.kind='preview'
  JOIN orders o ON o.id=j.oid AND m.key<>o.preview
  WHERE j.kind='preview' AND j.state='done' AND j.payload->'Photos'->>0 IS NOT NULL;
+
+-- Only the latest failed attempt for the same order, step and design may be
+-- restarted. The materials dialog and the locked POST use the same rules.
+CREATE OR REPLACE VIEW manual_job_retries AS
+ SELECT j.id,j.oid,j.kind,
+   (j.external_id<>'' AND j.payload->>'terminal' IS DISTINCT FROM 'true'
+     AND j.failure NOT LIKE '%上游任务失败%' AND j.failure NOT LIKE '正面检查未通过%'
+     AND j.failure NOT LIKE '白模未保持%' AND j.failure NOT LIKE '白模缺少%') AS resume
+ FROM jobs j JOIN orders o ON o.id=j.oid
+ WHERE j.state='failed' AND o.stage NOT IN ('pending','expired','refund_review','refunded')
+ AND NOT EXISTS (SELECT FROM jobs newer WHERE newer.oid=j.oid AND newer.id>j.id
+    AND (newer.kind=j.kind OR (j.kind IN ('model_grid','model') AND newer.kind IN ('model_grid','model')))
+    AND (j.kind<>'mono' OR newer.payload->>'Preview'=j.payload->>'Preview'))
+ AND CASE j.kind
+   WHEN 'preview' THEN o.stage IN ('paid','preview') AND o.draws<3
+     AND NOT (coalesce(o.payment_id LIKE 'manual:%',false) AND o.shipping IS NULL)
+   WHEN 'mono' THEN o.stage NOT IN ('drawing','paused')
+     AND (o.preview=j.payload->>'Preview' OR o.stage='preview')
+     AND EXISTS(SELECT FROM preview_versions v WHERE v.oid=o.id AND v.key=j.payload->>'Preview')
+   WHEN 'video' THEN EXISTS(SELECT FROM spaces s WHERE s.id=o.id AND s.deleted_at IS NULL)
+   ELSE j.kind IN ('model_grid','model') AND o.stage='model_failed'
+     AND o.preview=j.payload->>'Preview' AND o.preview<>''
+     AND (j.kind<>'model_grid' OR coalesce(o.snapshot->>'grid','')='')
+ END;

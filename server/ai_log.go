@@ -109,6 +109,11 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 	start := time.Now()
 	var requestID, code string
 	status := 0
+	defer func() {
+		if temporaryAI(a.operation, req.Method, status, err) {
+			err = temporaryCall{err}
+		}
+	}()
 	secret := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 	defer func() {
 		if db == nil {

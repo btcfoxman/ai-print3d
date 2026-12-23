@@ -48,6 +48,8 @@ const materialQuery = orderFiles + `SELECT jsonb_build_object(
  ) ORDER BY f.created,f.key) FROM files f),'[]'),
  'jobs',coalesce((SELECT jsonb_agg(jsonb_build_object(
    'id',j.id,'kind',j.kind,'state',j.state,'updated',j.updated,'failure',j.failure,
+   'retries',j.retry_count,'retryAt',j.retry_at,'retryOf',j.retry_of,
+   'retryMode',(SELECT CASE WHEN r.resume THEN 'resume' ELSE 'restart' END FROM manual_job_retries r WHERE r.id=j.id),
    'result',(SELECT key FROM files WHERE kind=j.kind AND key=j.result_key AND j.state='done'),
    'style',CASE WHEN j.kind='preview' THEN j.payload->>'Style' END,
    'engraving',CASE WHEN j.kind='preview' THEN j.payload->>'Engraving' END,

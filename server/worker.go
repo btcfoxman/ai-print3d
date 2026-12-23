@@ -25,6 +25,8 @@ type job struct {
 	Credits             int
 	Failure             string
 	terminal            bool
+	Retries             int
+	retryable, stale    bool
 	tiles               map[string]string
 }
 
@@ -36,24 +38,29 @@ func schedule() {
  INSERT INTO media_deletions(key,backend) SELECT key,backend FROM expired ON CONFLICT DO NOTHING;
  UPDATE orders SET stage='paused' WHERE stage IN ('paid','preview') AND updated<now()-interval '72 hours';
  UPDATE orders SET stage='refund_review' WHERE stage='paused' AND updated<now()-interval '7 days';
- UPDATE jobs SET state='queued' WHERE state='running' AND kind in ('model','model_grid','video','preview','mono') AND external_id<>'' AND updated<now()-interval '30 minutes';
- WITH stale AS (UPDATE jobs SET state='failed' WHERE state='running' AND updated<now()-interval '30 minutes' RETURNING oid,kind) UPDATE orders SET stage=case when stale.kind in ('model','model_grid') then 'model_failed' when preview<>'' then 'preview' else 'paid' end FROM stale WHERE id=oid AND stage IN ('drawing','modeling') AND stale.kind IN ('preview','model','model_grid');`)
+`)
 		if e != nil {
 			log.Print("scheduler error")
 		}
+		recoverStaleJobs()
 		reconcilePending()
 		time.Sleep(time.Minute)
 	}
 }
 func (j *job) claim(previews bool) error {
-	return db.QueryRow(ctx, `UPDATE jobs SET state='running',updated=now() WHERE id=(
- SELECT q.id FROM jobs q WHERE q.state='queued' AND (q.kind IN ('preview','mono'))=$1
+	return db.QueryRow(ctx, `UPDATE jobs SET state='running',retry_at=NULL,updated=now() WHERE id=(
+ SELECT q.id FROM jobs q WHERE q.state='queued'
+ AND (q.retry_at IS NULL OR q.retry_at<=now())
+ AND (q.retry_count=0 AND q.retry_of IS NULL OR EXISTS (
+    SELECT FROM orders o WHERE o.id=q.oid AND o.stage NOT IN ('pending','expired','refunded','refund_review')
+      AND (q.kind<>'mono' OR o.preview=q.payload->>'Preview' OR o.stage IN ('preview','drawing'))))
+ AND (q.kind IN ('preview','mono'))=$1
  AND (q.kind NOT IN ('model_grid','model') OR NOT EXISTS(
      SELECT FROM jobs w WHERE w.oid=q.oid AND w.kind='mono' AND w.state IN ('queued','running')
        AND w.payload->>'Preview'=q.payload->>'Preview'))
  AND (q.kind<>'model' OR NOT EXISTS(
      SELECT FROM media m WHERE m.oid=q.oid AND m.kind='model_view' AND m.backend='pending_s3'))
- ORDER BY q.id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,oid,kind,payload,external_id`, previews).Scan(&j.ID, &j.Oid, &j.Kind, &j.Input, &j.External)
+ ORDER BY q.id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,oid,kind,payload,external_id,retry_count`, previews).Scan(&j.ID, &j.Oid, &j.Kind, &j.Input, &j.External, &j.Retries)
 }
 func runner(previews bool) {
 	for {
@@ -72,9 +79,7 @@ func runner(previews bool) {
 			j.Failure = e.Error()
 		}
 		if e != nil {
-			if j.Failure == "" {
-				j.Failure = "生成失败，请检查素材和服务状态"
-			}
+			j.recordFailure(e)
 			log.Printf("job %d %s failed", j.ID, j.Kind)
 		}
 		if !j.complete(result, e == nil) {
@@ -94,11 +99,24 @@ func (j *job) complete(key string, success bool) bool {
 			return false
 		}
 	}
+	if !success {
+		deferred, err := j.deferRetry(tx)
+		if err != nil {
+			return false
+		}
+		if deferred {
+			if tx.Commit(ctx) != nil {
+				return false
+			}
+			signal(j.Oid)
+			return true
+		}
+	}
 	state := "failed"
 	if success {
 		state = "done"
 	}
-	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,payload=CASE WHEN $6 THEN payload || '{\"terminal\":true}'::jsonb ELSE payload END,result_key=CASE WHEN kind IN ('preview','mono','model','model_grid','video') AND $2='done' THEN $5::text END,updated=now() WHERE id=$1 AND state='running'", j.ID, state, j.Credits, j.Failure, key, j.terminal)
+	cmd, e := tx.Exec(ctx, "UPDATE jobs SET state=$2,credits=$3,failure=$4,payload=CASE WHEN $6 THEN payload || '{\"terminal\":true}'::jsonb ELSE payload END,result_key=CASE WHEN kind IN ('preview','mono','model','model_grid','video') AND $2='done' THEN $5::text END,updated=now() WHERE id=$1 AND state='running' AND retry_count=$7 AND (NOT $8 OR updated<now()-interval '30 minutes')", j.ID, state, j.Credits, j.Failure, key, j.terminal, j.Retries, j.stale)
 	if e != nil || cmd.RowsAffected() != 1 {
 		return false
 	}
@@ -213,6 +231,7 @@ func (j *job) process() (string, error) {
 		} else if e == nil {
 			if j.Kind == "mono" {
 				e = validateWhite(key)
+				j.terminal = e != nil
 			} else {
 				e = c.reviewFront(key, j.Input.People)
 			}
@@ -223,7 +242,7 @@ func (j *job) process() (string, error) {
 		}
 		if e != nil {
 			j.Failure = e.Error()
-			j.terminal = j.terminal || j.Kind == "model_grid" && errors.Is(e, errTaskFailed)
+			j.terminal = j.terminal || errors.Is(e, errTaskFailed)
 		}
 		return key, e
 	case "model":
@@ -241,7 +260,8 @@ func (j *job) process() (string, error) {
 			time.Sleep(6 * time.Second)
 			out, e := j.legacyModelStatus()
 			if errors.Is(e, errTaskFailed) {
-				break
+				j.terminal = true
+				return "", e
 			}
 			if e != nil {
 				continue

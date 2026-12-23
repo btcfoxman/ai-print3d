@@ -95,7 +95,7 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 			return fmt.Errorf("图像任务编号格式异常（%d 字节），请先按请求 ID 核对受理状态", len(result.ID))
 		}
 		j.External = result.ID
-		tag, e := db.Exec(ctx, "UPDATE jobs SET external_id=$2,updated=now() WHERE id=$1 AND kind=$3 AND state='running' AND external_id=''", j.ID, j.External, j.Kind)
+		tag, e := db.Exec(ctx, "UPDATE jobs SET external_id=$2,updated=now() WHERE id=$1 AND kind=$3 AND state='running' AND external_id='' AND retry_count=$4", j.ID, j.External, j.Kind, j.Retries)
 		if e != nil || tag.RowsAffected() != 1 {
 			return errors.New("图像已提交，但任务编号保存失败，请核实后再操作")
 		}

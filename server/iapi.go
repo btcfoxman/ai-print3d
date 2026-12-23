@@ -546,7 +546,7 @@ func (c modelConfig) intro(j *job, dst string) error {
 			return errors.New("视频接口未返回任务编号")
 		}
 		j.External = v.ID
-		if _, e = db.Exec(ctx, "UPDATE jobs SET external_id=$2 WHERE id=$1", j.ID, j.External); e != nil {
+		if tag, saveErr := db.Exec(ctx, "UPDATE jobs SET external_id=$2,updated=now() WHERE id=$1 AND state='running' AND external_id='' AND retry_count=$3", j.ID, j.External, j.Retries); saveErr != nil || tag.RowsAffected() != 1 {
 			return errors.New("保存视频任务失败")
 		}
 	}
