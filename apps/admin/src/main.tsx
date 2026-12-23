@@ -643,15 +643,21 @@ function Admin() {
         method: body ? "POST" : "GET",
         headers: {
           Authorization: "Bearer " + key,
-          "Content-Type": "application/json",
+          "Content-Type":
+            body instanceof Blob
+              ? "application/octet-stream"
+              : "application/json",
         },
-        body: body && JSON.stringify(body),
+        body: body instanceof Blob ? body : body && JSON.stringify(body),
       });
       if (!r.ok) {
         const info = await r.json().catch(() => ({}));
         throw Error(
           (path.endsWith("/manual-payment") ||
             path.endsWith("/retry") ||
+            path.includes("/production/") ||
+            path.includes("/redo/") ||
+            path.startsWith("orders/") ||
             path.startsWith("admin/ai") ||
             path === "admin/model") &&
             info.error
@@ -689,7 +695,9 @@ function Admin() {
     };
   }, [key]);
   async function execute(id: string, a: string) {
-    const b: any = {};
+    const b: any = {
+      revision: data.orders.find((order: any) => order.id === id)?.revision,
+    };
     if (a === "ship") {
       b.code = prompt("扫描底座二维码")?.split("/").pop();
       b.tracking = prompt("物流单号");
@@ -911,6 +919,11 @@ function Admin() {
                         手动补单
                       </button>
                     )}
+                  {["refining", "slicing"].includes(o.stage) && (
+                    <button className="primary" onClick={() => inspect(o.id)}>
+                      {o.stage === "refining" ? "上传精修模型" : "上传切片"}
+                    </button>
+                  )}
                   {actions[o.stage] && (
                     <button
                       className="primary"

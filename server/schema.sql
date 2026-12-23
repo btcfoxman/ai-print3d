@@ -41,7 +41,7 @@ ALTER TABLE media ADD COLUMN IF NOT EXISTS source_key text;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS view_side text;
 -- Preserve the current tile associations before any further runs replace them.
 UPDATE media m SET source_key=o.snapshot->>'grid',view_side=v.side
- FROM orders o CROSS JOIN LATERAL jsonb_each_text(o.snapshot->'views') v(side,k)
+ FROM orders o CROSS JOIN LATERAL jsonb_each_text(CASE WHEN jsonb_typeof(o.snapshot->'views')='object' THEN o.snapshot->'views' ELSE '{}' END) v(side,k)
  WHERE m.oid=o.id AND m.kind='model_view' AND m.source_key IS NULL AND m.key=v.k AND o.snapshot->>'grid' IS NOT NULL;
 UPDATE jobs j SET payload=j.payload||jsonb_build_object('build',jsonb_build_object(
  'grid',o.snapshot->>'grid','directions',o.snapshot->'directions','requirements',o.snapshot->'requirements','revision',o.work_rev))

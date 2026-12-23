@@ -4,6 +4,7 @@ export interface Material {
   kind: string;
   created: string;
   side?: string;
+  source?: string;
   storage?: string;
   published?: boolean;
   draft?: boolean;
@@ -28,6 +29,10 @@ export interface Job {
   engraving: string | null;
 }
 export interface History {
+  revision: number;
+  grid: string | null;
+  refined: string | null;
+  slice: string | null;
   stage: string;
   people: number;
   created: string;
@@ -70,6 +75,8 @@ const labels: Record<string, string> = {
   model_grid: "六宫格",
   model_view: "切图",
   model: "模型",
+  refine: "精修模型",
+  slice: "切片文件",
   memory: "回忆素材",
   intro: "AI 片头",
   video: "回忆短片",
@@ -83,7 +90,9 @@ const steps = [
   ["mono", "白模生成"],
   ["model_grid", "多视图"],
   ["model", "建模与审核"],
-  ["print", "切片与打印"],
+  ["refine", "精修"],
+  ["slice", "切片"],
+  ["print", "打印"],
   ["quality", "质检与绑码"],
   ["ship", "打包与发货"],
   ["receive", "收货与完成"],
@@ -131,7 +140,14 @@ export function materialFlow(d: History) {
       );
     if (f.kind === "video")
       return f.published ? "已发布短片" : f.draft ? "当前草稿" : "历史短片";
-    if (f.kind === "model") return f.key === d.model ? "当前模型" : "历史模型";
+    const active: Record<string, string | null> = {
+      model: d.model,
+      model_grid: d.grid,
+      refine: d.refined,
+      slice: d.slice,
+    };
+    if (f.kind in active)
+      return (f.key === active[f.kind] ? "当前" : "历史") + labels[f.kind];
     return labels[f.kind] || f.kind;
   }
   function pick(key: string | null, label?: string, composed = false): Item[] {
@@ -147,11 +163,16 @@ export function materialFlow(d: History) {
     .filter((j) => j.preview === d.preview)
     .at(-1);
   const white = d.white || mono?.result || null;
-  const multi = !!d.directions?.length || !!jobs("model_grid").length;
+  const latestBuild = d.jobs
+    .filter((j) => j.kind === "model_grid" || j.kind === "model")
+    .at(-1);
+  const multi =
+    !!d.directions?.length ||
+    (d.stage === "modeling" && latestBuild?.kind === "model_grid");
   const modeling: Step =
     !white && mono && mono.state !== "done"
       ? "mono"
-      : multi && !jobs("model").length
+      : latestBuild?.kind === "model_grid" || (multi && !latestBuild)
         ? "model_grid"
         : "model";
   const stages: Record<string, Step> = {
@@ -163,6 +184,8 @@ export function materialFlow(d: History) {
     modeling,
     model_failed: modeling,
     review: "model",
+    refining: "refine",
+    slicing: "slice",
     queued: "print",
     printing: "print",
     clear_bed: "quality",
@@ -190,6 +213,8 @@ export function materialFlow(d: History) {
     mono: [],
     model_grid: [],
     model: [],
+    refine: [],
+    slice: [],
     print: [],
     quality: [],
     ship: [],
@@ -263,7 +288,13 @@ export function materialFlow(d: History) {
           ...j.views.flatMap((k) => pick(k)),
         ];
         if (j.kind === "model_grid" && j.result)
-          row.output.push(...gallery(tiles));
+          row.output.push(
+            ...gallery(
+              tiles.filter((f) =>
+                f.source ? f.source === j.result : j.result === d.grid,
+              ),
+            ),
+          );
         break;
       case "video":
         row.input = [
@@ -317,9 +348,19 @@ export function materialFlow(d: History) {
   const approved = log("approve");
   if (approved.length)
     rows.model.push({ input: pick(d.model), output: approved });
+  rows.refine.push({ input: pick(d.model), output: pick(d.refined) });
+  rows.slice.push({ input: pick(d.refined), output: pick(d.slice) });
+  for (const f of byKind("refine", "slice")) {
+    if (f.key === d.refined || f.key === d.slice) continue;
+    rows[f.kind === "slice" ? "slice" : "refine"].push({
+      title: "历史版本 · " + time(f.created),
+      input: pick(f.source || null),
+      output: pick(f.key),
+    });
+  }
   rows.print.push({
     input: [
-      ...pick(d.model),
+      ...pick(d.slice),
       ...(d.confirmed
         ? [text("打印规格", spec), text("底座刻字", d.engraving || "无")]
         : []),

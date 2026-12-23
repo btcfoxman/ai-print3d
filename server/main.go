@@ -325,6 +325,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 type actionInput struct {
+	BedCleared                                       bool              `json:"bedCleared,omitempty"`
 	Build                                            *buildTicket      `json:"build,omitempty"`
 	Revision                                         *int64            `json:"revision,omitempty"`
 	AIProvider                                       string            `json:"ai_provider,omitempty"`
@@ -553,6 +554,9 @@ func change(w http.ResponseWriter, r *http.Request) {
 			next = "clear_bed"
 		case a == "clear" && stage == "clear_bed":
 			next = "quality"
+		case a == "reprint" && (stage == "printing" || stage == "clear_bed") && !b.BedCleared:
+			fail(w, 409, "请先现场停机并确认清床")
+			return
 		case a == "reprint" && (stage == "quality" || stage == "packing" || stage == "printing" || stage == "clear_bed"):
 			next = "queued"
 			e = invalidateFrom(tx, id, "print")

@@ -20,6 +20,10 @@ const created = "2026-11-01T12:30:00Z";
 const id = "sample-order-001";
 const history = {
   stage: "review",
+  revision: 0,
+  grid: "model_grid.jpg",
+  refined: null,
+  slice: null,
   people: 3,
   created,
   style: "clay",
@@ -119,6 +123,51 @@ try {
     await page.route("**/ws/**", (r) => r.abort());
     await page.route("**/api/v1/**", (r) => {
       const url = new URL(r.request().url()).pathname;
+      const step = url.split("/").at(-1);
+      const actions = {
+        approve: "refining",
+        print: "printing",
+        reprint: "queued",
+        model: "modeling",
+        model_grid: "modeling",
+      };
+      if (
+        r.request().method() === "POST" &&
+        url.includes("/orders/" + id + "/")
+      ) {
+        if (step === "refine" || step === "slice") {
+          const q = new URL(r.request().url()).searchParams;
+          assert.equal(q.get("revision"), String(details.revision));
+          assert.equal(
+            q.get("size"),
+            String(r.request().postDataBuffer().length),
+          );
+          const key = step + details.revision + "." + q.get("ext");
+          details.files.push({
+            kind: step,
+            key,
+            created,
+            source: step === "refine" ? details.model : details.refined,
+          });
+          if (step === "refine") {
+            details.refined = key;
+            details.slice = null;
+            details.stage = "slicing";
+          } else {
+            details.slice = key;
+            details.stage = "queued";
+          }
+          details.revision++;
+          return r.fulfill({ json: { key, offset: Number(q.get("size")) } });
+        }
+        assert.equal(r.request().postDataJSON().revision, details.revision);
+        if (step === "reprint")
+          assert.equal(r.request().postDataJSON().bedCleared, true);
+        assert.ok(actions[step]);
+        details.stage = actions[step];
+        details.revision++;
+        return r.fulfill({ json: {} });
+      }
       if (url.endsWith("/orders"))
         return r.fulfill({
           json: {
@@ -303,8 +352,41 @@ try {
             .querySelector('nav [aria-current="location"]')
             ?.getAttribute("aria-controls") === "mat-model",
       );
+      const perform = async (label) => {
+        page.once("dialog", (d) => d.accept());
+        await dlg.getByRole("button", { name: label, exact: true }).click();
+      };
+      const upload = async (step, name) => {
+        page.once("dialog", (d) => d.accept());
+        await dlg
+          .locator("#work-" + step)
+          .setInputFiles({
+            name,
+            mimeType: "application/octet-stream",
+            buffer: Buffer.from("sample"),
+          });
+      };
+      await perform("审核通过");
+      await upload("refine", "fixture.stl");
+      await upload("slice", "print.gcode");
+      await perform("登记开打");
+      await perform("重新打印");
+      await dlg.getByText("登记开打", { exact: true }).waitFor();
+      await jump("refine");
+      await upload("refine", "second.stl");
+      await dlg.getByText("上传切片", { exact: true }).waitFor();
+      assert.equal(await dlg.getByText("登记开打", { exact: true }).count(), 0);
+      await dlg.locator("#mat-slice summary").click();
+      await dlg.getByText("历史切片文件", { exact: true }).waitFor();
+      await page.screenshot({ path: dir + "/rework-" + width + ".png" });
+      await perform(width === 390 ? "重新建模" : "重做多视图");
+      await dlg
+        .locator(".mat-summary")
+        .getByText("建模中", { exact: true })
+        .waitFor();
       await page.keyboard.press("Escape");
       await dlg.waitFor({ state: "hidden" });
+      details = structuredClone(history);
       details.stage = "model_failed";
       details.jobs = details.jobs.slice(0, 3);
       const grid = details.jobs.at(-1);

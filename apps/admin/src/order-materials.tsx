@@ -71,11 +71,11 @@ function Media({
   const [downloadError, warn] = useState(false);
   const [data, set] = useState<{ url?: string; text?: string; model?: Blob }>();
   const qr = kind === "qr",
-    model = kind === "model",
+    model = kind === "model" || kind === "refine",
     audio = /\.(ogg|mp3|wav|m4a)$/.test(key),
     video = /\.(mp4|webm)$/.test(key),
     text = /\.(html|txt|json)$/.test(key);
-  const image = !model && !audio && !video && !text;
+  const image = kind !== "slice" && !model && !audio && !video && !text;
   const source = qr ? "qr/" + id : base(id) + "/" + key;
   const path = source + (item.composed ? "?view=color&art=1" : "");
   useEffect(() => {
@@ -144,7 +144,11 @@ function Media({
   return (
     <div ref={card} className={"mat-file " + (!image ? "wide" : "")}>
       <div className="mat-frame">
-        {failed ? (
+        {kind === "slice" ? (
+          <span>
+            {key.split(".").pop()?.toUpperCase()} · 下载后在工作站检查
+          </span>
+        ) : failed ? (
           <button onClick={() => retry((n) => n + 1)}>加载失败 · 重试</button>
         ) : !load && !image ? (
           <button onClick={() => start(true)}>
@@ -476,6 +480,30 @@ function StepRow({
     </div>
   );
 }
+type WorkAction =
+  | "model_grid"
+  | "model"
+  | "approve"
+  | "refine"
+  | "slice"
+  | "print"
+  | "reprint"
+  | "finish"
+  | "clear";
+const workMessages: Record<WorkAction, string> = {
+  model_grid:
+    "按当前 AI 预设重新生成六宫格，成功后自动重新建模。原模型、审核及后续生产结果将失效。两项任务可能产生费用。",
+  model:
+    "按当前 AI 预设重新建模，可能产生费用。成功后需重新审核、精修、切片、打印和质检。",
+  approve: "已检查当前模型，确认通过审核并交付精修？",
+  refine: "确认精修文件来自当前审核通过的模型？保存后需重新切片、打印和质检。",
+  slice: "确认切片文件来自当前精修模型？保存后需重新打印和质检。",
+  print: "已核对当前切片并在现场开始打印？此操作只登记进度。",
+  reprint:
+    "确认设备已停机且已人工清床？当前打印及质检结果将失效，订单将回到待打印。此操作不会控制设备。",
+  finish: "现场打印已完成，准备清床？",
+  clear: "已取下成品并完成人工清床？",
+};
 function Timeline({
   data,
   tools,
@@ -490,6 +518,158 @@ function Timeline({
   const model = data.jobs.filter((j) => j.kind === "model").at(-1);
   const transfer = model?.modelReady ? model.state : undefined;
   const [visible, show] = useState<string>(current.key);
+  const [working, setWorking] = useState("");
+  const [problem, setProblem] = useState("");
+  const { stage, revision } = data;
+  async function run(action: WorkAction, file?: File) {
+    if (
+      working ||
+      !confirm((file ? file.name + "\n" : "") + workMessages[action])
+    )
+      return;
+    const path = "orders/" + encodeURIComponent(tools.id) + "/";
+    setProblem("");
+    setWorking("正在提交…");
+    try {
+      if (file) {
+        const ext = file.name.split(".").pop()?.toLowerCase() || "";
+        if (!file.size || file.size > 256 * 1024 * 1024)
+          throw Error("请选择非空文件，最大 256 MiB");
+        const query = new URLSearchParams({
+          revision: String(revision),
+          ext,
+          size: String(file.size),
+        });
+        let offset = 0;
+        while (offset < file.size) {
+          query.set("offset", String(offset));
+          const part = file.slice(offset, offset + 8 * 1024 * 1024);
+          const result = await (
+            await tools.api(
+              "admin/" + path + "production/" + action + "?" + query,
+              part,
+            )
+          ).json();
+          offset += part.size;
+          if (
+            result.offset !== offset ||
+            !(offset === file.size ? result.key : result.upload)
+          )
+            throw Error("未能确认上传结果，请刷新物料查看");
+          query.set("upload", result.upload);
+          setWorking(
+            "文件上传 " + Math.floor((offset * 100) / file.size) + "%",
+          );
+        }
+      } else if (action === "model_grid" || action === "model") {
+        await tools.api("admin/" + path + "redo/" + action, { revision });
+      } else {
+        await tools.api(path + action, {
+          revision,
+          bedCleared: action === "reprint",
+        });
+      }
+      await refresh();
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : "提交失败，请刷新后重试");
+    } finally {
+      setWorking("");
+    }
+  }
+  function workButtons(step: string) {
+    const button = (action: WorkAction, label: string, primary = false) => (
+      <button
+        type="button"
+        disabled={!!working}
+        className={primary ? "primary" : ""}
+        onClick={() => run(action)}
+      >
+        {label}
+      </button>
+    );
+    const activeBed = stage === "printing" || stage === "clear_bed";
+    if (step === "print") {
+      if (stage === "queued") return button("print", "登记开打", true);
+      if (activeBed || ["quality", "packing"].includes(stage))
+        return (
+          <>
+            {stage === "printing" && button("finish", "打印完成", true)}
+            {stage === "clear_bed" && button("clear", "已人工清床", true)}
+            {button("reprint", "重新打印")}
+            {activeBed && (
+              <small>如需回到前序，先现场停机清床，再点重新打印。</small>
+            )}
+          </>
+        );
+    }
+    if (
+      ![
+        "model_failed",
+        "review",
+        "refining",
+        "slicing",
+        "queued",
+        "quality",
+        "packing",
+      ].includes(stage)
+    )
+      return null;
+    if (step === "model_grid" && data.confirmed && data.white)
+      return button("model_grid", "重做多视图");
+    if (step === "model")
+      return (
+        <>
+          {stage === "review" &&
+            data.model &&
+            button("approve", "审核通过", true)}
+          {data.confirmed && data.white && button("model", "重新建模")}
+        </>
+      );
+    if (!data.model || stage === "model_failed" || stage === "review")
+      return null;
+    if (step !== "refine" && step !== "slice") return null;
+    const refine = step === "refine";
+    if (!refine && !data.refined)
+      return stage !== "refining" ? (
+        <small>旧订单需先上传精修模型，才能重新切片。</small>
+      ) : null;
+    const existing = refine ? data.refined : data.slice;
+    const accept = refine ? ".glb,.stl" : ".3mf,.gcode";
+    const inputId = "work-" + step;
+    return (
+      <>
+        <input
+          hidden
+          key={revision}
+          id={inputId}
+          type="file"
+          accept={accept}
+          disabled={!!working}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void run(step, file);
+          }}
+        />
+        <button
+          className={existing ? "" : "primary"}
+          disabled={!!working}
+          onClick={() => document.getElementById(inputId)?.click()}
+        >
+          {refine
+            ? existing
+              ? "重新精修"
+              : "上传精修模型"
+            : existing
+              ? "重新切片"
+              : "上传切片"}
+        </button>
+        <small>
+          {refine ? "GLB / STL" : "已切片的 3MF / G-code"} · 最大 256 MiB
+        </small>
+      </>
+    );
+  }
   const scroll = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLElement>(null);
   function jump(key: string, animate = true) {
@@ -505,7 +685,7 @@ function Timeline({
   }
   useLayoutEffect(() => {
     jump(current.key, false);
-  }, []);
+  }, [current.key]);
   useEffect(() => {
     const button = rail.current?.querySelector<HTMLElement>(
       '[aria-current="location"]',
@@ -527,6 +707,16 @@ function Timeline({
         <span>
           {data.people} 人款{data.engraving ? " · " + data.engraving : ""}
         </span>
+        {working && <strong role="status">{working}</strong>}
+        {problem && (
+          <button
+            role="alert"
+            className="warning"
+            onClick={() => setProblem("")}
+          >
+            {problem} ×
+          </button>
+        )}
         <button className="link" onClick={() => jump(current.key)}>
           <LocateFixed size={15} />
           定位当前
@@ -582,6 +772,7 @@ function Timeline({
                 {s.key === "model_grid" && data.directions?.length > 0 && (
                   <small>补充 {data.directions.length} 个视角</small>
                 )}
+                <div className="work-actions">{workButtons(s.key)}</div>
               </div>
               {!s.rows.length ? (
                 <p>
@@ -594,14 +785,39 @@ function Timeline({
                         : "暂无输入或输出物料"}
                 </p>
               ) : (
-                s.rows.map((row, index) => (
-                  <StepRow
-                    key={row.job?.id ?? "record" + index}
-                    row={row}
-                    tools={tools}
-                    refresh={refresh}
-                  />
-                ))
+                s.rows.map((row, index) => {
+                  const old =
+                    row.title?.startsWith("历史版本") ||
+                    (row.job?.result &&
+                      ((s.key === "model" && row.job.result !== data.model) ||
+                        (s.key === "model_grid" &&
+                          row.job.result !== data.grid)));
+                  const content = (
+                    <StepRow
+                      key={row.job?.id ?? "record" + index}
+                      row={row}
+                      tools={tools}
+                      refresh={refresh}
+                    />
+                  );
+                  return old ? (
+                    <details
+                      className="work-history"
+                      key={row.job?.id ?? index}
+                    >
+                      <summary>
+                        {row.title ||
+                          "历史版本 · #" +
+                            row.job?.id +
+                            " · " +
+                            time(row.job!.updated)}
+                      </summary>
+                      {content}
+                    </details>
+                  ) : (
+                    content
+                  );
+                })
               )}
             </section>
           ))}

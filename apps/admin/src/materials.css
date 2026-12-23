@@ -444,3 +444,38 @@ dialog.mat-modal {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.mat-heading {
+  flex-wrap: wrap;
+}
+.work-actions:not(:empty) {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.work-actions button {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.work-actions small,
+.work-history summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+.work-history {
+  border-top: 1px solid var(--line);
+  padding: 9px 0;
+}
+.work-history summary {
+  cursor: pointer;
+}
+.work-history summary:hover {
+  color: var(--teal);
+}
+.mat-summary [role="alert"] {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
