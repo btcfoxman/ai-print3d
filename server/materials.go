@@ -10,6 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const materialKeyPattern = `^[a-f0-9]{40}\.(jpg|mp4|stl|glb|html|mp3|m4a|wav|ogg|txt|json|png|webp|webm)$`
+
+var materialKey = regexp.MustCompile(materialKeyPattern)
+
 // Keep the catalogue and the byte route under the same order and space policy.
 // Transient provider references, private storage paths and request payloads
 // must never be returned to the browser.
@@ -19,7 +23,7 @@ const orderFiles = `WITH files AS (
    m.kind IN ('photo','preview','mono','model_grid','model_view','model')
    OR (m.kind IN ('memory','video','intro','html','audio','text')
        AND EXISTS(SELECT FROM spaces WHERE id=$1 AND deleted_at IS NULL)))
- AND m.key ~ '^[a-f0-9]{40}\.(jpg|mp4|stl|glb|html|mp3|m4a|wav|ogg|txt|json|png|webp|webm)$'
+ AND m.key ~ '` + materialKeyPattern + `'
 ) `
 
 // Read a consistent snapshot, including earlier attempts beyond the dashboard's
@@ -82,7 +86,6 @@ func orderMaterials(w http.ResponseWriter, r *http.Request) {
 
 // Additional formats for read-only inspection. Keep the public and signed file
 // allowlist unchanged. HTML is always shown as inert text.
-var extraMaterial = regexp.MustCompile(`^[a-f0-9]{40}\.(mp3|m4a|wav|ogg|txt|json|png|webp|webm)$`)
 var materialTypes = map[string]string{
 	".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
 	".mp4": "video/mp4", ".webm": "video/webm", ".ogg": "audio/ogg",

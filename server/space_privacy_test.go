@@ -114,6 +114,11 @@ func TestSpacePrivacy(t *testing.T) {
 	call(renewed, nil, nil, "", 200)
 	call(old, nil, nil, "", 403)
 	call(del, M{}, buyer, "", 400)
+	audio := token(20) + ".wav"
+	if os.WriteFile(path(audio), []byte("sound"), 0600) != nil {
+		t.Fatal("audio fixture")
+	}
+	sql("INSERT INTO media(oid,key,kind) VALUES($1,$2,'audio')", id, audio)
 	sql("INSERT INTO jobs(oid,kind,state,payload) VALUES($1,'video','running','{}')", id)
 	call(del, confirm, buyer, "", 200)
 	call(del, confirm, buyer, "", 410)
@@ -136,7 +141,7 @@ func TestSpacePrivacy(t *testing.T) {
 		t.Fatal("late job restored space")
 	}
 	removeBatch()
-	for _, k := range []string{photo, intro, video, html, late} {
+	for _, k := range []string{photo, intro, video, html, late, audio} {
 		if _, e := os.Stat(path(k)); !os.IsNotExist(e) {
 			t.Fatal("file left behind")
 		}

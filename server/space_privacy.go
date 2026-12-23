@@ -195,7 +195,7 @@ func removeBatch() {
 	}
 }
 func erase(key, backend, bucket, name string) error {
-	if !safeFile.MatchString(key) {
+	if !materialKey.MatchString(key) {
 		return storageErr
 	}
 	if e := os.Remove(path(key)); e != nil && !errors.Is(e, os.ErrNotExist) {

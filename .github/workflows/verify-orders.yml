@@ -44,7 +44,9 @@ jobs:
       - name: Check desktop and mobile order materials with synthetic data
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-noto-cjk
+          sudo apt-get install -y -qq fonts-noto-cjk ffmpeg
+          ffmpeg -loglevel error -f lavfi -i sine=frequency=440:duration=1 /tmp/sample.wav
+          ffmpeg -loglevel error -f lavfi -i color=c=teal:s=128x128:d=1 -c:v libx264 /tmp/sample.mp4
           npm install --no-save --ignore-scripts playwright@1.56.1
           node checks/materials.mjs
       - uses: actions/upload-artifact@v6

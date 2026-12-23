@@ -3,6 +3,8 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { readFile, mkdir } from "node:fs/promises";
 import { preview } from "vite";
+import { Mesh, TorusKnotGeometry } from "three";
+import { STLExporter } from "three/addons/exporters/STLExporter.js";
 
 const server = await preview({
   base: "/admin/",
@@ -64,8 +66,9 @@ const history = {
   })),
 };
 const picture = await readFile("../../server/testdata/family.jpg");
-const triangle =
-  "solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid a\n";
+const stl = new STLExporter().parse(new Mesh(new TorusKnotGeometry()));
+const wav = await readFile("/tmp/sample.wav");
+const mp4 = await readFile("/tmp/sample.mp4");
 try {
   for (const width of [1440, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 880 } });
@@ -99,7 +102,11 @@ try {
           body: "<script>throw Error('unsafe')</script>",
         });
       if (url.endsWith(".stl"))
-        return r.fulfill({ contentType: "model/stl", body: triangle });
+        return r.fulfill({ contentType: "model/stl", body: stl });
+      if (url.endsWith(".wav"))
+        return r.fulfill({ contentType: "audio/wav", body: wav });
+      if (url.endsWith(".mp4"))
+        return r.fulfill({ contentType: "video/mp4", body: mp4 });
       errors.push(url);
       return r.abort();
     });
@@ -145,11 +152,30 @@ try {
         .getByText(/正面小图/)
         .first()
         .waitFor();
-      await page.waitForTimeout(450);
+      await page.waitForFunction(
+        () =>
+          document.querySelectorAll("#mat-model_grid .mat-thumb img").length ===
+          8,
+      );
+      if (width === 1440)
+        assert.ok(
+          await dlg
+            .locator("#mat-model_grid")
+            .evaluate(
+              (el) =>
+                el.getBoundingClientRect().bottom <=
+                el.parentNode.getBoundingClientRect().bottom,
+            ),
+        );
       await page.screenshot({ path: dir + "/grid-" + width + ".png" });
       await jump("video");
-      await dlg.getByText("播放音频").waitFor();
-      await dlg.getByText("播放视频").waitFor();
+      await dlg.getByText("播放音频").click();
+      await dlg.getByText("播放视频").click();
+      await page.waitForFunction(() =>
+        ["audio", "video"].every(
+          (tag) => document.querySelector("#mat-video " + tag)?.readyState >= 2,
+        ),
+      );
       await dlg.getByText("查看文本").click();
       await dlg
         .locator("pre")
