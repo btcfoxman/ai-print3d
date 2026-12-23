@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -34,6 +35,84 @@ func fixtureGLB() []byte {
 	b.Write(meta)
 	b.WriteString("\x04\x00\x00\x00BIN\x00abcd")
 	return b.Bytes()
+}
+
+func TestModelDownloadRecovery(t *testing.T) {
+	original := assetClient
+	defer func() { assetClient = original }()
+	blob := fixtureGLB()
+	for _, mode := range []string{"resume", "weak etag", "ignore range", "different etag", "wrong offset", "short body", "request limit"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("MEDIA_DIR", dir)
+			attempts := 0
+			assetClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
+				attempts++
+				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "" || r.Header.Get("Accept-Encoding") != "identity" {
+					t.Fatal("unexpected asset request")
+				}
+				w := httptest.NewRecorder()
+				w.Header().Set("ETag", `"v1"`)
+				offset := 24 * (attempts - 1)
+				if attempts == 1 {
+					if mode == "weak etag" {
+						w.Header().Set("ETag", `W/"v1"`)
+					}
+					if mode != "short body" {
+						w.Header().Set("Content-Length", fmt.Sprint(len(blob)))
+					}
+					w.Write(blob[:24])
+				} else {
+					if attempts > 3 || r.Header.Get("Range") != fmt.Sprintf("bytes=%d-", offset) || r.Header.Get("If-Range") != `"v1"` {
+						t.Fatal("invalid continuation", attempts)
+					}
+					if mode == "ignore range" {
+						w.Write(blob)
+						return w.Result(), nil
+					}
+					if mode == "different etag" {
+						w.Header().Set("ETag", `"v2"`)
+					}
+					from := offset
+					if mode == "wrong offset" {
+						from--
+					}
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(blob)-1, len(blob)))
+					w.Header().Set("Content-Length", fmt.Sprint(len(blob)-offset))
+					w.WriteHeader(http.StatusPartialContent)
+					if mode == "request limit" {
+						w.Write(blob[offset : offset+24])
+					} else {
+						w.Write(blob[offset:])
+					}
+				}
+				return w.Result(), nil
+			})}
+			key, err := downloadGLB(0, "https://files.example/result?sig=private")
+			if mode == "resume" {
+				got, readErr := os.ReadFile(path(key))
+				if err != nil || readErr != nil || attempts != 2 || !bytes.Equal(got, blob) {
+					t.Fatal("incomplete resumed file", attempts, err, readErr)
+				}
+				return
+			}
+			want := 2
+			if mode == "weak etag" || mode == "short body" {
+				want = 1
+			} else if mode == "request limit" {
+				want = 3
+			}
+			files, readErr := os.ReadDir(dir)
+			if err == nil || strings.Contains(err.Error(), "private") || key != "" || readErr != nil || len(files) != 0 || attempts != want {
+				t.Fatal("unsafe download or leaked fragment", attempts, err, readErr)
+			}
+			j := job{External: "task_abc"}
+			j.recordFailure(err)
+			if !j.retryable || j.terminal {
+				t.Fatal("must resume the same task")
+			}
+		})
+	}
 }
 
 func TestWhiteModelViews(t *testing.T) {
@@ -88,6 +167,20 @@ func TestWhiteModelViews(t *testing.T) {
 					t.Fatalf("%s status=%d %s", uri, w.Code, w.Body.String())
 				}
 			}
+			checkProgress := func(phase, text string) {
+				t.Helper()
+				r := httptest.NewRequest("GET", "/orders/"+id, nil)
+				r.AddCookie(cookie)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				var body struct {
+					ModelTransfer string
+					Progress      orderProgress
+				}
+				if json.Unmarshal(w.Body.Bytes(), &body) != nil || w.Code != 200 || body.ModelTransfer != phase || !strings.Contains(body.Progress.Title, text) {
+					t.Fatalf("unexpected model status %d %+v", w.Code, body)
+				}
+			}
 			blobs := map[string][]byte{}
 			var current string
 			slow = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
@@ -133,8 +226,9 @@ func TestWhiteModelViews(t *testing.T) {
 					w.Write(grid.Bytes())
 				} else {
 					downloads++
+					checkProgress("running", "正在下载并校验")
 					if downloads == 1 {
-						w.Write([]byte("invalid glb"))
+						w.Write(fixtureGLB()[:24])
 					} else {
 						w.Write(fixtureGLB())
 					}
@@ -255,16 +349,37 @@ func TestWhiteModelViews(t *testing.T) {
 				t.Fatal("unexpected extra cost")
 			}
 			j = claim("model")
-			if _, err := j.process(); err == nil || !j.complete("", false) {
+			_, transferErr := j.process()
+			if transferErr == nil {
 				t.Fatal("accepted truncated model")
 			}
-			post("/orders/"+id+"/retry", M{"preview": "wrong"}, true, 200)
+			j.recordFailure(transferErr)
+			if !j.retryable || j.terminal || !j.complete("", false) {
+				t.Fatal("download failure did not schedule recovery")
+			}
+			checkProgress("queued", "等待重新下载")
+			exec("UPDATE jobs SET retry_at=now() WHERE id=$1", j.ID)
 			j = claim("model")
+			if len(directions) > 0 {
+				j.Retries = len(retryDelays)
+				exec("UPDATE jobs SET retry_count=$2 WHERE id=$1", j.ID, j.Retries)
+				if !j.complete("", false) {
+					t.Fatal("cannot simulate exhausted retries")
+				}
+				checkProgress("failed", "文件接收异常")
+				post("/orders/"+id+"/retry", M{"preview": "wrong"}, true, 200)
+				checkProgress("queued", "等待重新下载")
+				j = claim("model")
+			}
 			key, err := j.process()
 			if err != nil || modelsSubmitted != 1 || !strings.HasSuffix(key, ".glb") || !storeMedia(id, "model", key) || !j.complete(key, true) {
 				t.Fatal("model recovery", err, modelsSubmitted)
 			}
+			checkProgress("done", "正在审核模型")
 			var ok bool
+			if db.QueryRow(ctx, `SELECT count(*)=2 AND count(*) FILTER (WHERE failure='')=1 AND bool_and(endpoint='/{model_url}' AND options LIKE 'GLB%') FROM ai_calls WHERE operation='模型下载'`).Scan(&ok) != nil || !ok {
+				t.Fatal("missing or sensitive model download logs")
+			}
 			if db.QueryRow(ctx, `SELECT stage='review' AND model=$1 AND snapshot->>'white'=$2 AND NOT EXISTS(SELECT FROM ai_calls WHERE endpoint LIKE '%task_abc%' OR failure LIKE '%sig=%') FROM orders WHERE id=$3`, key, white, id).Scan(&ok) != nil || !ok {
 				t.Fatal("review or log redaction")
 			}

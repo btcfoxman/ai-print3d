@@ -2,13 +2,11 @@ package main
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -147,60 +145,6 @@ func (c modelConfig) modelCall(id string, body M, count int) (modelTask, error) 
 	return task, err
 }
 
-// Validate the binary container before registration. The mesh itself is
-// checked on the workstation after applying the scene's transforms.
-func downloadGLB(rawURL string) (string, error) {
-	stream, err := aiAsset(rawURL)
-	if err != nil {
-		return "", err
-	}
-	defer stream.Close()
-	var header [20]byte
-	if _, err = io.ReadFull(stream, header[:]); err != nil {
-		return "", errors.New("GLB 文件不完整")
-	}
-	u := binary.LittleEndian.Uint32
-	size := int64(u(header[8:12]))
-	metaSize := int64(u(header[12:16]))
-	if string(header[:4]) != "glTF" || u(header[4:8]) != 2 || size > 256<<20 || size%4 != 0 || metaSize < 4 || metaSize > 16<<20 || metaSize%4 != 0 || size < metaSize+32 || string(header[16:]) != "JSON" {
-		return "", errors.New("无效的 GLB 2.0 文件或超出大小限制")
-	}
-	metadata := make([]byte, metaSize)
-	var doc struct {
-		Asset   struct{ Version string }
-		Meshes  []json.RawMessage
-		Buffers []struct {
-			URI        string
-			ByteLength int64
-		}
-		Images []struct{ URI string }
-	}
-	if _, err = io.ReadFull(stream, metadata); err != nil || json.Unmarshal(metadata, &doc) != nil || doc.Asset.Version != "2.0" || len(doc.Meshes) == 0 || len(doc.Buffers) != 1 || doc.Buffers[0].URI != "" {
-		return "", errors.New("GLB 缺少内嵌模型数据")
-	}
-	for _, image := range doc.Images {
-		if image.URI != "" && !strings.HasPrefix(image.URI, "data:image/") {
-			return "", errors.New("GLB 含外部贴图")
-		}
-	}
-	var chunk [8]byte
-	remaining := size - metaSize - 28
-	if _, err = io.ReadFull(stream, chunk[:]); err != nil || string(chunk[4:]) != "BIN\x00" || int64(u(chunk[:4])) != remaining || doc.Buffers[0].ByteLength <= 0 || remaining-doc.Buffers[0].ByteLength < 0 || remaining-doc.Buffers[0].ByteLength > 3 {
-		return "", errors.New("GLB 二进制块无效")
-	}
-	key := token(20) + ".glb"
-	file, err := os.OpenFile(path(key), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return "", errors.New("无法创建模型文件")
-	}
-	n, err := io.Copy(file, io.MultiReader(bytes.NewReader(header[:]), bytes.NewReader(metadata), bytes.NewReader(chunk[:]), io.LimitReader(stream, remaining+1)))
-	if closeErr := file.Close(); err != nil || closeErr != nil || n != size {
-		_ = os.Remove(path(key))
-		return "", errors.New("GLB 下载不完整或长度不符")
-	}
-	return key, nil
-}
-
 func (j *job) generateGLB(c modelConfig) (string, error) {
 	// A queued job from before the migration has no engine yet. Mark it
 	// before the first submission so a restart uses the right poller.
@@ -245,7 +189,14 @@ func (j *job) generateGLB(c modelConfig) (string, error) {
 		} else {
 			failures = 0
 			if task.Status == "success" {
-				return downloadGLB(task.Output.URL)
+				// Record provider success before the potentially slow CDN transfer.
+				tag, err := db.Exec(ctx, `UPDATE jobs SET model_ready=true,updated=now()
+ WHERE id=$1 AND oid=$2 AND kind='model' AND state='running' AND retry_count=$3 AND external_id=$4`, j.ID, j.Oid, j.Retries, j.External)
+				if err != nil || tag.RowsAffected() != 1 {
+					return "", errors.New("无法记录模型下载状态")
+				}
+				signal(j.Oid)
+				return downloadGLB(j.ID, task.Output.URL)
 			}
 		}
 		time.Sleep(6 * time.Second)

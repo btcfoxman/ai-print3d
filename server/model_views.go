@@ -119,10 +119,12 @@ func queueModelStep(tx pgx.Tx, id, preview string, people int) error {
 	}
 	// Poll a known task after transport or download failure. Only a confirmed
 	// terminal failure permits replacing a known ID on explicit admin retry.
-	_, err = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload,external_id)
-   SELECT $1,$2,$3,coalesce((SELECT CASE WHEN state='failed' AND payload->>'terminal' IS DISTINCT FROM 'true'
-      THEN external_id END FROM jobs WHERE oid=$1 AND kind=$2 AND payload->>'engine'=$4
-      AND payload->>'Preview'=$5 ORDER BY id DESC LIMIT 1),'')`,
+	_, err = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload,external_id,model_ready)
+   SELECT $1,$2,$3,coalesce(prev.external_id,''),coalesce(prev.model_ready,false)
+   FROM (VALUES (1)) seed(n) LEFT JOIN (
+      SELECT state,external_id,model_ready,payload FROM jobs WHERE oid=$1 AND kind=$2 AND payload->>'engine'=$4
+      AND payload->>'Preview'=$5 ORDER BY id DESC LIMIT 1
+   ) prev ON prev.state='failed' AND prev.external_id<>'' AND prev.payload->>'terminal' IS DISTINCT FROM 'true'`,
 		id, kind, b, model3D, preview)
 	return err
 }

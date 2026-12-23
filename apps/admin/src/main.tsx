@@ -799,7 +799,10 @@ function Admin() {
                       className="primary"
                       onClick={() => execute(o.id, actions[o.stage][0])}
                     >
-                      {actions[o.stage][1]}
+                      {o.stage === "model_failed" &&
+                      o.modelTransfer === "failed"
+                        ? "恢复下载"
+                        : actions[o.stage][1]}
                     </button>
                   )}
                   {o.stage === "quality" && (
@@ -980,6 +983,7 @@ function Admin() {
                   <code>#{j.id}</code>
                   <b>{jobNames[j.kind] || j.kind}</b>
                   <Status
+                    transfer={j.model_ready ? j.state : undefined}
                     stage={j.state === "queued" ? "queued_job" : j.state}
                   />
                   {j.retry_of && <span>手动重试自 #{j.retry_of}</span>}

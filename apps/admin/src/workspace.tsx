@@ -85,6 +85,9 @@ const stages: Record<string, string> = {
   drawing: "生成造型",
   preview: "待确认",
   modeling: "建模中",
+  model_downloading: "模型已生成 · 下载校验中",
+  model_wait: "模型已生成 · 等待重新下载",
+  model_download_failed: "模型已生成 · 文件异常",
   model_failed: "建模异常",
   review: "待审核",
   queued: "待打印",
@@ -106,8 +109,30 @@ const stages: Record<string, string> = {
   done: "已完成",
   superseded: "已替换",
 };
-export function Status({ stage }: { stage: string }) {
-  const tone = ["model_failed", "refund_review", "failed"].includes(stage)
+export function Status({
+  stage,
+  transfer,
+}: {
+  stage: string;
+  transfer?: string | null;
+}) {
+  if (
+    stage === "modeling" ||
+    stage === "running" ||
+    stage === "queued_job" ||
+    stage === "retry_wait"
+  ) {
+    if (transfer === "running") stage = "model_downloading";
+    if (transfer === "queued") stage = "model_wait";
+  }
+  if ((stage === "model_failed" || stage === "failed") && transfer === "failed")
+    stage = "model_download_failed";
+  const tone = [
+    "model_download_failed",
+    "model_failed",
+    "refund_review",
+    "failed",
+  ].includes(stage)
     ? "red"
     : [
           "pending",
@@ -116,10 +141,12 @@ export function Status({ stage }: { stage: string }) {
           "packing",
           "queued",
           "preview",
+          "model_wait",
           "retry_wait",
         ].includes(stage)
       ? "amber"
       : [
+            "model_downloading",
             "modeling",
             "drawing",
             "printing",
@@ -310,7 +337,7 @@ export function OrderList({
                         </small>
                       </td>
                       <td>
-                        <Status stage={o.stage} />
+                        <Status stage={o.stage} transfer={o.modelTransfer} />
                         {o.needs_address && <small>待补地址</small>}
                       </td>
                       <td>

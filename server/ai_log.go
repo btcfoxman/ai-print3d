@@ -105,6 +105,24 @@ func providerError(raw []byte, secret, prompt string) (code, message, requestID 
 	return
 }
 
+func (a aiRecord) save(start time.Time, host, method string, status int, requestID, code, secret string, err error) {
+	if db == nil {
+		return
+	}
+	failure := ""
+	if err != nil {
+		failure = cleanMessage(err.Error(), secret)
+	}
+	c, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, e := db.Exec(c, `INSERT INTO ai_calls(job_id,started,operation,model,host,method,endpoint,options,http_status,elapsed_ms,request_id,error_code,failure)
+  VALUES(nullif($1::bigint,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+		a.jobID, start, a.operation, ref(a.model, secret), host, method, a.endpoint, a.options, status, time.Since(start).Milliseconds(), requestID, code, failure)
+	if e != nil {
+		log.Printf("AI call log unavailable for job %d", a.jobID)
+	}
+}
+
 func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte) error) (err error) {
 	start := time.Now()
 	var requestID, code string
@@ -115,23 +133,7 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 		}
 	}()
 	secret := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-	defer func() {
-		if db == nil {
-			return
-		}
-		failure := ""
-		if err != nil {
-			failure = cleanMessage(err.Error(), secret)
-		}
-		c, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-		_, e := db.Exec(c, `INSERT INTO ai_calls(job_id,started,operation,model,host,method,endpoint,options,http_status,elapsed_ms,request_id,error_code,failure)
-  VALUES(nullif($1::bigint,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-			a.jobID, start, a.operation, ref(a.model, secret), req.URL.Hostname(), req.Method, a.endpoint, a.options, status, time.Since(start).Milliseconds(), requestID, code, failure)
-		if e != nil {
-			log.Printf("AI call log unavailable for job %d", a.jobID)
-		}
-	}()
+	defer func() { a.save(start, req.URL.Hostname(), req.Method, status, requestID, code, secret, err) }()
 	res, e := client.Do(req)
 	if e != nil {
 		return errors.New(a.operation + "接口连接失败或超时")

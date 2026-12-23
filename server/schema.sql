@@ -29,6 +29,7 @@ ALTER TABLE jobs ADD COLUMN IF NOT EXISTS result_key text;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS retry_count integer NOT NULL DEFAULT 0;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS retry_of bigint;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS model_ready boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS order_job_history ON jobs(oid,kind,id DESC);
 CREATE INDEX IF NOT EXISTS mono_for_preview ON jobs(oid,(payload->>'Preview'),id DESC) WHERE kind='mono';
 CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action text, created timestamptz default now());

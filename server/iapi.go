@@ -356,12 +356,20 @@ var assetClient = &http.Client{Timeout: 3 * time.Minute, Transport: publicTransp
 	return nil
 }}
 
-func aiAsset(raw string) (io.ReadCloser, error) {
-	u, e := url.Parse(raw)
-	if e != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
+func assetRequest(c context.Context, raw string) (*http.Request, error) {
+	req, e := http.NewRequestWithContext(c, http.MethodGet, raw, nil)
+	if e != nil || req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Hostname() == "" {
 		return nil, errors.New("无效的生成结果地址")
 	}
-	r, e := assetClient.Get(raw)
+	return req, nil
+}
+
+func aiAsset(raw string) (io.ReadCloser, error) {
+	req, e := assetRequest(ctx, raw)
+	if e != nil {
+		return nil, e
+	}
+	r, e := assetClient.Do(req)
 	if e != nil {
 		return nil, errors.New("无法下载生成结果")
 	}

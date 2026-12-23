@@ -331,6 +331,8 @@ function Timeline({
 }) {
   const flow = useMemo(() => materialFlow(data), [data]);
   const current = flow.find((s) => s.active)!;
+  const model = data.jobs.filter((j) => j.kind === "model").at(-1);
+  const transfer = model?.modelReady ? model.state : undefined;
   const [visible, show] = useState<string>(current.key);
   const scroll = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLElement>(null);
@@ -364,7 +366,7 @@ function Timeline({
   return (
     <>
       <div className="mat-summary">
-        <Status stage={data.stage} />
+        <Status stage={data.stage} transfer={transfer} />
         <strong>{data.needsAddress ? "待补地址" : current.title}</strong>
         <span>
           {data.people} 人款{data.engraving ? " · " + data.engraving : ""}
@@ -417,7 +419,7 @@ function Timeline({
                 </span>
                 <h3>{s.title}</h3>
                 {s.active ? (
-                  <Status stage={data.stage} />
+                  <Status stage={data.stage} transfer={transfer} />
                 ) : (
                   <small>{s.state}</small>
                 )}
@@ -444,6 +446,7 @@ function Timeline({
                           {kinds[job.kind]} #{job.id}
                         </b>
                         <Status
+                          transfer={job.modelReady ? job.state : undefined}
                           stage={
                             job.retryAt
                               ? "retry_wait"

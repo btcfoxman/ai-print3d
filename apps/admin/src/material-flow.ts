@@ -9,6 +9,7 @@ export interface Material {
   draft?: boolean;
 }
 export interface Job {
+  modelReady: boolean;
   retries: number;
   retryAt: string | null;
   retryOf: number | null;

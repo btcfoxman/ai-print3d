@@ -9,6 +9,18 @@ type orderProgress struct {
 	Hold      bool   `json:"hold"`
 }
 
+func orderStatus(stage, transfer string, hasPreview, needsAddress bool) orderProgress {
+	switch {
+	case stage == "modeling" && transfer == "running":
+		return orderProgress{3, "3D 模型已生成，正在下载并校验", "3D model ready. Downloading and verifying the file", false}
+	case stage == "modeling" && transfer == "queued":
+		return orderProgress{3, "3D 模型已生成，等待重新下载", "3D model ready. Waiting to retry the download", false}
+	case stage == "model_failed" && transfer == "failed":
+		return orderProgress{3, "3D 模型已生成，文件接收异常，等待人工处理", "3D model ready. File transfer issue under review", true}
+	}
+	return productionProgress(stage, hasPreview, needsAddress)
+}
+
 func productionProgress(stage string, hasPreview, needsAddress bool) orderProgress {
 	switch stage {
 	case "pending":

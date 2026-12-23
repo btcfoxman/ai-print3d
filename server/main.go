@@ -258,7 +258,9 @@ func detail(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	query := `SELECT jsonb_build_object('id',id,'stage',stage,'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'people',people,'price',price,'currency',currency,'preview',preview,
+	query := `SELECT jsonb_build_object('id',id,'stage',stage,
+    'modelTransfer',(SELECT CASE WHEN model_ready THEN state END FROM jobs WHERE oid=orders.id AND kind='model' ORDER BY jobs.id DESC LIMIT 1),
+    'provider',provider,'space',(select jsonb_build_object('deleted',deleted_at IS NOT NULL,'locked',view_hash<>'','managed',manager_hash=orders.owner_hash) from spaces where spaces.id=orders.id),'manual',coalesce(payment_id like 'manual:%',false),'needsAddress',coalesce(payment_id like 'manual:%' AND shipping IS NULL,false),'people',people,'price',price,'currency',currency,'preview',preview,
     'versions',CASE WHEN stage IN ('preview','drawing') THEN coalesce((
       SELECT jsonb_agg(jsonb_build_object(
        'preview',v.key,'style',v.style,'engraving',v.engraving,
@@ -290,7 +292,8 @@ func detail(w http.ResponseWriter, r *http.Request) {
 	if !mgr {
 		stage, _ := data["stage"].(string)
 		preview, _ := data["preview"].(string)
-		data["progress"] = productionProgress(stage, preview != "", data["needsAddress"] == true)
+		transfer, _ := data["modelTransfer"].(string)
+		data["progress"] = orderStatus(stage, transfer, preview != "", data["needsAddress"] == true)
 	}
 	send(w, data)
 }
@@ -300,10 +303,12 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data json.RawMessage
-	e := db.QueryRow(ctx, `SELECT jsonb_build_object('pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
+	e := db.QueryRow(ctx, `SELECT jsonb_build_object('pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,
+    (SELECT CASE WHEN model_ready THEN state END FROM jobs WHERE oid=o.id AND kind='model' ORDER BY jobs.id DESC LIMIT 1) as "modelTransfer",
+    o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
     (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
     (select substr(e.action,length('duplicate-alipay:')+1) from events e where e.oid=o.id and e.action like 'duplicate-alipay:%' order by e.id desc limit 1) as duplicate,
-    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.people,o.price,o.currency,o.style,o.engraving,o.model,o.snapshot->>'grid' AS grid,o.snapshot->>'white' as white,(select count(*) from media m where m.oid=o.id and m.kind='model_view' and m.backend='s3') as synced,o.snapshot->'directions' AS directions,o.snapshot->'views' AS views,o.preview,(select state from jobs where oid=o.id and kind='mono' and payload->>'Preview'=o.preview order by jobs.id desc limit 1) as mono_state,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure,retry_count,retry_at,retry_of,payload->>'engine' as engine,
+    (select login from customers c where 'account:'||c.id=o.owner_hash) as buyer,o.people,o.price,o.currency,o.style,o.engraving,o.model,o.snapshot->>'grid' AS grid,o.snapshot->>'white' as white,(select count(*) from media m where m.oid=o.id and m.kind='model_view' and m.backend='s3') as synced,o.snapshot->'directions' AS directions,o.snapshot->'views' AS views,o.preview,(select state from jobs where oid=o.id and kind='mono' and payload->>'Preview'=o.preview order by jobs.id desc limit 1) as mono_state,o.tracking,o.created,o.cost_cents,s.code,s.downloads,s.deleted_at IS NOT NULL as space_deleted from orders o left join spaces s using(id) order by created desc limit 150)t),'[]'),'jobs',coalesce((select jsonb_agg(t) from (select id,oid,kind,state,credits,updated,failure,retry_count,retry_at,retry_of,model_ready,payload->>'engine' as engine,
     (select a.request_id from ai_calls a where a.job_id=jobs.id and (a.failure=jobs.failure or (strpos(jobs.failure,'content_blocked')>0 and a.operation in ('图像进度','白模进度'))) and a.failure<>'' and a.started>=now()-interval '30 days' order by a.id desc limit 1) as request_id
     from jobs order by id desc limit 50)t),'[]'))`).Scan(&data)
 	if e != nil {

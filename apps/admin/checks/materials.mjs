@@ -248,6 +248,32 @@ try {
       await dlg.getByRole("button", { name: "刷新物料" }).click();
       await dlg.getByText(/自动重试 2\/3/).waitFor();
       assert.equal(await retry.count(), 0);
+      details.stage = "modeling";
+      details.model = null;
+      details.jobs.push({
+        ...history.jobs.at(-1),
+        id: 32,
+        state: "running",
+        modelReady: true,
+        result: null,
+      });
+      for (const [state, label] of [
+        ["running", "下载校验中"],
+        ["queued", "等待重新下载"],
+        ["failed", "文件异常"],
+      ]) {
+        details.jobs.at(-1).state = state;
+        if (state === "failed") details.stage = "model_failed";
+        await dlg.getByRole("button", { name: "刷新物料" }).click();
+        await dlg
+          .locator(".mat-summary")
+          .getByText("模型已生成 · " + label)
+          .waitFor();
+        await dlg
+          .locator("#mat-model .mat-job")
+          .getByText("模型已生成 · " + label)
+          .waitFor();
+      }
       assert.deepEqual(errors, []);
       console.log("Passed at width", width);
     } catch (error) {
