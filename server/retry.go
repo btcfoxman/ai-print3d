@@ -71,13 +71,12 @@ func (j *job) deferRetry(tx pgx.Tx) (bool, error) {
 	if !j.retryable || j.Retries >= len(retryDelays) {
 		return false, nil
 	}
-	tag, err := tx.Exec(ctx, `UPDATE jobs SET state='queued',retry_count=retry_count+1,
+	tag, err := tx.Exec(ctx, `UPDATE jobs q SET state='queued',retry_count=retry_count+1,
    retry_at=now()+$3::integer*interval '1 second',failure=$4,updated=now(),
    external_id=CASE WHEN $5 THEN '' ELSE external_id END,payload=payload-'terminal'
    WHERE id=$1 AND retry_count=$2 AND retry_of IS NULL AND state='running'
    AND (NOT $6 OR updated<now()-interval '30 minutes')
-   AND EXISTS (SELECT FROM orders o WHERE o.id=jobs.oid AND o.stage NOT IN ('refund_review','refunded','expired','pending')
-     AND (jobs.kind<>'mono' OR o.preview=jobs.payload->>'Preview' OR o.stage IN ('drawing','preview')))`,
+   AND `+retryEligible,
 		j.ID, j.Retries, int(retryDelays[j.Retries].Seconds()), j.Failure, j.terminal, j.stale)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err

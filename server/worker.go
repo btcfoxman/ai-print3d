@@ -30,6 +30,17 @@ type job struct {
 	tiles               map[string]string
 }
 
+// A refund, a deleted space or approval of a different design may arrive
+// during backoff. Recheck the order before claiming delayed or manual work.
+const retryEligible = `EXISTS (SELECT FROM orders o WHERE o.id=q.oid
+ AND o.stage NOT IN ('pending','expired','refunded','refund_review')
+ AND CASE q.kind
+  WHEN 'preview' THEN o.stage='drawing'
+  WHEN 'mono' THEN o.preview=q.payload->>'Preview' OR o.stage IN ('preview','drawing')
+  WHEN 'video' THEN EXISTS (SELECT FROM spaces s WHERE s.id=q.oid AND s.deleted_at IS NULL)
+  ELSE o.stage='modeling' AND o.preview=q.payload->>'Preview'
+ END)`
+
 func schedule() {
 	for {
 		_, e := db.Exec(ctx, `DELETE FROM ai_calls WHERE started<now()-interval '30 days';
@@ -38,7 +49,8 @@ func schedule() {
  INSERT INTO media_deletions(key,backend) SELECT key,backend FROM expired ON CONFLICT DO NOTHING;
  UPDATE orders SET stage='paused' WHERE stage IN ('paid','preview') AND updated<now()-interval '72 hours';
  UPDATE orders SET stage='refund_review' WHERE stage='paused' AND updated<now()-interval '7 days';
-`)
+ UPDATE jobs q SET state='superseded',retry_at=NULL,updated=now()
+ WHERE q.state='queued' AND (q.retry_count>0 OR q.retry_of IS NOT NULL) AND NOT `+retryEligible)
 		if e != nil {
 			log.Print("scheduler error")
 		}
@@ -51,9 +63,7 @@ func (j *job) claim(previews bool) error {
 	return db.QueryRow(ctx, `UPDATE jobs SET state='running',retry_at=NULL,updated=now() WHERE id=(
  SELECT q.id FROM jobs q WHERE q.state='queued'
  AND (q.retry_at IS NULL OR q.retry_at<=now())
- AND (q.retry_count=0 AND q.retry_of IS NULL OR EXISTS (
-    SELECT FROM orders o WHERE o.id=q.oid AND o.stage NOT IN ('pending','expired','refunded','refund_review')
-      AND (q.kind<>'mono' OR o.preview=q.payload->>'Preview' OR o.stage IN ('preview','drawing'))))
+ AND ((q.retry_count=0 AND q.retry_of IS NULL) OR `+retryEligible+`)
  AND (q.kind IN ('preview','mono'))=$1
  AND (q.kind NOT IN ('model_grid','model') OR NOT EXISTS(
      SELECT FROM jobs w WHERE w.oid=q.oid AND w.kind='mono' AND w.state IN ('queued','running')
@@ -72,6 +82,9 @@ func runner(previews bool) {
 			}
 			time.Sleep(2 * time.Second)
 			continue
+		}
+		if j.Retries > 0 {
+			signal(j.Oid)
 		}
 		result, e := j.process()
 		if e == nil && j.Kind != "model_grid" && !storeMedia(j.Oid, j.Kind, result) {

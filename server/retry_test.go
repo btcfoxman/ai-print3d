@@ -122,6 +122,11 @@ func TestRetryMaintenanceAndManualHandoff(t *testing.T) {
 	}
 	call(id, last, true, 409)
 	call(id, next.ID, true, 200)
+	exec("UPDATE orders SET stage='refund_review' WHERE id=$1", id)
+	var stale job
+	if !errors.Is(stale.claim(false), pgx.ErrNoRows) {
+		t.Fatal("claimed a stopped order")
+	}
 }
 
 func TestResumeOtherJobs(t *testing.T) {
