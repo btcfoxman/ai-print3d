@@ -60,6 +60,7 @@ func inputLink(id, key string) (string, error) {
 }
 
 func writeGrant(w http.ResponseWriter, g grant) {
+	w.Header().Set("X-Print3D-Grant", "1")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	send(w, M{"url": g.Request.URL, "headers": g.Request.Headers, "method": "GET", "expires_at": g.Request.Expires, "size": g.ObjectSize})

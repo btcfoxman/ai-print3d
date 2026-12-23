@@ -12,6 +12,25 @@ const call = (path, data) =>
       fail: reject,
     }),
   );
+async function downloadMaterial(path) {
+  const grant = await call(
+    path + (path.includes("?") ? "&" : "?") + "external=1",
+  );
+  if (grant.method !== "GET" || !grant.url.startsWith("https://"))
+    throw Error("Invalid grant");
+  const header = {};
+  for (const name of Object.keys(grant.headers || {}))
+    header[name] = grant.headers[name].join(", ");
+  return new Promise((resolve, reject) =>
+    wx.downloadFile({
+      url: grant.url,
+      header,
+      success: (r) =>
+        r.statusCode === 200 ? resolve(r) : reject(Error("Expired grant")),
+      fail: reject,
+    }),
+  );
+}
 const alertError = () =>
   wx.showToast({ title: "操作失败，请检查订单状态", icon: "none" });
 Page({
@@ -301,26 +320,26 @@ Page({
         image: this.colors[current] || "",
       });
     };
-    const download = (preview, view) => {
+    const download = async (preview, view) => {
       const tag = preview + view;
       if (this.pendingView[tag]) return;
       const pending = this.pendingView;
       pending[tag] = true;
-      wx.downloadFile({
-        url: base() + "/files/" + preview + "?view=" + view + "&art=1",
-        header: { Authorization: "Bearer " + key() },
-        success: (r) => {
-          if (this.data.order.id !== order.id || r.statusCode !== 200) return;
-          if (view === "color") {
-            this.colors[preview] = r.tempFilePath;
-            refreshColors();
-          } else if (this.data.design.preview === preview)
-            this.setData({ mono: r.tempFilePath });
-        },
-        complete: () => {
-          delete pending[tag];
-        },
-      });
+      try {
+        const r = await downloadMaterial(
+          "/files/" + preview + "?view=" + view + "&art=1",
+        );
+        if (this.data.order.id !== order.id || r.statusCode !== 200) return;
+        if (view === "color") {
+          this.colors[preview] = r.tempFilePath;
+          refreshColors();
+        } else if (this.data.design.preview === preview)
+          this.setData({ mono: r.tempFilePath });
+      } catch {
+        alertError();
+      } finally {
+        delete pending[tag];
+      }
     };
     refreshColors();
     for (const v of versions.length ? versions : [design]) {
@@ -589,14 +608,7 @@ Page({
     const item = this.data.files[e.currentTarget.dataset.index];
     this.setData({ saving: true });
     try {
-      const r = await new Promise((resolve, reject) =>
-        wx.downloadFile({
-          url: base() + "/downloads/" + item.key,
-          header: { Authorization: "Bearer " + key() },
-          success: resolve,
-          fail: reject,
-        }),
-      );
+      const r = await downloadMaterial("/downloads/" + item.key);
       if (r.statusCode !== 200) throw Error();
       const save =
         item.kind === "video"
@@ -620,11 +632,8 @@ Page({
         return wx.showToast({ title: "合成失败，请重试", icon: "none" });
       if (!d.draft || d.busy)
         return wx.showToast({ title: "短片尚未就绪", icon: "none" });
-      wx.downloadFile({
-        url: base() + "/files/" + d.draft,
-        header: { Authorization: "Bearer " + key() },
-        success: (r) => this.setData({ video: r.tempFilePath, draft: d.draft }),
-      });
+      const r = await downloadMaterial("/files/" + d.draft);
+      this.setData({ video: r.tempFilePath, draft: d.draft });
     } catch {
       alertError();
     }

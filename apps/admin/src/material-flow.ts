@@ -31,6 +31,7 @@ export interface Job {
 export interface History {
   nodeConfigured?: boolean;
   autoBase?: boolean;
+  externalInput?: boolean;
   tasks?: {
     id: number;
     step: string;

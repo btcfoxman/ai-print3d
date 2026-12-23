@@ -124,6 +124,15 @@ try {
       sessionStorage.setItem("adminKey", "fixture"),
     );
     await page.route("**/ws/**", (r) => r.abort());
+    await page.route("https://objects.example/**", (r) => {
+      assert.equal(r.request().headers().authorization, undefined);
+      assert.equal(r.request().headers().cookie, undefined);
+      return r.fulfill({
+        headers: { "Access-Control-Allow-Origin": "*" },
+        contentType: "model/stl",
+        body: stl,
+      });
+    });
     await page.route("**/api/v1/**", (r) => {
       const url = new URL(r.request().url()).pathname;
       const step = url.split("/").at(-1);
@@ -299,8 +308,20 @@ try {
           contentType: "text/plain",
           body: "<script>throw Error('unsafe')</script>",
         });
-      if (url.endsWith(".stl"))
-        return r.fulfill({ contentType: "model/stl", body: stl });
+      if (url.endsWith(".stl")) {
+        assert.equal(
+          new URL(r.request().url()).searchParams.get("external"),
+          "1",
+        );
+        return r.fulfill({
+          headers: { "X-Print3D-Grant": "1" },
+          json: {
+            method: "GET",
+            url: "https://objects.example/fixture.stl",
+            headers: {},
+          },
+        });
+      }
       if (url.endsWith(".wav"))
         return r.fulfill({ contentType: "audio/wav", body: wav });
       if (url.endsWith(".mp4"))

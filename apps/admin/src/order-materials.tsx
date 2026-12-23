@@ -1,3 +1,4 @@
+import { external, materialLink, externalBlob } from "./external-media";
 import {
   type ReactNode,
   lazy,
@@ -99,9 +100,15 @@ function Media({
     let url = "";
     fail(false);
     set(undefined);
-    api(path, undefined, c.signal)
-      .then((r) => r.blob())
-      .then((blob) => {
+    api(external(path), undefined, c.signal)
+      .then(async (r) => {
+        const link = await materialLink(r);
+        if (c.signal.aborted) return;
+        if (link && !model && !text) {
+          set({ url: link });
+          return;
+        }
+        const blob = link ? await externalBlob(link, c.signal) : await r.blob();
         if (text)
           return blob
             .slice(0, 65536)
@@ -126,7 +133,7 @@ function Media({
       c.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [load, api, path, attempt, model, text]);
+  }, [load, api, path, attempt, model, text, item.file.storage]);
   async function save() {
     busy(true);
     const count = ["memory", "video", "html"].includes(kind);
@@ -152,7 +159,14 @@ function Media({
             {key.split(".").pop()?.toUpperCase()} · 下载后在工作站检查
           </span>
         ) : failed ? (
-          <button onClick={() => retry((n) => n + 1)}>加载失败 · 重试</button>
+          <>
+            <button onClick={() => retry((n) => n + 1)}>加载失败 · 重试</button>
+            {(model || text) && (
+              <button onClick={save} disabled={downloading}>
+                打开外链或下载
+              </button>
+            )}
+          </>
         ) : !load && !image ? (
           <button onClick={() => start(true)}>
             {model ? (
@@ -208,6 +222,7 @@ function Media({
       <div className="mat-caption">
         <div>
           {item.label}
+          {item.file.storage === "pending_s3" && <small>正在转存 S3</small>}
           {created && <small>{time(created)}</small>}
         </div>
         <button
@@ -912,13 +927,14 @@ function Timeline({
                     </button>
                   </div>
                 )}
-              {s.key === "refine" &&
+              {(s.key === "refine" || s.key === "slice") &&
                 data.nodeConfigured &&
-                data.autoBase === false &&
-                (!task || task.step === "refine") && (
+                (data.externalInput === false ||
+                  (s.key === "refine" && data.autoBase === false)) &&
+                (!task || task.step === s.key) && (
                   <p className="warning">
-                    请启动支持自动识别底座的新版 PC
-                    节点。连接前，精修任务将保留在队列中。
+                    请更新并启动支持 S3 外链的 PC
+                    节点。连接前，任务将保留在队列中。
                   </p>
                 )}
               {data.tasks

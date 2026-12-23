@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import { SpacePrivacy, ViewingPassword } from "./space-privacy";
 import { LockKeyhole, Heart } from "lucide-react";
+import { external, materialLink, saveMaterial } from "./external-media";
 import Lettering from "./lettering";
 import OrderProgress from "./order-progress";
 import AddressBook from "./address-book";
@@ -188,18 +189,16 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
   ) {
     const controller = new AbortController();
     let object = "";
-    fetch("/api/v1/files/" + media + suffix, {
+    fetch(external("/api/v1/files/" + media + suffix), {
       headers: { Authorization: "Bearer " + managerKey() },
       signal: controller.signal,
     })
-      .then((r) => {
-        if (!r.ok) throw Error();
-        return r.blob();
-      })
-      .then((b) => {
+      .then(async (r) => {
+        const link = await materialLink(r);
+        const data = link ? null : await r.blob();
         if (controller.signal.aborted) return;
-        object = URL.createObjectURL(b);
-        display(object);
+        if (data) object = URL.createObjectURL(data);
+        display(link || object);
       })
       .catch(() => {
         if (!controller.signal.aborted) failed();
@@ -281,24 +280,21 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
     lock(true);
     msg("");
     try {
-      const response = await fetch("/api/v1/downloads/" + key, {
+      const response = await fetch(external("/api/v1/downloads/" + key), {
         headers: managerKey()
           ? { Authorization: "Bearer " + managerKey() }
           : {},
         cache: "no-store",
       });
       if (!response.ok) throw Error();
-      const href = URL.createObjectURL(await response.blob());
-      const a = document.createElement("a");
-      a.href = href;
-      a.download =
+      await saveMaterial(
+        response,
         (key.endsWith(".mp4")
           ? "video-"
           : key.endsWith(".html")
             ? "html-"
-            : "memory-") + key;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(href), 30000);
+            : "memory-") + key,
+      );
     } catch {
       msg(
         t(

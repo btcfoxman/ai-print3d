@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
 import { Box, Printer } from "lucide-react";
 import "./style.css";
+import { external, saveMaterial } from "./external-media";
 import { OrderMaterials } from "./order-materials";
 import {
   Header,
@@ -763,12 +764,7 @@ function Admin() {
   }
   async function asset(p: string, name: string) {
     try {
-      const url = URL.createObjectURL(await (await api(p)).blob());
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      await saveMaterial(await api(external(p)), name);
       if (p.startsWith("downloads/")) {
         setSpace((s) => (s ? { ...s, downloads: s.downloads + 1 } : s));
         await refresh();
@@ -828,10 +824,12 @@ function Admin() {
               服务信息，检查配置后启动节点。节点负责精修和切片，打印由现场人员启动。
             </p>
             {data.nodeConfigured && (
-              <p className={data.autoBase ? "" : "warning"}>
-                {data.autoBase
-                  ? "已支持自动识别底座"
-                  : "等待支持自动识别底座的新版节点连接。旧版节点无法领取新的精修任务。"}
+              <p
+                className={data.externalInput && data.autoBase ? "" : "warning"}
+              >
+                {data.externalInput && data.autoBase
+                  ? "支持 S3 外链下载与自动识别底座"
+                  : "等待支持 S3 外链的新版节点连接。旧版节点无法领取任务。"}
               </p>
             )}
             <button onClick={() => pairNode(false)}>
