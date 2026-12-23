@@ -98,6 +98,9 @@ func TestReplaceProductionOutputs(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest(method, "/node/"+url, bytes.NewReader(b))
 		r.Header.Set("Authorization", "Bearer "+pair)
+		if url == "claim" && b != nil {
+			r.Header.Set("X-Print3D-Auto-Base", "1")
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != status {
@@ -107,13 +110,19 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	}
 	claimWork := func() string {
 		var ticket M
-		json.Unmarshal(node("POST", "claim", nil, 200), &ticket)
+		json.Unmarshal(node("POST", "claim", []byte("{}"), 200), &ticket)
+		if cut, ok := ticket["cut"]; !ok || cut != nil {
+			t.Fatal("expected automatic cut")
+		}
 		if ticket["source"] != model || ticket["step"] != "refine" {
 			t.Fatal("source not pinned")
 		}
 		return fmt.Sprintf("tasks/%.0f/", ticket["id"])
 	}
 	dispatch("refine")
+	if len(bytes.TrimSpace(node("POST", "claim", nil, 200))) != 2 {
+		t.Fatal("legacy worker claimed automatic refinement")
+	}
 	old := claimWork()
 	dispatch("cancel")
 	node("GET", old+"input", nil, 409)

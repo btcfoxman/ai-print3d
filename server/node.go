@@ -27,7 +27,7 @@ func pairNode(w http.ResponseWriter, r *http.Request) {
 		digest = hash(key)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO workshop(singleton,digest) VALUES(true,$1)
- ON CONFLICT(singleton) DO UPDATE SET digest=excluded.digest,seen=NULL`, digest); err != nil {
+ ON CONFLICT(singleton) DO UPDATE SET digest=excluded.digest,seen=NULL,auto_base=false`, digest); err != nil {
 		fail(w, 503, "无法更新节点")
 		return
 	}
@@ -51,14 +51,13 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Revision    *int64
 		Instruction string
-		Cut         float64
 	}
 	if !input(w, r, &b) {
 		return
 	}
 	id, step := r.PathValue("id"), r.PathValue("step")
-	if b.Revision == nil || b.Cut < 0 || b.Cut >= 50 || utf8.RuneCountInString(b.Instruction) > 600 || strings.ContainsRune(b.Instruction, 0) {
-		fail(w, 400, "请检查版本、提示词和底座切除比例")
+	if b.Revision == nil || utf8.RuneCountInString(b.Instruction) > 600 || strings.ContainsRune(b.Instruction, 0) {
+		fail(w, 400, "请检查版本和提示词")
 		return
 	}
 	tx, err := db.Begin(ctx)
@@ -93,8 +92,8 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tag, e := tx.Exec(ctx, `INSERT INTO node_tasks(oid,revision,step,source,instruction,cut)
-  SELECT oid,$2,$3,key,$4,$5 FROM media WHERE oid=$1 AND key=$6 AND kind=$7
-  AND EXISTS(SELECT FROM workshop WHERE digest<>'')`, id, *b.Revision+1, step, b.Instruction, b.Cut, source, kind)
+  SELECT oid,$2,$3,key,$4,NULL FROM media WHERE oid=$1 AND key=$5 AND kind=$6
+  AND EXISTS(SELECT FROM workshop WHERE digest<>'')`, id, *b.Revision+1, step, b.Instruction, source, kind)
 		if e != nil || tag.RowsAffected() != 1 {
 			fail(w, 409, "请先配置 PC 节点，并核对上一步文件")
 			return
@@ -122,14 +121,15 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Path == "/node/claim" {
-		_, _ = db.Exec(ctx, `UPDATE workshop SET seen=now() WHERE digest=$1 AND (seen IS NULL OR seen<now()-interval '20 seconds')`, digest)
+		auto := r.Header.Get("X-Print3D-Auto-Base") == "1"
+		_, _ = db.Exec(ctx, `UPDATE workshop SET seen=now(),auto_base=$2 WHERE digest=$1 AND (seen IS NULL OR seen<now()-interval '20 seconds' OR auto_base<>$2)`, digest, auto)
 		var raw json.RawMessage
 		err := db.QueryRow(ctx, `WITH picked AS (
   SELECT n.id,o.people,o.engraving FROM node_tasks n JOIN orders o ON o.id=n.oid AND o.work_rev=n.revision
-  WHERE n.state='queued' ORDER BY n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
+  WHERE n.state='queued' AND ($1 OR n.step<>'refine' OR n.cut IS NOT NULL) ORDER BY n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
   UPDATE node_tasks n SET state='running',updated=now() FROM picked p WHERE p.id=n.id
   RETURNING jsonb_build_object('id',n.id,'revision',n.revision,'step',n.step,'source',n.source,
-  'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut)`).Scan(&raw)
+  'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut)`, auto).Scan(&raw)
 		if err == pgx.ErrNoRows {
 			send(w, M{})
 			return

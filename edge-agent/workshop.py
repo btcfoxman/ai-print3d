@@ -12,6 +12,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from zipfile import ZipFile
 
 import trimesh as tm
+from pedestal import measure, accepted_cut, UncertainBase
 from prepare import load_model, prepare, PRODUCTS
 
 ROOT = Path(__file__).resolve().parent
@@ -35,6 +36,8 @@ class NoRedirect(HTTPRedirectHandler):
 def call(url, secret, body=None, output=None):
     binary = isinstance(body, bytes)
     headers = {"Content-Type": "application/octet-stream" if binary else "application/json"}
+    if url.endswith("/api/v1/node/claim"):
+        headers["X-Print3D-Auto-Base"] = "1"
     if secret:
         headers["Authorization"] = "Bearer " + secret
     data = body if binary or body is None else json.dumps(body).encode()
@@ -50,8 +53,8 @@ def call(url, secret, body=None, output=None):
                 raise ValueError("input length mismatch")
 
 
-def check_plan(step, plan):
-    allowed = SCHEMA[step]
+def check_plan(step, plan, allowed=None):
+    allowed = allowed or SCHEMA[step]
     if not isinstance(plan, dict) or plan.keys() != allowed.keys():
         raise ValueError("unexpected AI properties")
     for k, value in plan.items():
@@ -60,16 +63,24 @@ def check_plan(step, plan):
     return plan
 
 
-def plan_work(cfg, task, mesh):
+def plan_work(cfg, task, mesh, evidence=None):
     step = task["step"]
     metrics = {"faces": len(mesh.faces), "watertight": bool(mesh.is_watertight),
                "extents": mesh.extents.round(3).tolist(), "target_mm": PRODUCTS[task["people"]]["height"],
                "instruction": task["instruction"]}
-    system = PROMPT[step] + " Return exactly one JSON object with one allowed value for every key. " + json.dumps(SCHEMA[step])
+    allowed = SCHEMA[step]
+    system = PROMPT[step]
+    if evidence is not None:
+        metrics["pedestal"] = evidence
+        allowed = dict(allowed, pedestal=["remove", "absent", "review"])
+        system += (" Assess the measured lower mesh. Select remove for a stable broad plinth with a flat "
+                   "ledge and a sharp drop in cross section above, absent for narrow body contacts with no "
+                   "plinth, review for uncertain contact, seats or clothing at risk. Never propose a height.")
+    system += " Return exactly one JSON object with one allowed value for every key. " + json.dumps(allowed)
     body = {"model": cfg["model"], "messages": [{"role": "system", "content": system},
             {"role": "user", "content": json.dumps(metrics, ensure_ascii=False)}]}
     raw = call(cfg["ai"].rstrip("/") + "/chat/completions", cfg.get("ai_key", ""), body)
-    return check_plan(step, json.loads(raw["choices"][0]["message"]["content"]))
+    return check_plan(step, json.loads(raw["choices"][0]["message"]["content"]), allowed)
 
 
 def refine(mesh, up, task, plan, target):
@@ -77,12 +88,18 @@ def refine(mesh, up, task, plan, target):
     mesh.process(validate=True)
     mesh.fill_holes()
     mesh.fix_normals(multibody=True)
-    if plan["smooth_passes"]:
-        tm.smoothing.filter_taubin(mesh, iterations=2 * plan["smooth_passes"])
+    cut = task.get("cut")
+    if cut is None:
+        # Recheck after welding. Never reuse a measurement from a different mesh.
+        if up == "y":
+            mesh.apply_transform(tm.transformations.rotation_matrix(1.5707963267948966, [1, 0, 0]))
+            up = "z"
+        boundary, _ = measure(mesh)
+        cut = accepted_cut(boundary, plan["pedestal"])
     result = prepare(mesh, text=task["engraving"], people=task["people"], up=up,
-                     base_cut_percent=task["cut"])
+                     base_cut_percent=cut, smooth_passes=plan["smooth_passes"])
     result.export(target)
-    return " · ".join(["×".join(map(str, result.extents.round(2))) + " mm", str(len(result.faces)) + " 面", "单体闭合"])
+    return " · ".join(["已替换原底座" if cut else "无原底座，已添加标准底座", "×".join(map(str, result.extents.round(2))) + " mm", str(len(result.faces)) + " 面", "单体闭合"])
 
 
 def slice_model(cfg, mesh, up, plan, target):
@@ -138,13 +155,23 @@ def execute(cfg, task):
             source = work / ("input" + suffix)
             call(route + "input", cfg["token"], output=source)
             mesh, up = load_model(source)
+            evidence = None
+            if step == "refine" and task.get("cut") is None:
+                report("正在识别底座与人物接触面")
+                if up == "y":
+                    mesh.apply_transform(tm.transformations.rotation_matrix(1.5707963267948966, [1, 0, 0]))
+                    up = "z"
+                mesh.process(validate=True)
+                mesh.fill_holes()
+                mesh.fix_normals(multibody=True)
+                _, evidence = measure(mesh)
             failure = "AI 服务或参数校验失败，请检查节点端设置和提示词"
             report("正在生成参数")
-            plan = plan_work(cfg, task, mesh)
+            plan = plan_work(cfg, task, mesh, evidence)
             summary = cfg["model"][:80] + " · " + json.dumps(plan, ensure_ascii=False)
             report(summary)
             if step == "refine":
-                failure = "精修失败，请核对底座切除比例、字形、破面和连接"
+                failure = "精修失败，请核对模型连接、破面或刻字，原文件已保留"
                 target = work / "refined.stl"
                 status = refine(mesh, up, task, plan, target)
             else:
@@ -168,6 +195,9 @@ def execute(cfg, task):
                     query.update(offset=fh.tell(), upload=result.get("upload", ""))
                 if not result.get("key"):
                     raise ValueError("unconfirmed upload")
+    except UncertainBase:
+        report("无法可靠区分原底座和人物，已停止精修并保留原件。请核对造型后重新建模或上传修好的模型。", True)
+        return False
     except Exception as exc:
         print("Task", task["id"], type(exc).__name__, failure, flush=True)
         report(failure + " · " + type(exc).__name__, True)
@@ -195,7 +225,7 @@ def issues(cfg):
         if not valid:
             errors.append(("站点" if name == "site" else "AI") + "地址无效，请使用 HTTPS 或本机 HTTP")
     if not isinstance(cfg.get("token"), str) or len(cfg["token"]) != 64:
-        errors.append("请在管理端「AI 设置 → 生产 PC 节点」复制 64 位节点令牌")
+        errors.append("请在管理端「系统配置 → PC 节点」复制 64 位节点令牌")
     if not isinstance(cfg.get("model"), str) or not cfg["model"].strip():
         errors.append("请填写本机 AI 服务提供的模型名")
     for k, label in FILES.items():

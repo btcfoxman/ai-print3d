@@ -66,7 +66,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist/edge-agent,dist/server
           Copy-Item -LiteralPath server/products.json,server/fonts -Destination dist/server -Recurse
-          foreach ($file in 'requirements.txt','node.example.json','Install.cmd','Start.cmd','workshop.py','prepare.py') {
+          foreach ($file in 'requirements.txt','node.example.json','Install.cmd','Start.cmd','workshop.py','prepare.py','pedestal.py') {
             Copy-Item -LiteralPath "edge-agent/$file" -Destination dist/edge-agent
           }
           Copy-Item -LiteralPath docs/workstation.md -Destination dist/README.md

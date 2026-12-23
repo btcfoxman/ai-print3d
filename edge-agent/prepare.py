@@ -106,7 +106,7 @@ def letters(text, font, width, front):
     return result
 
 
-def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0):
+def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0, smooth_passes=0):
     spec = PRODUCTS[people]
     width, depth, height = spec["width"], spec["depth"], spec["height"]
     front = round(depth * 0.395)
@@ -118,7 +118,7 @@ def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0):
     if base_cut_percent:
         if not 0 < base_cut_percent < 50 or not person.is_volume:
             raise ValueError("Review base height and mesh before cutting")
-        # Operator measures the top of the generated pedestal on the upright mesh.
+        # Cut before smoothing so that the measured boundary still matches the mesh.
         low, high = person.bounds
         cut = low[2] + person.extents[2] * base_cut_percent / 100
         block = tm.creation.box(person.extents * 2)
@@ -126,6 +126,8 @@ def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0):
         person = tm.boolean.difference([person, block], engine="manifold")
     if not person.is_volume or not 1 <= person.body_count <= people:
         raise ValueError("Inspect disconnected or non-manifold mesh manually")
+    if smooth_passes:
+        tm.smoothing.filter_taubin(person, iterations=2 * smooth_passes)
     person.apply_scale((height - 11.7) / person.extents[2])
     center = person.bounds.mean(axis=0)
     person.apply_translation([-center[0], -center[1], 11.7 - person.bounds[0, 2]])

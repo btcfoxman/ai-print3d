@@ -30,7 +30,7 @@ const orderFiles = `WITH files AS (
 // global job limit. Resolve links through files even for legacy job payloads.
 const materialQuery = orderFiles + `SELECT jsonb_build_object(
   'stage',o.stage,'revision',o.work_rev,
- 'nodeConfigured',EXISTS(SELECT FROM workshop WHERE digest<>''),
+ 'autoBase',EXISTS(SELECT FROM workshop WHERE digest<>'' AND auto_base),'nodeConfigured',EXISTS(SELECT FROM workshop WHERE digest<>''),
  'tasks',coalesce((SELECT jsonb_agg(t ORDER BY id DESC) FROM (SELECT id,step,state,message,instruction,cut,updated,result,revision FROM node_tasks WHERE oid=o.id ORDER BY id DESC LIMIT 30)t),'[]'),
  'grid',(SELECT key FROM files WHERE kind='model_grid' AND key=o.snapshot->>'grid'),
  'refined',(SELECT key FROM files WHERE kind='refine' AND key=o.snapshot->>'refined'),

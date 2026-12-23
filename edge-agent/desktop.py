@@ -202,8 +202,8 @@ def self_test(root):
         pc.tm.creation.box([10, 100, 12]).export(source)
         mesh, up = pc.load_model(source)
         target = work / "output.stl"
-        pc.refine(mesh, up, dict(engraving="星光 A", people=1, cut=0),
-                  dict(weld_digits=7, smooth_passes=0), target)
+        pc.refine(mesh, up, dict(engraving="星光 A", people=1),
+                  dict(weld_digits=7, smooth_passes=0, pedestal="absent"), target)
         assert target.stat().st_size > 84
         root.destroy()
 

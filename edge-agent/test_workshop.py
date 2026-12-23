@@ -6,6 +6,7 @@ from zipfile import ZipFile
 
 import trimesh as tm
 import workshop as pc
+from pedestal import measure, accepted_cut, UncertainBase
 
 
 class WorkshopTest(unittest.TestCase):
@@ -21,6 +22,31 @@ class WorkshopTest(unittest.TestCase):
         for field in pc.FILES:
             self.assertIn(field, errors)
 
+    def test_automatic_pedestal(self):
+        base = tm.creation.box([90, 70, 10]).apply_translation([0, 0, 5])
+        subject = tm.creation.box([12, 12, 92]).apply_translation([0, 0, 54])
+        mesh = tm.boolean.union([base, subject], engine="manifold")
+        boundary, evidence = measure(mesh)
+        self.assertAlmostEqual(boundary, 10.1, places=2)
+        self.assertEqual(evidence["evidence"], "flat_wide_ledge")
+        self.assertIsNone(measure(subject)[0])
+        for decision in ("absent", "review", 10):
+            with self.assertRaises(UncertainBase):
+                accepted_cut(boundary, decision)
+        with self.assertRaises(UncertainBase):
+            accepted_cut(None, "remove")
+        with self.assertRaises(UncertainBase):
+            measure(tm.creation.box([70, 50, 100]))
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "refined.stl"
+            mesh.apply_scale(.001)
+            mesh.apply_transform(tm.transformations.rotation_matrix(-1.57079632679, [1,0,0]))
+            pc.refine(mesh, "y", dict(people=1,engraving="ABC"),
+                      dict(weld_digits=7, smooth_passes=0, pedestal="remove"), target)
+            final, _ = pc.load_model(target)
+            self.assertTrue(final.is_volume)
+            self.assertAlmostEqual(final.extents[0], pc.PRODUCTS[1]["width"], places=2)
+
     def test_only_bounded_parameters(self):
         for payload in [{"shell": "x"}, {"weld_digits": True, "smooth_passes": 2},
                         {"weld_digits": 6, "smooth_passes": 200}]:
@@ -34,13 +60,16 @@ class WorkshopTest(unittest.TestCase):
             cfg = dict(site="https://example.org", token="node", ai="https://example.net/v1",
                        model="fixture", ai_key="local", studio=profile, machine=profile, process=profile, filament=profile)
             source = tm.creation.cylinder(radius=6, height=100).export(file_type="stl")
-            task = dict(id=1, source="mesh.stl", people=1, engraving="ABC", step="refine", revision=2, instruction="", cut=0)
+            task = dict(id=1, source="mesh.stl", people=1, engraving="ABC", step="refine", revision=2, instruction="", cut=None)
             files = []
             def api(url, key, body=None, output=None):
                 if url.endswith("/chat/completions"):
                     self.assertEqual(key, "local")
                     self.assertNotIn("ABC", str(body))
                     plan = {k:v[0] for k,v in pc.SCHEMA[task["step"]].items()}
+                    if task["step"] == "refine":
+                        self.assertIn("narrow_contacts", str(body))
+                        plan["pedestal"] = "absent"
                     return {"choices":[{"message":{"content": pc.json.dumps(plan)}}]}
                 self.assertEqual(key, "node")
                 if output:

@@ -41,6 +41,9 @@ CREATE TABLE IF NOT EXISTS node_tasks(
  id bigserial PRIMARY KEY, oid text NOT NULL REFERENCES orders ON DELETE CASCADE, revision bigint NOT NULL,
  step text NOT NULL CHECK(step IN ('refine','slice')), source text NOT NULL, instruction text NOT NULL, cut double precision NOT NULL,
  state text NOT NULL DEFAULT 'queued', message text NOT NULL DEFAULT '', result text, updated timestamptz NOT NULL DEFAULT now(), UNIQUE(oid,revision));
+-- NULL means automatic pedestal recognition. Preserve measurements on legacy jobs.
+ALTER TABLE node_tasks ALTER COLUMN cut DROP NOT NULL;
+ALTER TABLE workshop ADD COLUMN IF NOT EXISTS auto_base boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS node_pending ON node_tasks(id) WHERE state='queued';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS obsolete boolean NOT NULL DEFAULT false;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS source_key text;
