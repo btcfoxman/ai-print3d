@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlencode, urlsplit
@@ -102,8 +103,17 @@ def slice_model(cfg, mesh, up, plan, target):
     cmd = [str(Path(cfg["studio"]).resolve(strict=True)), "--arrange", "1",
            "--load-settings", str(machine) + ";" + str(tuned), "--load-filaments", str(filament),
            "--slice", "0", "--export-3mf", str(target), str(model)]
-    subprocess.run(cmd, cwd=work, check=True, timeout=1800, stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # The external slicer needs its own DLLs, not the desktop bundle's copies.
+    bundled = sys.platform == "win32" and getattr(sys, "frozen", False)
+    if bundled:
+        import ctypes
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+    try:
+        subprocess.run(cmd, cwd=work, check=True, timeout=1800, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    finally:
+        if bundled:
+            ctypes.windll.kernel32.SetDllDirectoryW(sys._MEIPASS)
     with ZipFile(target) as archive:
         plates = [f for f in archive.infolist() if f.filename.lower().endswith(".gcode") and f.file_size]
         if len(plates) != 1:
@@ -166,19 +176,39 @@ def execute(cfg, task):
     return True
 
 
+FILES = {"studio": "拓竹 Studio 程序", "machine": "打印机预设", "process": "工艺预设", "filament": "耗材预设"}
+
+
+def issues(cfg):
+    errors = []
+    if not isinstance(cfg, dict):
+        return ["配置必须为 JSON 对象"]
+    for name in ("site", "ai"):
+        try:
+            u = urlsplit(cfg.get(name, ""))
+            valid = u.hostname and not (u.username or u.password or u.query or u.fragment) and (
+                u.scheme == "https" or (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1"))
+            )
+            _ = u.port
+        except (ValueError, AttributeError, TypeError):
+            valid = False
+        if not valid:
+            errors.append(("站点" if name == "site" else "AI") + "地址无效，请使用 HTTPS 或本机 HTTP")
+    if not isinstance(cfg.get("token"), str) or len(cfg["token"]) != 64:
+        errors.append("请在管理端「AI 设置 → 生产 PC 节点」复制 64 位节点令牌")
+    if not isinstance(cfg.get("model"), str) or not cfg["model"].strip():
+        errors.append("请填写本机 AI 服务提供的模型名")
+    for k, label in FILES.items():
+        if not isinstance(cfg.get(k), str) or not Path(cfg[k]).is_file():
+            errors.append("找不到" + label + "（" + k + "），请重新选择文件")
+    return errors
+
+
 def config(path):
     cfg = json.loads(path.read_text("utf-8-sig"))
-    for name in ("site", "ai"):
-        u = urlsplit(cfg[name])
-        if not u.hostname or u.username or u.password or u.query or u.fragment or not (
-            u.scheme == "https" or (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1"))
-        ):
-            raise ValueError("HTTPS or local service required")
-    if len(cfg["token"]) != 64 or not cfg["model"]:
-        raise ValueError("Configure the node token and AI model")
-    for k in ("studio", "machine", "process", "filament"):
-        if not Path(cfg[k]).is_file():
-            raise ValueError("Check path for " + k)
+    errors = issues(cfg)
+    if errors:
+        raise ValueError("\n".join(errors))
     return cfg
 
 

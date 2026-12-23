@@ -7,6 +7,48 @@ on:
 permissions:
   contents: read
 jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build standalone Windows desktop node
+        shell: pwsh
+        run: |
+          python -m pip install --only-binary=:all: -r edge-agent/requirements.txt pyinstaller==6.17.0
+          if ($LASTEXITCODE) { throw 'Windows dependencies failed' }
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx --name Print3D `
+            --add-data "server/products.json:server" --add-data "server/fonts:server/fonts" `
+            --add-data "edge-agent/node.example.json:." --collect-data trimesh `
+            --collect-submodules fontTools.ttLib.tables --hidden-import manifold3d --hidden-import mapbox_earcut `
+            edge-agent/desktop.py
+          if ($LASTEXITCODE) { throw 'Desktop package failed' }
+      - name: Check GUI, configuration and GLB to engraved STL without system Python
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP '免安装 Print3D (PC)'
+          New-Item -ItemType Directory -Path $folder
+          $app = Join-Path $folder 'Print3D.exe'
+          Copy-Item -LiteralPath dist/Print3D.exe -Destination $app
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:PYTHONHOME = 'C:\unavailable'
+          $job = Start-Process -FilePath $app -WorkingDirectory $folder -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
+          if (!$job.WaitForExit(120000)) { throw 'Desktop check timed out' }
+          if ($job.ExitCode -ne 0) {
+            Get-Content -LiteralPath "$folder\self-test-error.txt" -ErrorAction SilentlyContinue
+            throw 'Desktop check failed'
+          }
+          Get-FileHash -LiteralPath $app
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Print3D-Desktop-Windows-x64
+          path: dist/Print3D.exe
+          retention-days: 30
   windows:
     runs-on: windows-latest
     timeout-minutes: 15

@@ -1,0 +1,223 @@
+"""Print3D desktop node. Configuration and local checks never claim a job."""
+import json
+import os
+from pathlib import Path
+from queue import SimpleQueue
+import sys
+import tempfile
+from threading import Event, Thread
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+from urllib.error import HTTPError
+
+import workshop as pc
+
+
+def read_settings(path):
+    try:
+        cfg = json.loads(path.read_text("utf-8-sig"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON 第 {exc.lineno} 行，第 {exc.colno} 列格式错误。路径请用正斜杠。") from None
+    except (OSError, UnicodeError):
+        raise ValueError("无法读取配置。请选择 UTF-8 格式的 node.json。") from None
+    if not isinstance(cfg, dict) or not all(isinstance(v, str) for v in cfg.values()):
+        raise ValueError("请导入原节点的 node.json，配置项需为文本。")
+    return cfg
+
+
+def save_settings(path, cfg):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as out:
+        temp = Path(out.name)
+        json.dump(cfg, out, ensure_ascii=False, indent=2)
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def serve(cfg, stop, updates):
+    while not stop.is_set():
+        try:
+            task = pc.call(cfg["site"].rstrip("/") + "/api/v1/node/claim", cfg["token"], {})
+            if task:
+                updates.put("正在执行任务 #" + str(task["id"]))
+                ok = pc.execute(cfg, task)
+                updates.put("已回传，待人工审核" if ok else "任务失败，请在物料中查看原因")
+            else:
+                updates.put("已连接 · 正在等待任务")
+        except HTTPError as exc:
+            if exc.code == 403:
+                updates.put("节点令牌被拒绝，请核对站点、令牌和节点启用状态。")
+                break
+            updates.put(f"站点返回 HTTP {exc.code}，10 秒后重试")
+        except Exception as exc:
+            updates.put(f"请求失败（{type(exc).__name__}），10 秒后重试")
+        stop.wait(10)
+    updates.put(None)
+
+
+class Desktop:
+    def __init__(self, root, path):
+        self.root, self.path = root, path
+        self.running = False
+        self.stop = Event()
+        self.updates = SimpleQueue()
+        self.fields, self.controls = {}, []
+        root.title("Print3D  ·  生产节点")
+        root.option_add("*Font", "{Microsoft YaHei UI} 10")
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.columnconfigure(0, weight=1)
+        panel = ttk.Frame(root, padding=(24, 18))
+        panel.grid(sticky="nsew")
+        panel.columnconfigure(1, weight=1)
+        ttk.Label(panel, text="生产节点", font=("Microsoft YaHei UI", 16, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Button(panel, text="导入旧配置", command=self.import_config).grid(row=0, column=2)
+        self.controls.append(panel.grid_slaves(row=0, column=2)[0])
+        defaults = read_settings(pc.ROOT / "node.example.json")
+        notice = "请先填写或导入配置。点击「启动节点」后才会领取工单。"
+        if path.is_file():
+            try:
+                defaults.update(read_settings(path))
+                notice = "已读取本机配置。检查通过后可以启动。"
+            except ValueError as exc:
+                notice = str(exc)
+        names = {"site": "站点地址", "token": "节点令牌", "ai": "AI 地址", "model": "模型名称",
+                 "ai_key": "AI 密钥（可选）", **pc.FILES}
+        for i, (key, label) in enumerate(names.items(), 1):
+            gap = (15, 3) if key in ("site", "ai", "studio") else (3, 3)
+            ttk.Label(panel, text=label).grid(row=i, column=0, sticky="w", padx=(0, 12), pady=gap)
+            var = self.fields[key] = tk.StringVar(value=defaults.get(key, ""))
+            box = ttk.Entry(panel, textvariable=var, width=44, show="*" if key in ("token", "ai_key") else "")
+            box.grid(row=i, column=1, columnspan=1 if key in pc.FILES else 2, sticky="ew", pady=gap)
+            self.controls.append(box)
+            if key in pc.FILES:
+                choose = ttk.Button(panel, text="选择文件", command=lambda k=key: self.choose(k))
+                choose.grid(row=i, column=2, padx=(8, 0), pady=gap)
+                self.controls.append(choose)
+        self.status = tk.StringVar(value=notice)
+        ttk.Label(panel, textvariable=self.status, wraplength=565, foreground="#006963").grid(
+            row=10, columnspan=3, sticky="w", pady=(16, 8))
+        toolbar = ttk.Frame(panel)
+        toolbar.grid(row=11, columnspan=3, sticky="ew")
+        for label, callback in (("检查配置", self.check), ("保存配置", self.save)):
+            b = ttk.Button(toolbar, text=label, command=callback)
+            b.pack(side="left", padx=(0, 6))
+            self.controls.append(b)
+        self.toggle = ttk.Button(toolbar, text="启动节点", command=self.switch)
+        self.toggle.pack(side="right")
+        root.after(250, self.poll)
+
+    def choose(self, key):
+        path = filedialog.askopenfilename(title=pc.FILES[key], filetypes=[(pc.FILES[key], "*.exe" if key == "studio" else "*.json")])
+        if path:
+            self.fields[key].set(path)
+
+    def import_config(self):
+        path = filedialog.askopenfilename(title="选择原 edge-agent 目录的 node.json", filetypes=[("节点配置", "*.json")])
+        if not path:
+            return
+        try:
+            self.populate(read_settings(Path(path)))
+        except ValueError as exc:
+            self.status.set(str(exc))
+
+    def populate(self, cfg):
+        for key, field in self.fields.items():
+            field.set(cfg.get(key, ""))
+        self.status.set("已导入。请核对站点和 AI 地址，再保存配置。")
+
+    def values(self):
+        return {k: v.get().strip() for k, v in self.fields.items()}
+
+    def check(self):
+        errors = pc.issues(self.values())
+        self.status.set("\n".join(errors) if errors else "本地检查通过 · 尚未连接站点或调用 AI")
+        return not errors
+
+    def save(self):
+        try:
+            save_settings(self.path, self.values())
+        except OSError:
+            self.status.set("无法保存，请确认当前用户可写入本机配置目录。")
+            return False
+        self.status.set("配置已保存到 " + str(self.path))
+        return True
+
+    def switch(self):
+        if self.running:
+            self.stop.set()
+            self.status.set("等待当前请求或工单结束后停止。")
+            self.toggle.configure(state="disabled")
+            return
+        if not self.check() or not self.save():
+            return
+        self.running = True
+        self.stop.clear()
+        self.status.set("正在连接站点…")
+        self.toggle.configure(text="停止接单")
+        for control in self.controls:
+            control.configure(state="disabled")
+        Thread(target=serve, args=(self.values(), self.stop, self.updates), daemon=True).start()
+
+    def poll(self):
+        while not self.updates.empty():
+            msg = self.updates.get()
+            if msg is not None:
+                self.status.set(msg)
+                continue
+            self.running = False
+            if self.stop.is_set():
+                self.status.set("已停止接单")
+            self.toggle.configure(text="启动节点", state="normal")
+            for control in self.controls:
+                control.configure(state="normal")
+        self.root.after(250, self.poll)
+
+    def close(self):
+        if self.running:
+            if not self.stop.is_set():
+                self.switch()
+            messagebox.showinfo("正在停止", "请等当前任务结束后再关闭。")
+            return
+        self.root.destroy()
+
+
+def self_test(root):
+    # Exercise the frozen program, including dynamically imported mesh and font libraries.
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        config = work / "node.json"
+        ui = Desktop(root, config)
+        root.update()
+        assert not ui.check() and not config.exists()
+        cfg = ui.values()
+        cfg.update(site="http://127.0.0.1:1", token="a" * 64, model="fixture")
+        cfg.update({k: str(pc.ROOT / "node.example.json") for k in pc.FILES})
+        ui.populate(cfg)
+        assert ui.check() and ui.save() and pc.config(config) == cfg
+        source = work / "sample.glb"
+        pc.tm.creation.cylinder(radius=5, height=50).export(source)
+        mesh, up = pc.load_model(source)
+        target = work / "output.stl"
+        pc.refine(mesh, up, dict(engraving="星光 A", people=1, cut=0),
+                  dict(weld_digits=7, smooth_passes=1), target)
+        assert target.stat().st_size > 84
+        root.destroy()
+
+
+if __name__ == "__main__":
+    testing = "--self-test" in sys.argv
+    try:
+        window = tk.Tk()
+        if testing:
+            self_test(window)
+        else:
+            Desktop(window, Path(os.environ["LOCALAPPDATA"]) / "Print3D" / "node.json")
+            window.mainloop()
+    except Exception:
+        if testing:
+            import traceback
+            Path("self-test-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            sys.exit(1)
+        raise

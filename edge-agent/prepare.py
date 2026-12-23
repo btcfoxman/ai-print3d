@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -14,7 +15,8 @@ from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
 
-FONT_DIR = Path(__file__).resolve().parents[1] / "server" / "fonts"
+ASSETS = (Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]) / "server"
+FONT_DIR = ASSETS / "fonts"
 ART_FONTS = [
     FONT_DIR / "lobstertwo" / "LobsterTwo-BoldItalic.ttf",
     FONT_DIR / "mashanzheng" / "MaShanZheng-Regular.ttf",
@@ -22,7 +24,7 @@ ART_FONTS = [
 
 PRODUCTS = {
     p["people"]: p
-    for p in json.loads((Path(__file__).resolve().parents[1] / "server" / "products.json").read_text("utf-8"))
+    for p in json.loads((ASSETS / "products.json").read_text("utf-8"))
 }
 
 
