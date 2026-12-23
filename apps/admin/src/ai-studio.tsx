@@ -224,7 +224,35 @@ function Editor({
   const [p, set] = useState(original),
     [status, report] = useState(""),
     [busy, lock] = useState(false);
+  const [example, display] = useState<Preset>();
+  const [people, peopleFor] = useState(1),
+    [style, styleFor] = useState("clay"),
+    [individual, separate] = useState(false);
+  async function preview() {
+    lock(true);
+    report("");
+    display(undefined);
+    try {
+      display(
+        await (
+          await api("admin/ai/presets", {
+            kind,
+            preset: p,
+            preview: true,
+            people,
+            style,
+            individual,
+          })
+        ).json(),
+      );
+    } catch (e) {
+      report((e as Error).message);
+    } finally {
+      lock(false);
+    }
+  }
   const update = (next: Partial<Preset>) => {
+    display(undefined);
     set({ ...p, ...next });
     report("");
   };
@@ -375,6 +403,70 @@ function Editor({
           ))}
         </div>
       )}
+      {tokens.length > 0 && !video && (
+        <details className="ai-step">
+          <summary>预览变量替换效果</summary>
+          <fieldset className="ai-params" disabled={busy}>
+            <label>
+              商品人数
+              <select
+                value={people}
+                onChange={(e) => {
+                  peopleFor(+e.target.value);
+                  display(undefined);
+                }}
+              >
+                {[1, 2, 3, 4, 5, 6].map((n) => (
+                  <option key={n} value={n}>
+                    {n} 人
+                  </option>
+                ))}
+              </select>
+            </label>
+            {kind === "preview" && (
+              <>
+                <label>
+                  造型风格
+                  <select
+                    value={style}
+                    onChange={(e) => {
+                      styleFor(e.target.value);
+                      display(undefined);
+                    }}
+                  >
+                    <option value="clay">黏土</option>
+                    <option value="chibi">Q 版</option>
+                  </select>
+                </label>
+                {people > 1 && (
+                  <label>
+                    参考素材
+                    <select
+                      value={String(individual)}
+                      onChange={(e) => {
+                        separate(e.target.value === "true");
+                        display(undefined);
+                      }}
+                    >
+                      <option value="false">一张合照</option>
+                      <option value="true">每人一张单人照</option>
+                    </select>
+                  </label>
+                )}
+              </>
+            )}
+          </fieldset>
+          <button disabled={busy} onClick={preview}>
+            预览提示词
+          </button>{" "}
+          <small>不保存，不调用模型</small>
+          {example && (
+            <pre>
+              {[example.system, example.prompt].filter(Boolean).join("\n")}
+            </pre>
+          )}
+        </details>
+      )}
       <p>
         设置对所有订单生效。不要填入顾客资料、密钥或临时链接。更高分辨率可能增加费用。
       </p>
@@ -391,6 +483,7 @@ function Editor({
           disabled={busy}
           onClick={() => {
             set(initial);
+            display(undefined);
             report("已载入内置值，保存后生效。");
           }}
         >

@@ -255,15 +255,6 @@ func TestWhiteModelViews(t *testing.T) {
 						t.Fatal("unexpected image call")
 					}
 				} else {
-					if r.URL.Path == multiviewEndpoint && r.Header.Get("Authorization") == "" {
-						body, _ := io.ReadAll(r.Body)
-						if string(body) != "{}" {
-							t.Fatal("unexpected probe payload")
-						}
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusUnauthorized)
-						return w.Result(), nil
-					}
 					if r.URL.Host != "api.aiid.edu.kg" || r.Header.Get("Authorization") != "Bearer mock-3d" {
 						t.Fatal("model credential")
 					}
@@ -277,6 +268,9 @@ func TestWhiteModelViews(t *testing.T) {
 							t.Fatal("model body")
 						}
 						front, _ := b["input"].(string)
+						if len(directions) == 0 && r.URL.Path != modelEndpoint {
+							t.Fatal("single-view endpoint")
+						}
 						if len(directions) > 0 {
 							views, ok := b["inputs"].([]any)
 							if !ok || r.URL.Path != multiviewEndpoint || len(views) != len(directions)+1 {
@@ -407,19 +401,6 @@ func TestModelParameters(t *testing.T) {
 		b := modelBody(engine, defaultRequirements, map[string]string{"front": "url"})
 		if b["model"] != engine || b["input"] != "url" || b["inputs"] != nil || b["texture"] != false || b["geometry_quality"] != "detailed" || b["smoothness"] != "smooth" {
 			t.Fatal(b)
-		}
-	}
-	orig := aiClient
-	defer func() { aiClient = orig }()
-	for _, status := range []int{200, 404, 502} {
-		aiClient = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
-			w := httptest.NewRecorder()
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(status)
-			return w.Result(), nil
-		})}
-		if ok, err := supportsModelOptions(); ok || (err != nil) != (status == 502) {
-			t.Fatal("wrong capability", status, err)
 		}
 	}
 }

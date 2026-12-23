@@ -85,9 +85,13 @@ func adminPresets(w http.ResponseWriter, r *http.Request) {
 	var overrides map[string]aiPreset
 	if r.Method == "POST" {
 		var change struct {
-			Kind   string
-			Preset aiPreset
-			Reset  bool
+			Kind       string
+			Preset     aiPreset
+			Reset      bool
+			Preview    bool
+			People     int
+			Style      string
+			Individual bool
 		}
 		if !input(w, r, &change) {
 			return
@@ -97,6 +101,16 @@ func adminPresets(w http.ResponseWriter, r *http.Request) {
 		}
 		if !change.Preset.valid(change.Kind) {
 			fail(w, 400, "请核对参数和模板变量，提示词不得包含网址或密钥")
+			return
+		}
+		if change.Preview {
+			n := max(1, min(len(products), change.People))
+			count := 1
+			if change.Individual {
+				count = n
+			}
+			resolved := change.Preset.resolve(change.Kind, actionInput{People: n, Style: change.Style, Photos: make([]string, count)})
+			send(w, resolved)
 			return
 		}
 		// Update just this operation so different editors don't overwrite each other.

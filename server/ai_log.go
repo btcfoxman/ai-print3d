@@ -250,10 +250,10 @@ func adminAILogs(w http.ResponseWriter, r *http.Request) {
 	}
 	var data json.RawMessage
 	e := db.QueryRow(r.Context(), `WITH records AS (
- SELECT a.id,a.job_id,j.oid,a.started,a.operation,a.model,a.host,a.method,a.endpoint,a.options,a.http_status,a.elapsed_ms,a.request_id,a.error_code,a.failure,false AS legacy
+ SELECT a.id,a.job_id,j.oid,j.kind,a.started,a.operation,a.model,a.host,a.method,a.endpoint,a.options,a.http_status,a.elapsed_ms,a.request_id,a.error_code,a.failure,false AS legacy
  FROM ai_calls a LEFT JOIN jobs j ON j.id=a.job_id WHERE a.started>=now()-interval '30 days'
  UNION ALL
- SELECT -j.id,j.id,j.oid,j.updated,'历史任务','','','','','',substring(j.failure FROM 'HTTP ([0-9]{3})')::integer,NULL,'','',j.failure,true
+ SELECT -j.id,j.id,j.oid,j.kind,j.updated,'历史任务','','','','','',substring(j.failure FROM 'HTTP ([0-9]{3})')::integer,NULL,'','',j.failure,true
  FROM jobs j WHERE state='failed' AND j.failure ~ '接口 HTTP [0-9]{3}$' AND j.updated>=now()-interval '30 days'
  AND NOT EXISTS(SELECT FROM ai_calls a WHERE a.job_id=j.id)
  ), matched AS (

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,31 +16,6 @@ const aiidOrigin = "https://api.aiid.edu.kg"
 const model3D = "sd3d-3.0"
 const modelEndpoint = "/v3/generation/image-to-model"
 const multiviewEndpoint = "/v3/generation/multiview-to-model"
-
-// During gateway rollout an unregistered API route serves the web frontend
-// with status 200. Probe without any key, order or image. Never retry a real
-// submission under another protocol because it may have been billed already.
-func supportsModelOptions() (bool, error) {
-	c, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(c, http.MethodPost, aiidOrigin+multiviewEndpoint, strings.NewReader("{}"))
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := aiClient.Do(req)
-	if err == nil {
-		defer resp.Body.Close()
-		kind := resp.Header.Get("Content-Type")
-		if resp.StatusCode == http.StatusUnauthorized && strings.Contains(kind, "application/json") {
-			return true, nil
-		}
-		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusOK && strings.HasPrefix(kind, "text/html") {
-			return false, nil
-		}
-	}
-	return false, temporaryCall{errors.New("暂时无法确认建模接口版本，尚未提交")}
-}
 
 func modelBody(engine string, p printRequirements, images map[string]string) M {
 	body := M{"model": engine, "geometry_quality": p.Quality, "texture_quality": p.TextureQuality, "texture": p.Texture, "smoothness": p.Smoothness}
@@ -107,17 +81,6 @@ func (j *job) modelRequest() (M, error) {
 			images[side] = link(key)
 		}
 	}
-	supported, err := supportsModelOptions()
-	if err != nil {
-		return nil, err
-	}
-	if !supported {
-		legacy := M{"model": j.Input.Engine, "input": images["front"]}
-		if len(images) > 1 {
-			legacy["input"] = images
-		}
-		return legacy, nil
-	}
 	return modelBody(j.Input.Engine, options, images), nil
 }
 
@@ -141,9 +104,7 @@ func (c modelConfig) modelCall(id string, body M, count int) (modelTask, error) 
 		c.engine = model3D
 	}
 	rec := aiRecord{jobID: c.jobID, operation: "建模提交", model: c.engine, endpoint: endpoint, options: fmt.Sprintf("%d 视图 · GLB", count)}
-	if body != nil && body["geometry_quality"] == nil {
-		rec.options += " · 旧版接口，仅提交模型与视图，未下发精度及纹理参数"
-	} else if body != nil {
+	if body != nil {
 		rec.options += fmt.Sprintf(" · geometry_quality=%v · smoothness=%v · texture=%v · texture_quality=%v", body["geometry_quality"], body["smoothness"], body["texture"], body["texture_quality"])
 	}
 	if id != "" {

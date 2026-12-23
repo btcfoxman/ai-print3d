@@ -107,7 +107,7 @@ try {
         ratio: "auto",
       },
     };
-    let savedPreset;
+    let savedPreset, saved3D;
     page.on("pageerror", (err) => {
       errors.push(err.message);
       console.log(err.message);
@@ -158,6 +158,11 @@ try {
         });
       }
       if (url.endsWith("/admin/ai/presets")) {
+        if (
+          r.request().method() === "POST" &&
+          r.request().postDataJSON().preview
+        )
+          return r.fulfill({ json: { prompt: "Hello clay" } });
         if (r.request().method() === "POST")
           savedPreset = r.request().postDataJSON();
         return r.fulfill({
@@ -167,6 +172,8 @@ try {
           },
         });
       }
+      if (url.endsWith("/admin/model") && r.request().method() === "POST")
+        saved3D = r.request().postDataJSON();
       if (url.endsWith("/admin/model"))
         return r.fulfill({
           json: {
@@ -395,12 +402,30 @@ try {
       await page.getByText("3D 建模 · 6 视图").waitFor();
       assert.equal(await page.getByLabel("模型精度").inputValue(), "detailed");
       await page.screenshot({ path: dir + "/settings-" + width + ".png" });
+      assert.equal(await page.getByLabel("超精细模式").inputValue(), "smooth");
+      assert.equal(await page.getByLabel("生成纹理").inputValue(), "false");
+      await page.getByLabel("生成纹理").selectOption("true");
+      await page.getByLabel("超精细模式").selectOption("micro");
+      await page.getByRole("button", { name: "验证权限并保存" }).click();
+      await page.getByText(/已验证权限并保存/).waitFor();
+      assert.equal(saved3D.directions.length, 5);
+      assert.deepEqual(saved3D.requirements, {
+        ...requirements,
+        texture: true,
+        smoothness: "micro",
+      });
+      await page.getByLabel("建模模型").selectOption("tripo-p2");
+      assert.equal(await page.getByText("全部六视图").count(), 0);
       await page
         .getByRole("navigation", { name: "生成环节" })
         .getByText("彩图预览")
         .click();
       await page.getByLabel("预设提示词").fill("Hello {{style}}");
       await page.getByLabel("分辨率").selectOption("2k");
+      await page.getByText("预览变量替换效果").click();
+      await page.getByRole("button", { name: "预览提示词" }).click();
+      await page.locator("pre").getByText("Hello clay").waitFor();
+      assert.equal(savedPreset, undefined);
       await page.getByRole("button", { name: "保存预设" }).click();
       await page.getByText(/已保存。仅影响/).waitFor();
       assert.equal(savedPreset.preset.prompt, "Hello {{style}}");

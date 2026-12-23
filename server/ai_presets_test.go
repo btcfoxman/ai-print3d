@@ -46,6 +46,10 @@ func TestAISettingsAndJobHistory(t *testing.T) {
 		call("presets", M{"kind": "preview", "preset": p}, true, 400)
 	}
 	p.Prompt = "Look {{style}} {{composition}}"
+	example := call("presets", M{"kind": "preview", "preset": p, "preview": true, "people": 4, "style": "chibi", "individual": true}, true, 200)
+	if !strings.Contains(example, "Look chibi Show exactly 4") || !strings.Contains(example, "Each panel") || strings.Contains(call("presets", nil, true, 200), "Look {{style}}") {
+		t.Fatal("preview must render without saving")
+	}
 	p.System = "Studio light"
 	p.Resolution = "2k"
 	call("presets", M{"kind": "preview", "preset": p}, true, 200)

@@ -15,6 +15,7 @@ import { useTask, Snapshot, labels, type Task, type Tools } from "./ai-studio";
 type Call = {
   id: number;
   job_id: number | null;
+  kind?: string;
   oid: string | null;
   started: string;
   operation: string;
@@ -575,6 +576,23 @@ export function AICalls({ api, job }: { api: Tools["api"]; job: number }) {
               <p>此请求使用了不支持的 b64_json，新请求已改用 url。</p>
             )}
           <div className="ai-actions">
+            {c.kind && c.job_id && (
+              <a
+                href={
+                  "#settings/" +
+                  (c.operation === "文本"
+                    ? "text"
+                    : c.operation === "正面检查"
+                      ? "front"
+                      : c.kind) +
+                  "/" +
+                  c.job_id
+                }
+              >
+                <SlidersHorizontal size={15} />
+                AI 设置
+              </a>
+            )}
             <a href={c.job_id ? "#jobs/" + c.job_id : "#settings/provider"}>
               {c.job_id ? "任务配置与物料" : "服务商与模型"}
               <ChevronRight size={14} />
