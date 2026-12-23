@@ -546,6 +546,7 @@ function Admin() {
         const info = await r.json().catch(() => ({}));
         throw Error(
           (path.endsWith("/manual-payment") ||
+            path.endsWith("/retry") ||
             path.startsWith("admin/ai") ||
             path === "admin/model") &&
             info.error
@@ -769,6 +770,7 @@ function Admin() {
                 key={materials}
                 id={materials}
                 revision={data}
+                refresh={refresh}
                 api={api}
                 asset={asset}
                 close={() => inspect("")}
@@ -980,6 +982,17 @@ function Admin() {
                   <Status
                     stage={j.state === "queued" ? "queued_job" : j.state}
                   />
+                  {j.retry_of && <span>手动重试自 #{j.retry_of}</span>}
+                  {j.retry_count > 0 && (
+                    <span>
+                      自动重试 {j.retry_count}/3{" "}
+                      {j.retry_at &&
+                        " · 预计 " +
+                          new Date(j.retry_at).toLocaleString("zh-CN", {
+                            hour12: false,
+                          })}
+                    </span>
+                  )}
                   <code>{j.oid}</code>
                   {j.kind === "model" && (
                     <span>{j.engine || "消耗 " + j.credits + " 积分"}</span>

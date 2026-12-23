@@ -8,7 +8,11 @@ export interface Material {
   published?: boolean;
   draft?: boolean;
 }
-interface Job {
+export interface Job {
+  retries: number;
+  retryAt: string | null;
+  retryOf: number | null;
+  retryMode: "resume" | "restart" | null;
   id: number;
   kind: Kind;
   state: string;
@@ -362,19 +366,27 @@ export function materialFlow(d: History) {
             } as Record<string, string>
           )[mono.state]
         : "";
-    const state = parallel
-      ? space[d.space]
-      : skip
-        ? "单图跳过"
-        : complete
-          ? "已完成"
-          : active
-            ? hold
-              ? "需关注"
-              : "当前"
-            : stopped
-              ? "已停止"
-              : whiteStatus || "待进行";
+    const waiting = rows[key].some(
+      (row) => row.job?.state === "queued" && row.job.retryAt,
+    );
+    const actionable = rows[key].some((row) => row.job?.retryMode);
+    const state = waiting
+      ? "待重试"
+      : actionable
+        ? "可重试"
+        : parallel
+          ? space[d.space]
+          : skip
+            ? "单图跳过"
+            : complete
+              ? "已完成"
+              : active
+                ? hold
+                  ? "需关注"
+                  : "当前"
+                : stopped
+                  ? "已停止"
+                  : whiteStatus || "待进行";
     return {
       key,
       title,
@@ -382,7 +394,7 @@ export function materialFlow(d: History) {
       complete,
       state,
       rows: rows[key],
-      hold: active && hold,
+      hold: actionable || (active && hold),
       skip,
       parallel,
     };

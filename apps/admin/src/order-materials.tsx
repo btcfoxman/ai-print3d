@@ -27,6 +27,7 @@ import {
   materialFlow,
   time,
   type History,
+  type Job,
   type Item,
   type Material,
 } from "./material-flow";
@@ -37,6 +38,7 @@ const ModelPreview = lazy(() => import("./model-preview"));
 type Props = {
   id: string;
   revision: unknown;
+  refresh: () => Promise<void>;
   api: (
     path: string,
     body?: unknown,
@@ -252,7 +254,81 @@ const kinds: Record<string, string> = {
   model: "生成模型",
   video: "短片合成",
 };
-function Timeline({ data, tools }: { data: History; tools: Tools }) {
+function JobRetry({
+  job,
+  tools,
+  refresh,
+}: {
+  job: Job;
+  tools: Tools;
+  refresh: Props["refresh"];
+}) {
+  const [busy, submit] = useState(false);
+  const [message, report] = useState("");
+  async function retry() {
+    if (busy || !job.retryMode) return;
+    const note =
+      job.retryMode === "resume"
+        ? "继续查询已保存的上游任务，复用原任务编号。"
+        : "将按原素材和设置重新提交一次，可能产生费用。请先确认上游未在处理该任务。";
+    if (!confirm("手动重试" + kinds[job.kind] + " #" + job.id + "？\n" + note))
+      return;
+    submit(true);
+    report("");
+    try {
+      const res = await tools.api(
+        "admin/orders/" +
+          encodeURIComponent(tools.id) +
+          "/jobs/" +
+          job.id +
+          "/retry",
+        {},
+      );
+      const next = await res.json();
+      report("已创建手动重试 #" + next.id);
+      await refresh();
+    } catch (err) {
+      report(err instanceof Error ? err.message : "提交失败，请刷新物料");
+      submit(false);
+    }
+  }
+  return (
+    <>
+      {job.retryOf && (
+        <span className="mat-retry-info">手动重试自 #{job.retryOf}</span>
+      )}
+      {job.retries > 0 && (
+        <span className="mat-retry-info">
+          {job.state === "failed" && job.retries === 3
+            ? "自动重试已用完 · "
+            : "自动重试 "}
+          {job.retries}/3
+          {job.retryAt && " · 预计 " + time(job.retryAt)}
+        </span>
+      )}
+      {job.retryMode && (
+        <button disabled={busy} className="primary" onClick={retry}>
+          <RefreshCw size={14} />
+          {busy
+            ? "已提交"
+            : job.retryMode === "resume"
+              ? "手动重试 · 续查原任务"
+              : "手动重试"}
+        </button>
+      )}
+      {message && <span role="status">{message}</span>}
+    </>
+  );
+}
+function Timeline({
+  data,
+  tools,
+  refresh,
+}: {
+  data: History;
+  tools: Tools;
+  refresh: Props["refresh"];
+}) {
   const flow = useMemo(() => materialFlow(data), [data]);
   const current = flow.find((s) => s.active)!;
   const [visible, show] = useState<string>(current.key);
@@ -369,14 +445,22 @@ function Timeline({ data, tools }: { data: History; tools: Tools }) {
                         </b>
                         <Status
                           stage={
-                            job.state === "queued" ? "queued_job" : job.state
+                            job.retryAt
+                              ? "retry_wait"
+                              : job.state === "queued"
+                                ? "queued_job"
+                                : job.state
                           }
                         />
                         <small>{time(job.updated)}</small>
+                        <JobRetry job={job} tools={tools} refresh={refresh} />
                       </div>
                     ) : (
                       title && <b>{title}</b>
                     )}
+                    {job?.failure &&
+                      job.state !== "failed" &&
+                      job.retries > 0 && <p>上次失败 · {job.failure}</p>}
                     {job?.state === "failed" && (
                       <p className="warning">
                         {job.failure || "该任务执行失败"}
@@ -475,7 +559,14 @@ export function OrderMaterials(props: Props) {
         </button>
       </div>
       {data ? (
-        <Timeline data={data} tools={props} />
+        <Timeline
+          data={data}
+          tools={props}
+          refresh={async () => {
+            reload((n) => n + 1);
+            await props.refresh();
+          }}
+        />
       ) : (
         <div className="mat-placeholder" role="status">
           {error ? (

@@ -73,6 +73,8 @@ try {
   for (const width of [1440, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 880 } });
     const errors = [];
+    let details = structuredClone(history),
+      requests = 0;
     page.on("pageerror", (err) => {
       errors.push(err.message);
       console.log(err.message);
@@ -93,7 +95,25 @@ try {
         });
       if (url.endsWith("/launch"))
         return r.fulfill({ json: { sales: true, remaining: 2 } });
-      if (url.endsWith("/materials")) return r.fulfill({ json: history });
+      if (url.endsWith("/materials")) return r.fulfill({ json: details });
+      if (
+        url.endsWith("/admin/orders/" + id + "/jobs/30/retry") &&
+        r.request().method() === "POST"
+      ) {
+        requests++;
+        const job = details.jobs.at(-1);
+        job.retryMode = null;
+        details.jobs.push({
+          ...job,
+          id: 31,
+          retryOf: 30,
+          retries: 0,
+          state: "queued",
+          failure: "",
+        });
+        details.stage = "modeling";
+        return r.fulfill({ json: { id: 31, resume: false } });
+      }
       if (url.endsWith(".jpg"))
         return r.fulfill({ contentType: "image/jpeg", body: picture });
       if (url.endsWith(".html"))
@@ -195,6 +215,39 @@ try {
       );
       await page.keyboard.press("Escape");
       await dlg.waitFor({ state: "hidden" });
+      details.stage = "model_failed";
+      details.jobs = details.jobs.slice(0, 3);
+      const grid = details.jobs.at(-1);
+      Object.assign(grid, {
+        id: 30,
+        state: "failed",
+        retries: 3,
+        result: null,
+        retryMode: "restart",
+        failure: "上游维护中，请稍后再试",
+      });
+      await page.getByRole("button", { name: "物料", exact: true }).click();
+      const retry = dlg.getByRole("button", { name: "手动重试", exact: true });
+      await retry.waitFor();
+      await dlg.getByText(/自动重试已用完/).waitFor();
+      await page.screenshot({ path: dir + "/retry-" + width + ".png" });
+      page.once("dialog", (prompt) => prompt.dismiss());
+      await retry.click();
+      assert.equal(requests, 0);
+      page.once("dialog", (prompt) => prompt.accept());
+      await retry.click();
+      await dlg.getByText("手动重试自 #30").waitFor();
+      assert.equal(requests, 1);
+      await retry.waitFor({ state: "detached" });
+      Object.assign(details.jobs.at(-1), {
+        retryOf: null,
+        retries: 2,
+        retryAt: created,
+        failure: "维护中",
+      });
+      await dlg.getByRole("button", { name: "刷新物料" }).click();
+      await dlg.getByText(/自动重试 2\/3/).waitFor();
+      assert.equal(await retry.count(), 0);
       assert.deepEqual(errors, []);
       console.log("Passed at width", width);
     } catch (error) {

@@ -100,6 +100,7 @@ const stages: Record<string, string> = {
   paused: "已暂停",
   expired: "已关闭",
   queued_job: "排队中",
+  retry_wait: "等待重试",
   running: "运行中",
   failed: "失败",
   done: "已完成",
@@ -108,9 +109,15 @@ const stages: Record<string, string> = {
 export function Status({ stage }: { stage: string }) {
   const tone = ["model_failed", "refund_review", "failed"].includes(stage)
     ? "red"
-    : ["pending", "review", "quality", "packing", "queued", "preview"].includes(
-          stage,
-        )
+    : [
+          "pending",
+          "review",
+          "quality",
+          "packing",
+          "queued",
+          "preview",
+          "retry_wait",
+        ].includes(stage)
       ? "amber"
       : [
             "modeling",
