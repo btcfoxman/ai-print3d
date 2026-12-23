@@ -43,11 +43,11 @@ Go API、Worker、Scheduler 和迁移任务共用一个镜像。PostgreSQL 保�
 
 [AIID](https://docs.aiid.edu.kg/llms.txt) 的 `/v1/chat/completions` 通过 `gpt-5.6-terra` 编写提示词和检查构图。`nano-banana-3` 通过 `POST /v1/responses` 异步生图，使用 `background=true`、`tools[].ratio` 和 15 分钟签名的 HTTPS 参考图。过期文件进入清理队列。IAPI 旧任务仍使用原配置与内嵌 JPEG。`/admin/ai?provider=aiid` 或 `provider=iapi` 可独立验证，保存时切换新任务的服务商。工作进程保存返回的 ID 后用 `GET /v1/responses/{id}` 查询进度，恢复时复用同一任务，避免长连接超时和重复提交。其他图像配置使用 `/v1/images/edits` 上传 JPEG。IAPI 图像插件拒绝 `response_format=b64_json`，仅接受 `url` 或省略该字段。服务端下载结果并校验，不向结果地址转发接口密钥。禁止将带签名的结果地址写入日志。管理员可以在「AI 任务」和「AI 调用日志」中按请求 ID 排查故障。预览成功才更新样稿和扣次。回忆视频可选 `aiIntro=true`，用 `omni-flash-1.2` 提交 `/v1/videos` 文字生成片头，保存任务编号后轮询，按订单复用生成结果。回忆照片只用于本地合成。
 
-管理端「AI 设置」按环节编辑提示词、系统指令及素材处理参数。文本使用独立的 system 消息，图像和视频将指令放在提示词开头。变量预览只替换模板，不请求上游。首次执行时锁定模型和预设，自动重试与物料弹窗的手动重试复用该配置。只有管理员能查看任务配置和对应订单可访问的物料。历史任务缺失的提示词不从当前预设推算。片头文案仅在视频模板含 `{{description}}` 时生成。
+管理端「AI 设置」按环节编辑提示词、系统指令及素材处理参数。文本使用独立的 system 消息，图像和视频将指令放在提示词开头。变量预览只替换模板，不请求上游。首次执行时锁定模型和预设，自动重试与「订单步骤」中的手动重试复用该配置。只有管理员能查看任务配置和对应订单可访问的物料。历史任务缺失的提示词不从当前预设推算。片头文案仅在视频模板含 `{{description}}` 时生成。
 
 建模使用独立 `AIID_KEY`。单图向 `/v3/generation/image-to-model` 提交 `input` 白模原图临时链接，支持 `sd3d-3.0`、`tripo-p2`、`tripo-v3.1` 和 `hyper-rodin-2.5`。Seed3D 多视图向 `/v3/generation/multiview-to-model` 提交 `inputs`，每项只含一个方向。依次取 `front/back/left/right/top/bottom`，跳过未选方向，正面固定使用买家确认版本的白模原图。每个模型独立保存 `geometry_quality`、`smoothness`、`texture`、`texture_quality`，默认分别为 `detailed`、`smooth`、`false`、`detailed`。纹理关闭时纹理精度不生效，其他能力由上游模型决定。确认时锁定建模参数和视角，按对应端点直接提交。不发送顾客肖像、提示词或空字段。保存任务编号，按[任务查询](https://docs.aiid.edu.kg/api-reference/en/tripo/task-status)读取 `data.status`。成功后从 `data.output.model_url` 下载 GLB，进度显示已生成、正在下载校验。文件通过完整性检查并保存后才进入待审核。
 
-单轮下载总时限 12 分钟，单次请求最多 5 分钟。文件长度已知且有强 ETag 时，中断后最多续传两次，严格核对 ETag 和 Content-Range。无法安全续传时清理残片，按原任务编号重新查询下载地址。自动重试耗尽后，管理员可在订单物料中手动恢复。下载日志记录耗时、接收字节数和请求次数，不记录签名地址。
+单轮下载总时限 12 分钟，单次请求最多 5 分钟。文件长度已知且有强 ETag 时，中断后最多续传两次，严格核对 ETag 和 Content-Range。无法安全续传时清理残片，按原任务编号重新查询下载地址。自动重试耗尽后，管理员可在「订单步骤」中手动恢复。下载日志记录耗时、接收字节数和请求次数，不记录签名地址。
 
 管理端 `GET/POST /admin/model` 设置 `directions`，空数组代表单图。确认时锁定配置。多视图从同版白模生成一张 2 列 3 行的六宫格，上排正背、中排左右、下排顶底。六张切图统一入队，按方向写入 S3 Center 的 `ai-print3d/models/`，全部提交成功后再签发临时链接。正面切图仅供检查。白模失败先重试对应版本的白模，再重试建模。补图失败或比例异常会暂停，不自动重复付费。独立 FFmpeg 任务把 5–15 张照片合成为 1080×1920 静音短片。管理人主动发布前没有公开播放地址。
 
