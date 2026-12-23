@@ -163,6 +163,10 @@ func restore(key string) error {
 	if _, e := os.Stat(path(key)); e == nil {
 		return nil
 	}
+	return fetchStored(key, path(key))
+}
+
+func fetchStored(key, target string) error {
 	var backend, bucket, name string
 	if db.QueryRow(ctx, "SELECT backend,bucket,object_key FROM media WHERE key=$1", key).Scan(&backend, &bucket, &name) != nil {
 		return storageErr
@@ -214,12 +218,12 @@ func restore(key string) error {
 	default:
 		return storageErr
 	}
-	if e := os.Rename(temp, path(key)); e != nil {
+	if e := os.Rename(temp, target); e != nil {
 		return e
 	}
 	var present bool
 	if e := db.QueryRow(ctx, "SELECT exists(SELECT FROM media WHERE key=$1)", key).Scan(&present); e != nil || !present {
-		os.Remove(path(key))
+		os.Remove(target)
 		return storageErr
 	}
 	return nil

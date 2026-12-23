@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS node_tasks(
  state text NOT NULL DEFAULT 'queued', message text NOT NULL DEFAULT '', result text, updated timestamptz NOT NULL DEFAULT now(), UNIQUE(oid,revision));
 -- NULL means automatic pedestal recognition. Preserve measurements on legacy jobs.
 ALTER TABLE node_tasks ALTER COLUMN cut DROP NOT NULL;
+ALTER TABLE workshop ADD COLUMN IF NOT EXISTS external_input boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS auto_base boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS node_pending ON node_tasks(id) WHERE state='queued';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS obsolete boolean NOT NULL DEFAULT false;
@@ -94,6 +95,7 @@ ALTER TABLE spaces ADD COLUMN IF NOT EXISTS downloads bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS space_media ON media(oid,kind,created DESC);
 ALTER TABLE media ADD COLUMN IF NOT EXISTS bucket text NOT NULL DEFAULT '';
 ALTER TABLE media ADD COLUMN IF NOT EXISTS object_key text NOT NULL DEFAULT '';
+ALTER TABLE media ADD COLUMN IF NOT EXISTS evicted boolean NOT NULL DEFAULT false;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS retry_at timestamptz NOT NULL DEFAULT now();
 ALTER TABLE media ADD COLUMN IF NOT EXISTS upload_attempt integer NOT NULL DEFAULT 0;
 ALTER TABLE media_deletions ADD COLUMN IF NOT EXISTS bucket text NOT NULL DEFAULT '';

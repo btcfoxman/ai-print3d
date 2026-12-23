@@ -56,7 +56,7 @@ func file(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	if q.Get("view") != "mono" && restore(key) != nil {
+	if !spaceStorageReady() && q.Get("view") != "mono" && restore(key) != nil {
 		fail(w, 503, "Media temporarily unavailable")
 		return
 	}
@@ -66,6 +66,14 @@ func file(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		servePortrait(w, r, id, key, view == "mono")
+		return
+	}
+	if spaceStorageReady() && kind != "photo" {
+		externalFile(w, r, id, key)
+		return
+	}
+	if spaceStorageReady() && restore(key) != nil {
+		unavailable(w, storageErr)
 		return
 	}
 	http.ServeFile(w, r, path(key))
@@ -80,6 +88,14 @@ func storeMedia(id, kind, key string) bool {
 	defer tx.Rollback(ctx)
 	if kind == "memory" || kind == "intro" || kind == "video" {
 		return storeSpaceFiles(tx, id, kind, key)
+	}
+	if spaceStorageReady() && kind != "photo" {
+		_, err := tx.Exec(ctx, `INSERT INTO media(key,oid,kind,backend,bucket,object_key) VALUES($1,$2,$3,'pending_s3',$4,$5)`, key, id, kind, env("S3_CENTER_BUCKET"), "ai-print3d/models/"+hash(id)[:32]+"/"+kind+"-"+key)
+		if err == nil && tx.Commit(ctx) == nil {
+			return true
+		}
+		os.Remove(path(key))
+		return false
 	}
 	backend, e := persist(tx, id, key)
 	if e != nil {

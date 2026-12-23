@@ -141,7 +141,7 @@ func (j *job) whiteFront() (string, error) {
  AND j.payload->>'Preview'=o.preview AND j.state='done'
  AND (o.snapshot->>'white' IS NULL OR o.snapshot->>'white'=m.key)
  RETURNING m.key`, j.Oid, j.Input.Preview).Scan(&key)
-	if err != nil || !safeFile.MatchString(key) || !strings.HasSuffix(key, ".jpg") || restore(key) != nil {
+	if err != nil || !safeFile.MatchString(key) || !strings.HasSuffix(key, ".jpg") {
 		return "", errors.New("所选版本的 AI 白模不可用，请先完成该版白模，再重试建模")
 	}
 	return key, nil

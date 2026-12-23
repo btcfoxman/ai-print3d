@@ -7,13 +7,20 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 )
 
 func colorView(key string, people int) (*image.RGBA, error) {
-	f, err := os.Open(path(key))
+	input, release, err := workingFile(key)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	f, err := os.Open(input)
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +38,7 @@ func (j *job) whiteReference() ([]byte, error) {
 	key := j.Input.Preview
 	if db.QueryRow(ctx, `SELECT o.people FROM orders o JOIN preview_versions v ON v.oid=o.id
         WHERE o.id=$1 AND v.key=$2 AND (o.preview=v.key OR o.stage IN ('preview','drawing'))
-        AND o.stage NOT IN ('refund_review','refunded')`, j.Oid, key).Scan(&people) != nil || restore(key) != nil {
+        AND o.stage NOT IN ('refund_review','refunded')`, j.Oid, key).Scan(&people) != nil {
 		return nil, errors.New("原彩图已更换或不可用")
 	}
 	j.Input.People = people
@@ -100,43 +107,71 @@ func servePortrait(w http.ResponseWriter, r *http.Request, id, key string, mono 
 			fail(w, 404, "White preview not ready")
 			return
 		}
-		if restore(result) != nil {
-			fail(w, 503, "White preview unavailable")
-			return
-		}
+		key = result
 		if strings.TrimSpace(text) == "" {
-			http.ServeFile(w, r, path(result))
+			if spaceStorageReady() {
+				externalFile(w, r, id, key)
+				return
+			}
+			if restore(key) != nil {
+				fail(w, 503, "White preview unavailable")
+				return
+			}
+			http.ServeFile(w, r, path(key))
 			return
 		}
-		f, err := os.Open(path(result))
+	}
+	render := func(out io.Writer) error {
+		if mono {
+			source, release, err := workingFile(key)
+			if err != nil {
+				return err
+			}
+			defer release()
+			f, err := os.Open(source)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			raw, err := jpeg.Decode(f)
+			if err != nil {
+				return err
+			}
+			dst := image.NewRGBA(raw.Bounds())
+			draw.Draw(dst, dst.Bounds(), raw, raw.Bounds().Min, draw.Src)
+			mask, _ := letterMask(text, spec, dst.Rect.Dx())
+			emboss(dst, mask)
+			return jpeg.Encode(out, dst, &jpeg.Options{Quality: 96})
+		}
+		pic, err := colorView(key, people)
 		if err != nil {
-			fail(w, 503, "White preview unavailable")
+			return err
+		}
+		mask, _ := letterMask(text, spec, viewSize)
+		emboss(pic, mask)
+		enc := png.Encoder{CompressionLevel: png.BestSpeed}
+		return enc.Encode(out, pic)
+	}
+	typ, ext := "image/png", ".png"
+	if mono {
+		typ, ext = "image/jpeg", ".jpg"
+	}
+	if spaceStorageReady() {
+		variant := hash("portrait-v1/" + key + "/" + strconv.Itoa(people) + "/" + text)[:40] + ext
+		if err := publishSmall(id, "portrait", variant, render); err != nil {
+			unavailable(w, err)
 			return
 		}
-		defer f.Close()
-		raw, err := jpeg.Decode(f)
-		if err != nil {
-			fail(w, 422, "Invalid white preview")
-			return
-		}
-		dst := image.NewRGBA(raw.Bounds())
-		draw.Draw(dst, dst.Bounds(), raw, raw.Bounds().Min, draw.Src)
-		mask, _ := letterMask(text, spec, dst.Rect.Dx())
-		emboss(dst, mask)
-		w.Header().Set("Content-Type", "image/jpeg")
-		_ = jpeg.Encode(w, dst, &jpeg.Options{Quality: 96})
+		externalFile(w, r, id, variant)
 		return
 	}
-	pic, err := colorView(key, people)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := render(&buf); err != nil {
 		fail(w, 422, "Invalid preview")
 		return
 	}
-	mask, _ := letterMask(text, spec, viewSize)
-	emboss(pic, mask)
-	w.Header().Set("Content-Type", "image/png")
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	_ = enc.Encode(w, pic)
+	w.Header().Set("Content-Type", typ)
+	w.Write(buf.Bytes())
 }
 
 // Return a close-up of the lettering before any photos or AI jobs are submitted.

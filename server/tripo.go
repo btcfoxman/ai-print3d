@@ -62,7 +62,11 @@ func (j *job) modelRequest() (M, error) {
 	} else if err := db.QueryRow(ctx, `SELECT coalesce(snapshot->'requirements',$2::jsonb) FROM orders WHERE id=$1`, j.Oid, defaultRequirements).Scan(&options); err != nil || !options.valid() {
 		return nil, errors.New("无法读取确认版建模参数")
 	}
-	images := map[string]string{"front": link(front)}
+	frontURL, err := inputLink(j.Oid, front)
+	if err != nil {
+		return nil, errors.New("无法获取 S3 正面白模链接")
+	}
+	images := map[string]string{"front": frontURL}
 	for side, key := range j.Input.Views {
 		var bucket, name string
 		err = db.QueryRow(ctx, `SELECT m.bucket,m.object_key FROM media m JOIN orders o ON o.id=m.oid
@@ -79,8 +83,7 @@ func (j *job) modelRequest() (M, error) {
 		if len(g.Request.Headers) == 0 && g.Request.Expires.After(time.Now().Add(time.Minute)) {
 			images[side] = g.Request.URL
 		} else {
-			// A URL-only consumer cannot supply the signed headers.
-			images[side] = link(key)
+			return nil, errors.New("无法签发可直接读取的 S3 视图外链")
 		}
 	}
 	return modelBody(j.Input.Engine, options, images), nil

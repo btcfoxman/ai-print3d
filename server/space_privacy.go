@@ -137,6 +137,26 @@ func view(w http.ResponseWriter, r *http.Request) {
 		send(w, M{"video": ""})
 		return
 	}
+	if spaceStorageReady() {
+		var id string
+		if db.QueryRow(ctx, `SELECT id FROM spaces WHERE code=$1 AND view_version=$2 AND published=$3 AND deleted_at IS NULL`, code, version, key).Scan(&id) != nil {
+			fail(w, 409, "refresh")
+			return
+		}
+		g, err := externalGrant(id, key, 300)
+		if err != nil {
+			unavailable(w, err)
+			return
+		}
+		u, err := bareLink(g)
+		if err != nil {
+			unavailable(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		send(w, M{"video": u})
+		return
+	}
 	if encoded == "" {
 		send(w, M{"video": videoLink(key, version)})
 		return
@@ -227,7 +247,7 @@ func erase(key, backend, bucket, name string) error {
 	return storageErr
 }
 
-// Only explicit, completed file transfers count. Public playback tickets and
+// Only explicit download requests count. External reads count once at issue. Public playback tickets and
 // signed preview URLs are deliberately ignored on this route.
 func spaceDownload(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
@@ -239,6 +259,14 @@ func spaceDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	if !permit(r, id, true) {
 		fail(w, 403, "Denied")
+		return
+	}
+	if spaceStorageReady() {
+		if externalFile(w, r, id, key) && r.Method == http.MethodGet {
+			if _, err := db.Exec(ctx, "UPDATE spaces SET downloads=downloads+1 WHERE id=$1 AND deleted_at IS NULL", id); err == nil {
+				signal(id)
+			}
+		}
 		return
 	}
 	if restore(key) != nil {

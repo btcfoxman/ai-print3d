@@ -391,13 +391,20 @@ func aiAsset(raw string) (io.ReadCloser, error) {
 
 // The edit API accepts a single image. Keep every angle on one reference sheet.
 func referenceImage(photos []string) ([]byte, error) {
+	paths := make([]string, 0, len(photos))
 	for _, k := range photos {
-		if !safeFile.MatchString(k) || !strings.HasSuffix(k, ".jpg") || restore(k) != nil {
+		if !safeFile.MatchString(k) || !strings.HasSuffix(k, ".jpg") {
 			return nil, errors.New("参考照片不可用")
 		}
+		file, release, err := workingFile(k)
+		if err != nil {
+			return nil, errors.New("参考照片不可用")
+		}
+		defer release()
+		paths = append(paths, file)
 	}
 	if len(photos) == 1 {
-		data, e := os.ReadFile(path(photos[0]))
+		data, e := os.ReadFile(paths[0])
 		if e != nil {
 			return nil, errors.New("无法读取参考照片")
 		}
@@ -405,8 +412,8 @@ func referenceImage(photos []string) ([]byte, error) {
 	}
 	args := []string{"-nostdin", "-loglevel", "error", "-filter_complex_threads", "1"}
 	var filters, inputs string
-	for i, k := range photos {
-		args = append(args, "-threads", "1", "-i", path(k))
+	for i, k := range paths {
+		args = append(args, "-threads", "1", "-i", k)
 		filters += fmt.Sprintf("[%d:v]scale=768:1024:force_original_aspect_ratio=decrease,pad=768:1024:(ow-iw)/2:(oh-ih)/2:white,setsar=1[ref%d];", i, i)
 		inputs += fmt.Sprintf("[ref%d]", i)
 	}

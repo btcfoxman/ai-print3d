@@ -49,15 +49,26 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 			return "", errors.New("缺少可签名的 HTTPS 图片地址")
 		}
 		key := token(20) + ".jpg"
-		if err := os.WriteFile(path(key), reference, 0600); err != nil {
-			_ = os.Remove(path(key))
-			return "", errors.New("参考图暂存失败")
+		if spaceStorageReady() {
+			err := publishSmall(j.Oid, "ai_reference", key, func(out io.Writer) error { _, e := out.Write(reference); return e })
+			if err != nil {
+				return "", errors.New("S3 参考图转存失败")
+			}
+			source, err = inputLink(j.Oid, key)
+			if err != nil {
+				return "", errors.New("S3 参考图外链暂不可用")
+			}
+		} else {
+			if err := os.WriteFile(path(key), reference, 0600); err != nil {
+				_ = os.Remove(path(key))
+				return "", errors.New("参考图暂存失败")
+			}
+			if _, err := db.Exec(ctx, "INSERT INTO media(key,oid,kind) VALUES($1,$2,'ai_reference')", key, j.Oid); err != nil {
+				_ = os.Remove(path(key))
+				return "", errors.New("无法登记参考图")
+			}
+			source = link(key)
 		}
-		if _, err := db.Exec(ctx, "INSERT INTO media(key,oid,kind) VALUES($1,$2,'ai_reference')", key, j.Oid); err != nil {
-			_ = os.Remove(path(key))
-			return "", errors.New("无法登记参考图")
-		}
-		source = link(key)
 	} else {
 		source = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(reference)
 	}

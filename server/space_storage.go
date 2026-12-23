@@ -62,9 +62,10 @@ func syncSpaces() {
 	if !spaceStorageReady() {
 		return
 	}
+	go evictCloudFiles()
 	for {
-		_, e := db.Exec(ctx, `UPDATE media SET backend='pending_s3',bucket=$1,object_key='ai-print3d/'||key
- WHERE backend='disk' AND kind IN ('memory','video','intro','html')`, env("S3_CENTER_BUCKET"))
+		_, e := db.Exec(ctx, `UPDATE media SET backend='pending_s3',bucket=$1,object_key=coalesce(nullif(object_key,''),'ai-print3d/'||key)
+ WHERE backend='disk' AND kind IN ('preview','mono','model_grid','model_view','model','refine','slice','memory','video','intro','html','audio','text','ai_reference')`, env("S3_CENTER_BUCKET"))
 		if e == nil {
 			for syncSpaceFile() {
 			}
@@ -73,11 +74,11 @@ func syncSpaces() {
 	}
 }
 func syncSpaceFile() bool {
-	var key, bucket, name string
+	var key, bucket, name, oid string
 	var attempt int
 	e := db.QueryRow(ctx, `UPDATE media SET retry_at=now()+interval '20 minutes'
  WHERE key=(SELECT key FROM media WHERE backend='pending_s3' AND retry_at<=now()
- ORDER BY retry_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING key,bucket,object_key,upload_attempt`).Scan(&key, &bucket, &name, &attempt)
+ ORDER BY (kind='model') DESC,retry_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING key,bucket,object_key,upload_attempt,oid`).Scan(&key, &bucket, &name, &attempt, &oid)
 	if e != nil {
 		return false
 	}
@@ -93,7 +94,10 @@ func syncSpaceFile() bool {
 		db.Exec(ctx, "UPDATE media SET retry_at=now()+interval '1 minute',upload_attempt=upload_attempt+$2 WHERE key=$1", key, inc)
 		return true
 	}
-	tag, e := db.Exec(ctx, "UPDATE media SET backend='s3' WHERE key=$1", key)
+	tag, e := db.Exec(ctx, "UPDATE media SET backend='s3',retry_at=now() WHERE key=$1 AND backend='pending_s3'", key)
+	if e == nil && tag.RowsAffected() == 1 {
+		signal(oid)
+	}
 	if e == nil && tag.RowsAffected() == 0 {
 		// A deletion can commit during the upstream transfer.
 		db.Exec(ctx, `INSERT INTO media_deletions(key,backend,bucket,object_key) VALUES($1,'s3',$2,$3)

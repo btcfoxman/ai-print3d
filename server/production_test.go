@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestReplaceProductionOutputs(t *testing.T) {
@@ -100,6 +102,7 @@ func TestReplaceProductionOutputs(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+pair)
 		if url == "claim" && b != nil {
 			r.Header.Set("X-Print3D-Auto-Base", "1")
+			r.Header.Set("X-Print3D-External-Input", "1")
 		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
@@ -123,6 +126,10 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	if len(bytes.TrimSpace(node("POST", "claim", nil, 200))) != 2 {
 		t.Fatal("legacy worker claimed automatic refinement")
 	}
+	if len(bytes.TrimSpace(node("POST", "claim", []byte("{}"), 200))) != 2 {
+		t.Fatal("uncommitted input claimed")
+	}
+	exec("UPDATE media SET backend='s3',bucket='assets',object_key='ai-print3d/models/'||key WHERE key=$1", model)
 	old := claimWork()
 	dispatch("cancel")
 	node("GET", old+"input", nil, 409)
@@ -131,9 +138,22 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	if e := os.WriteFile(path(model), fixtureGLB(), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if !bytes.Equal(node("GET", ticket+"input", nil, 200), fixtureGLB()) {
-		t.Fatal("wrong input")
+	node("GET", ticket+"input", nil, 410)
+	orig := slow
+	defer func() { slow = orig }()
+	slow = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
+		body := decodePay(r.Body)
+		if r.URL.Path != "/v1/objects/presign" || field(body, "key") != "ai-print3d/models/"+model || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Fatal("incorrect link request")
+		}
+		w := httptest.NewRecorder()
+		send(w, M{"bucket": "assets", "key": field(body, "key"), "size_bytes": len(fixtureGLB()), "request": M{"method": "GET", "url": "https://cdn.example/input", "expires_at": time.Now().Add(time.Hour)}})
+		return w.Result(), nil
+	})}
+	if !bytes.Contains(node("GET", ticket+"source", nil, 200), []byte("https://cdn.example/input")) {
+		t.Fatal("missing external link")
 	}
+	node("GET", old+"source", nil, 409)
 	upload("model", "glb", fixtureGLB(), 409)
 	upload("refine", "glb", fixtureGLB(), 409)
 	node("POST", ticket+"report", []byte(`{"message":"ok"}`), 200)

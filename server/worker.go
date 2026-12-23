@@ -45,8 +45,8 @@ func schedule() {
 	for {
 		_, e := db.Exec(ctx, `DELETE FROM ai_calls WHERE started<now()-interval '30 days';
  DELETE FROM customer_sessions WHERE expires<=now();
- WITH expired AS (DELETE FROM media WHERE kind='ai_reference' AND created<now()-interval '16 minutes' RETURNING key,backend)
- INSERT INTO media_deletions(key,backend) SELECT key,backend FROM expired ON CONFLICT DO NOTHING;
+ WITH expired AS (DELETE FROM media WHERE kind='ai_reference' AND created<now()-interval '16 minutes' RETURNING key,backend,bucket,object_key)
+ INSERT INTO media_deletions(key,backend,bucket,object_key) SELECT key,backend,bucket,object_key FROM expired ON CONFLICT DO NOTHING;
  UPDATE orders SET stage='paused' WHERE stage IN ('paid','preview') AND updated<now()-interval '72 hours';
  UPDATE orders SET stage='refund_review' WHERE stage='paused' AND updated<now()-interval '7 days';
  UPDATE jobs q SET state='superseded',retry_at=NULL,updated=now()
@@ -69,6 +69,8 @@ func (j *job) claim(previews bool) error {
  AND (q.kind NOT IN ('model_grid','model') OR NOT EXISTS(
      SELECT FROM jobs w WHERE w.oid=q.oid AND w.kind='mono' AND w.state IN ('queued','running')
        AND w.payload->>'Preview'=q.payload->>'Preview'))
+ AND (q.kind<>'model' OR NOT EXISTS(
+     SELECT FROM media m JOIN jobs j ON j.result_key=m.key AND j.oid=m.oid WHERE m.oid=q.oid AND m.kind='mono' AND m.backend='pending_s3' AND j.payload->>'Preview'=q.payload->>'Preview'))
  AND (q.kind<>'model' OR NOT EXISTS(
      SELECT FROM media m WHERE m.oid=q.oid AND m.kind='model_view' AND m.backend='pending_s3' AND (q.payload->'build'->>'grid'=m.source_key OR q.payload->'views'->>m.view_side=m.key OR m.source_key IS NULL)))
  ORDER BY q.id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,oid,kind,payload,external_id,retry_count`, previews).Scan(&j.ID, &j.Oid, &j.Kind, &j.Input, &j.External, &j.Retries)
@@ -300,10 +302,12 @@ func (j *job) montage(keys []string) (string, error) {
 	}
 	defer os.RemoveAll(dir)
 	for i, k := range keys {
-		if !safeFile.MatchString(k) || restore(k) != nil {
+		source, release, err := workingFile(k)
+		if err != nil {
 			return "", errors.New("invalid key")
 		}
-		if e = os.Symlink(path(k), filepath.Join(dir, fmt.Sprintf("%02d.jpg", i))); e != nil {
+		defer release()
+		if e = os.Symlink(source, filepath.Join(dir, fmt.Sprintf("%02d.jpg", i))); e != nil {
 			return "", e
 		}
 	}
@@ -316,7 +320,12 @@ func (j *job) montage(keys []string) (string, error) {
 			j.Failure = err.Error()
 			return "", err
 		}
-		args = append(args, "-protocol_whitelist", "file", "-f", "mov", "-t", "5", "-i", path(intro), "-filter_complex", "[1:v]"+filter+"[a];[0:v]"+filter+"[b];[a][b]concat=n=2:v=1:a=0[out]", "-map", "[out]")
+		input, release, err := workingFile(intro)
+		if err != nil {
+			return "", errors.New("无法读取片头")
+		}
+		defer release()
+		args = append(args, "-protocol_whitelist", "file", "-f", "mov", "-t", "5", "-i", input, "-filter_complex", "[1:v]"+filter+"[a];[0:v]"+filter+"[b];[a][b]concat=n=2:v=1:a=0[out]", "-map", "[out]")
 	} else {
 		args = append(args, "-vf", filter)
 	}
@@ -335,7 +344,7 @@ func (j *job) montage(keys []string) (string, error) {
 func (j *job) opening() (string, error) {
 	var key string
 	err := db.QueryRow(ctx, "SELECT key FROM media WHERE kind='intro' AND oid=$1 LIMIT 1", j.Oid).Scan(&key)
-	if err == nil && restore(key) == nil {
+	if err == nil {
 		return key, nil
 	}
 	if err != pgx.ErrNoRows {

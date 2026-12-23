@@ -137,7 +137,7 @@ func TestWhiteModelViews(t *testing.T) {
 				}
 			}
 			exec("INSERT INTO orders(id,owner_hash,stage,region,currency,price,preview) VALUES($1,$2,'preview','cn','cny',8900,$3)", id, owner, preview)
-			exec("INSERT INTO media(oid,key,kind) VALUES($1,$2,'mono')", id, white)
+			exec("INSERT INTO media(oid,key,kind,backend,bucket,object_key) VALUES($1,$2,'mono','s3','assets','ai-print3d/models/'||$2)", id, white)
 			exec("INSERT INTO jobs(oid,kind,state,payload) VALUES($1,'mono','running',$2)", id, actionInput{Preview: preview})
 			var ref, grid bytes.Buffer
 			if jpeg.Encode(&ref, image.NewGray(image.Rect(0, 0, 512, 512)), nil) != nil || os.WriteFile(path(white), ref.Bytes(), 0600) != nil {
@@ -181,7 +181,7 @@ func TestWhiteModelViews(t *testing.T) {
 					t.Fatalf("unexpected model status %d %+v", w.Code, body)
 				}
 			}
-			blobs := map[string][]byte{}
+			blobs := map[string][]byte{"ai-print3d/models/" + white: ref.Bytes()}
 			var current string
 			slow = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()
@@ -283,13 +283,8 @@ func TestWhiteModelViews(t *testing.T) {
 								}
 							}
 						}
-						if !strings.HasPrefix(front, "https://shop.example.org/api/v1/files/"+white+"?") {
-							t.Fatal("must use original white, never grid front")
-						}
-						f := httptest.NewRecorder()
-						h.ServeHTTP(f, httptest.NewRequest("GET", strings.TrimPrefix(front, "https://shop.example.org/api/v1"), nil))
-						if f.Code != 200 || !bytes.Equal(f.Body.Bytes(), ref.Bytes()) {
-							t.Fatal("original white not accessible")
+						if front != "https://store.example/ai-print3d/models/"+white+"?sig=private" {
+							t.Fatal("must use S3 external URL for original white")
 						}
 						send(w, M{"code": 0, "data": M{"task_id": "task_abc"}})
 					case "/v3/tasks/task_abc":
@@ -351,7 +346,7 @@ func TestWhiteModelViews(t *testing.T) {
 						t.Fatal("S3 transfer missing")
 					}
 				}
-				if len(blobs) != 6 || grids != 1 {
+				if len(blobs) != 7 || grids != 1 {
 					t.Fatal("need one sheet and six uploads", grids, len(blobs))
 				}
 			} else if grids != 0 {
