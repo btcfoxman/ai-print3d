@@ -1,0 +1,108 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+from pathlib import Path
+import tempfile
+from threading import Thread
+import unittest
+from unittest.mock import Mock, patch
+
+import workshop as pc
+
+
+class DownloadTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.output = Path(tmp.name) / "input.glb"
+        self.url = "http://127.0.0.1:1/node/tasks/1/input"
+        self.progress = Mock()
+
+    def test_truncated_range_then_service_unavailable_resumes_at_exact_byte(self):
+        data = bytes(range(251)) * 18000
+        requests = []
+
+        class Server(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requested = self.headers["Range"]
+                requests.append((requested, self.headers["Authorization"]))
+                if len(requests) == 2:
+                    self.send_error(503)
+                    return
+                start, end = map(int, requested.removeprefix("bytes=").split("-"))
+                end = min(len(data), end + 1)
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end - 1}/{len(data)}")
+                self.send_header("Content-Length", str(end - start))
+                self.end_headers()
+                self.wfile.write(data[start:132303 if len(requests) == 1 else end])
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with patch.object(pc.time, "sleep"):
+                    pc.download_model(f"http://127.0.0.1:{server.server_port}/input",
+                                      "fixture", self.output, self.progress)
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual(self.output.read_bytes(), data)
+        self.assertEqual(len(requests), 5)
+        self.assertEqual(requests[1], ("bytes=132303-2229454", "Bearer fixture"))
+        self.assertEqual(requests[1], requests[2])
+        self.assertIn("100%", self.progress.call_args.args[0])
+
+    def reply(self, body, span=None, length=None):
+        result = BytesIO(body)
+        result.status = 206 if span else 200
+        result.headers = {"Content-Length": str(len(body) if length is None else length)}
+        if span:
+            result.headers["Content-Range"] = span
+        return result
+
+    def fetch(self, responses):
+        with patch.object(pc, "build_opener") as opener, patch.object(pc.time, "sleep"):
+            opener.return_value.open.side_effect = responses
+            pc.download_model(self.url, "fixture", self.output, self.progress)
+
+    def test_timeout_and_proxy_ignoring_range_does_not_duplicate_bytes(self):
+        self.fetch([self.reply(b"ab", "bytes 0-3/4", 4), TimeoutError(),
+                    self.reply(b"abcd")])
+        self.assertEqual(self.output.read_bytes(), b"abcd")
+        self.assertIn("网络超时", self.progress.call_args_list[1].args[0])
+
+    def test_reject_mismatched_ranges_and_unbounded_files(self):
+        for invalid in [self.reply(b"xx", "bytes 0-1/4"),
+                        self.reply(b"cd", "bytes 2-3/5"),
+                        self.reply(b"cd", "bytes 2-3/4", 3),
+                        self.reply(b"", length=pc.LIMIT + 1)]:
+            self.output.unlink(missing_ok=True)
+            with self.assertRaises(pc.DownloadError):
+                self.fetch([self.reply(b"ab", "bytes 0-3/4", 4), invalid])
+
+    def test_reject_cancelled_task_without_retry(self):
+        with self.assertRaisesRegex(pc.DownloadError, "HTTP 409"):
+            self.fetch([pc.HTTPError(self.url, 409, "cancelled", {}, None)])
+
+    def test_bounded_download_failure_never_reaches_ai(self):
+        task = dict(id=1, step="refine", source="input.glb")
+        with patch.object(pc, "build_opener") as opener, patch.object(pc.time, "sleep"), \
+                patch.object(pc, "call") as report, patch.object(pc, "plan_work") as ai:
+            opener.return_value.open.side_effect = TimeoutError("sensitive")
+            self.assertFalse(pc.execute(dict(site=self.url, token="fixture"), task))
+            self.assertEqual(opener.return_value.open.call_count, 4)
+            result = report.call_args.args[2]
+            self.assertTrue(result["failed"])
+            self.assertIn("网络超时", result["message"])
+            self.assertNotIn("sensitive", result["message"])
+            ai.assert_not_called()
+
+    def test_parse_error_is_distinct_from_network_failure(self):
+        task = dict(id=1, step="refine", source="input.glb")
+        with patch.object(pc, "call") as report, patch.object(pc, "download_model"), \
+                patch.object(pc, "load_model", side_effect=ValueError("sensitive")):
+            self.assertFalse(pc.execute(dict(site=self.url, token="fixture"), task))
+            self.assertIn("解析失败", report.call_args.args[2]["message"])

@@ -42,8 +42,8 @@ def serve(cfg, stop, updates):
             task = pc.call(cfg["site"].rstrip("/") + "/api/v1/node/claim", cfg["token"], {})
             if task:
                 updates.put("正在执行任务 #" + str(task["id"]))
-                ok = pc.execute(cfg, task)
-                updates.put("已回传，待人工审核" if ok else "任务失败，请在物料中查看原因")
+                ok = pc.execute(cfg, task, updates.put)
+                updates.put("已回传，待人工审核" if ok else "任务失败，请在订单步骤中查看原因")
             else:
                 updates.put("已连接 · 正在等待任务")
         except HTTPError as exc:

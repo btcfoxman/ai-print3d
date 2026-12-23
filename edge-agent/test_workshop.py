@@ -62,7 +62,12 @@ class WorkshopTest(unittest.TestCase):
             source = tm.creation.cylinder(radius=6, height=100).export(file_type="stl")
             task = dict(id=1, source="mesh.stl", people=1, engraving="ABC", step="refine", revision=2, instruction="", cut=None)
             files = []
-            def api(url, key, body=None, output=None):
+            def fetch(url, key, output, progress):
+                self.assertTrue(url.endswith("/input"))
+                self.assertEqual(key, "node")
+                output.write_bytes(source if not files else files[-1])
+
+            def api(url, key, body=None, *, timeout=180):
                 if url.endswith("/chat/completions"):
                     self.assertEqual(key, "local")
                     self.assertNotIn("ABC", str(body))
@@ -72,9 +77,7 @@ class WorkshopTest(unittest.TestCase):
                         plan["pedestal"] = "absent"
                     return {"choices":[{"message":{"content": pc.json.dumps(plan)}}]}
                 self.assertEqual(key, "node")
-                if output:
-                    output.write_bytes(source if not files else files[-1])
-                elif "result?" in url:
+                if "result?" in url:
                     files.append(body)
                     return {"offset":len(body), "key":"ok"}
                 else:
@@ -85,7 +88,8 @@ class WorkshopTest(unittest.TestCase):
                 self.assertEqual(pc.json.loads(tuned.read_text())["wall_loops"], "2")
                 with ZipFile(command[command.index("--export-3mf")+1], "w") as z:
                     z.writestr("Metadata/plate_1.gcode", "G1 X2 E1")
-            with patch.object(pc, "call", api), patch.object(pc.subprocess, "run", studio):
+            with patch.object(pc, "call", api), patch.object(pc, "download_model", fetch), \
+                    patch.object(pc.subprocess, "run", studio):
                 self.assertTrue(pc.execute(cfg, task))
                 task.update(id=2, step="slice", revision=4)
                 self.assertTrue(pc.execute(cfg, task))

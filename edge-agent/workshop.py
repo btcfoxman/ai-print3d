@@ -1,12 +1,15 @@
 """Outbound-only Print3D workstation. No printer access or machine commands."""
 import argparse
+from http.client import IncompleteRead
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from zipfile import ZipFile
@@ -17,6 +20,9 @@ from prepare import load_model, prepare, PRODUCTS
 
 ROOT = Path(__file__).resolve().parent
 LIMIT = 256 << 20
+PART = 2 << 20
+TRANSIENT = (408, 429, 500, 502, 503, 504)
+NETWORK_ERRORS = (TimeoutError, ConnectionError, IncompleteRead, URLError)
 SCHEMA = {
     "refine": {"weld_digits": [5, 6, 7, 8], "smooth_passes": [0, 1, 2, 3]},
     "slice": {"layer_height": [0.12, 0.16, 0.2], "wall_loops": [2, 3, 4],
@@ -33,7 +39,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def call(url, secret, body=None, output=None):
+def call(url, secret, body=None, *, timeout=180):
     binary = isinstance(body, bytes)
     headers = {"Content-Type": "application/octet-stream" if binary else "application/json"}
     if url.endswith("/api/v1/node/claim"):
@@ -41,16 +47,89 @@ def call(url, secret, body=None, output=None):
     if secret:
         headers["Authorization"] = "Bearer " + secret
     data = body if binary or body is None else json.dumps(body).encode()
-    with build_opener(NoRedirect).open(Request(url, data, headers), timeout=180) as reply:
-        if output is None:
-            return json.loads(reply.read(1 << 20))
-        with output.open("xb") as dest:
-            while chunk := reply.read(1 << 20):
-                if dest.tell() + len(chunk) > LIMIT:
-                    raise ValueError("oversized input")
-                dest.write(chunk)
-            if not dest.tell() or dest.tell() != int(reply.headers.get("Content-Length", dest.tell())):
-                raise ValueError("input length mismatch")
+    with build_opener(NoRedirect).open(Request(url, data, headers), timeout=timeout) as reply:
+        return json.loads(reply.read(1 << 20))
+
+
+class DownloadError(Exception):
+    """Only local, non-sensitive diagnostics are safe to report to the site."""
+
+
+def error_label(exc):
+    if isinstance(exc, HTTPError):
+        return "HTTP " + str(exc.code)
+    if isinstance(exc, URLError):
+        exc = exc.reason
+    return "网络超时" if isinstance(exc, TimeoutError) else type(exc).__name__
+
+
+def response_span(reply, offset, end, total):
+    length = reply.headers.get("Content-Length")
+    if reply.headers.get("Content-Encoding", "identity") != "identity":
+        raise DownloadError("模型下载响应编码异常")
+    if reply.status == 206:
+        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", reply.headers.get("Content-Range", ""))
+        if not match:
+            raise DownloadError("模型分段响应缺少有效范围")
+        start, last, size = map(int, match.groups())
+        if start != offset or last != min(end, size) - 1 or last < start:
+            raise DownloadError("模型分段位置不匹配")
+    elif reply.status == 200 and length and length.isdecimal():
+        # Some proxies ignore Range. A complete reply must never be appended.
+        size = int(length)
+        start, last = 0, size - 1
+    else:
+        raise DownloadError("模型下载未返回文件长度或分段信息")
+    if not 0 < size <= LIMIT or (total is not None and total != size):
+        raise DownloadError("模型文件大小异常或已变化")
+    if length is not None and length != str(last - start + 1):
+        raise DownloadError("模型分段长度不匹配")
+    return start, last + 1, size
+
+
+def download_model(url, secret, output, progress):
+    # The server pins each task to one immutable key and checks its revision
+    # on every GET. Retry only this read, never an AI or production request.
+    opener = build_opener(NoRedirect)
+    deadline = time.monotonic() + 1800
+    total = None
+    retries = 0
+    with output.open("xb") as dest:
+        while total is None or dest.tell() < total:
+            if time.monotonic() >= deadline:
+                raise DownloadError("下载模型超过 30 分钟，请检查工作站网络")
+            offset = dest.tell()
+            end = min(offset + PART, total or LIMIT)
+            request = Request(url, headers={"Authorization": "Bearer " + secret,
+                                            "Accept-Encoding": "identity",
+                                            "Range": f"bytes={offset}-{end - 1}"})
+            try:
+                with opener.open(request, timeout=60) as reply:
+                    start, stop, total = response_span(reply, offset, end, total)
+                    if start != offset:
+                        dest.seek(0)
+                        dest.truncate()
+                    while dest.tell() < stop:
+                        if time.monotonic() >= deadline:
+                            raise DownloadError("下载模型超过 30 分钟，请检查工作站网络")
+                        chunk = reply.read(min(65536, stop - dest.tell()))
+                        if not chunk:
+                            raise ConnectionError("short read")
+                        dest.write(chunk)
+            except NETWORK_ERRORS as exc:
+                if isinstance(exc, HTTPError):
+                    exc.close()
+                    if exc.code not in TRANSIENT:
+                        raise DownloadError("下载模型失败 · " + error_label(exc)) from exc
+                detail = f"{error_label(exc)} · 已下载 {dest.tell() / (1 << 20):.1f} MiB"
+                if retries >= 3:
+                    raise DownloadError("下载模型失败 · " + detail + " · 续传 3 次仍失败") from exc
+                retries += 1
+                progress(f"{detail} · 第 {retries}/3 次重试", True)
+                time.sleep(2 ** retries)
+                continue
+            retries = 0
+            progress(f"正在下载模型 · {dest.tell() * 100 // total}% · {total / (1 << 20):.1f} MiB", False)
 
 
 def check_plan(step, plan, allowed=None):
@@ -138,14 +217,28 @@ def slice_model(cfg, mesh, up, plan, target):
     return "Studio 单盘切片完成，请核对方向、耗材和支撑"
 
 
-def execute(cfg, task):
+def execute(cfg, task, notify=None):
     route = cfg["site"].rstrip("/") + "/api/v1/node/tasks/" + str(int(task["id"])) + "/"
 
-    def report(message, failed=False):
-        call(route + "report", cfg["token"], {"message": message, "failed": failed})
+    last_report = None
+
+    def report(message, failed=False, *, force=True):
+        nonlocal last_report
+        if notify:
+            notify(message)
+        if not force and last_report is not None and time.monotonic() - last_report < 15:
+            return
+        last_report = time.monotonic()
+        try:
+            call(route + "report", cfg["token"], {"message": message, "failed": failed}, timeout=15)
+        except NETWORK_ERRORS as exc:
+            if failed or (isinstance(exc, HTTPError) and exc.code not in TRANSIENT):
+                raise
+            # A missed progress update must not invalidate the local file.
+            print("Progress unavailable:", error_label(exc), flush=True)
 
     step = task["step"]
-    failure = "下载或读取模型失败"
+    failure = "模型文件格式不支持"
     try:
         with tempfile.TemporaryDirectory(prefix="print3d-") as folder:
             suffix = Path(task["source"]).suffix.lower()
@@ -153,10 +246,16 @@ def execute(cfg, task):
                 raise ValueError("unknown mesh type")
             work = Path(folder)
             source = work / ("input" + suffix)
-            call(route + "input", cfg["token"], output=source)
+            failure = "模型下载或本地写入失败，请检查网络和可用磁盘空间"
+            report("正在下载模型")
+            download_model(route + "input", cfg["token"], source,
+                           lambda message, force: report(message, force=force))
+            failure = "模型已下载，解析失败，请核对 GLB 或 STL 文件"
+            report("下载完成，正在解析模型")
             mesh, up = load_model(source)
             evidence = None
             if step == "refine" and task.get("cut") is None:
+                failure = "底座识别失败，请检查模型网格"
                 report("正在识别底座与人物接触面")
                 if up == "y":
                     mesh.apply_transform(tm.transformations.rotation_matrix(1.5707963267948966, [1, 0, 0]))
@@ -195,12 +294,15 @@ def execute(cfg, task):
                     query.update(offset=fh.tell(), upload=result.get("upload", ""))
                 if not result.get("key"):
                     raise ValueError("unconfirmed upload")
+    except DownloadError as exc:
+        report(str(exc), True)
+        return False
     except UncertainBase:
         report("无法可靠区分原底座和人物，已停止精修并保留原件。请核对造型后重新建模或上传修好的模型。", True)
         return False
     except Exception as exc:
         print("Task", task["id"], type(exc).__name__, failure, flush=True)
-        report(failure + " · " + type(exc).__name__, True)
+        report(failure + " · " + error_label(exc), True)
         return False
     print("Task", task["id"], "awaiting human review", flush=True)
     return True
