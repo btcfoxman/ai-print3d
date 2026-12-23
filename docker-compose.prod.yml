@@ -5,6 +5,7 @@ x-api: &api
   environment:
     DATABASE_URL: postgres://print3d:${POSTGRES_PASSWORD:?}@postgres/print3d?sslmode=disable
     MEDIA_DIR: /media3d
+    REQUIRE_S3_CENTER: "1"
     REVISION: ${IMAGE_TAG}
   volumes: [media:/media3d]
   restart: unless-stopped

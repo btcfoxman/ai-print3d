@@ -75,6 +75,9 @@ func permit(r *http.Request, id string, manager bool) bool {
 	return db.QueryRow(ctx, q, id).Scan(&h, &allowToken) == nil && authorized(r, h, allowToken)
 }
 func main() {
+	if env("REQUIRE_S3_CENTER") == "1" && !spaceStorageReady() {
+		log.Fatal("S3 Center configuration required")
+	}
 	var err error
 	db, err = pgxpool.New(ctx, env("DATABASE_URL"))
 	if err != nil {

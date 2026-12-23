@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -63,9 +65,16 @@ func syncSpaces() {
 		return
 	}
 	go evictCloudFiles()
+	// Keep new previews moving while large historical models transfer.
+	go func() {
+		for {
+			if !syncSpaceFile() {
+				time.Sleep(3 * time.Second)
+			}
+		}
+	}()
 	for {
-		_, e := db.Exec(ctx, `UPDATE media SET backend='pending_s3',bucket=$1,object_key=coalesce(nullif(object_key,''),'ai-print3d/'||key)
- WHERE backend='disk' AND kind IN ('preview','mono','model_grid','model_view','model','refine','slice','memory','video','intro','html','audio','text','ai_reference')`, env("S3_CENTER_BUCKET"))
+		e := queueCloudMigration()
 		if e == nil {
 			for syncSpaceFile() {
 			}
@@ -73,12 +82,17 @@ func syncSpaces() {
 		time.Sleep(5 * time.Second)
 	}
 }
+func queueCloudMigration() error {
+	_, e := db.Exec(ctx, `UPDATE media SET backend='pending_s3',bucket=$1,object_key=coalesce(nullif(object_key,''),'ai-print3d/'||key)
+ WHERE backend='disk' AND kind IN ('preview','mono','model_grid','model_view','model','refine','slice','memory','video','intro','html','audio','text','ai_reference')`, env("S3_CENTER_BUCKET"))
+	return e
+}
 func syncSpaceFile() bool {
 	var key, bucket, name, oid string
 	var attempt int
 	e := db.QueryRow(ctx, `UPDATE media SET retry_at=now()+interval '20 minutes'
  WHERE key=(SELECT key FROM media WHERE backend='pending_s3' AND retry_at<=now()
- ORDER BY (kind='model') DESC,retry_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING key,bucket,object_key,upload_attempt,oid`).Scan(&key, &bucket, &name, &attempt, &oid)
+ ORDER BY (kind='mono') DESC,(kind='model') DESC,retry_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING key,bucket,object_key,upload_attempt,oid`).Scan(&key, &bucket, &name, &attempt, &oid)
 	if e != nil {
 		return false
 	}
@@ -87,6 +101,7 @@ func syncSpaceFile() bool {
 	}
 	e = s3Put(key, bucket, name, hash(bucket+"/"+name+":"+strconv.Itoa(attempt)))
 	if e != nil {
+		log.Printf("S3 Center upload pending: %s, attempt %d", filepath.Ext(key), attempt+1)
 		inc := 0
 		if errors.Is(e, abortedUpload) {
 			inc = 1

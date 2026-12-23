@@ -54,6 +54,9 @@ func control(method, route, key string, payload M) (g grant, err error) {
 		return g, storageErr
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusGone && (route == "/v1/uploads" || strings.HasPrefix(route, "/v1/uploads/")) {
+		return g, abortedUpload
+	}
 	if res.StatusCode == 404 && route == "/v1/objects/delete" {
 		return g, nil
 	}
@@ -90,6 +93,9 @@ func s3Put(key, bucket, name, idem string) error {
 		typ = "application/octet-stream"
 	}
 	g, e := control("POST", "/v1/uploads", idem, M{"bucket": bucket, "key": name, "size": info.Size(), "content_type": typ})
+	if errors.Is(e, abortedUpload) {
+		return e
+	}
 	if e != nil || g.ID == "" || g.Size != info.Size() {
 		return storageErr
 	}
@@ -106,7 +112,11 @@ func s3Put(key, bucket, name, idem string) error {
 		}
 		r.ContentLength = info.Size()
 		r.Header = g.Upload.Headers.Clone()
-		res, e := slow.Do(r)
+		// The scheduler leases a transfer for 20 minutes. Large mesh uploads
+		// can take substantially longer than a control API call.
+		transfer := *slow
+		transfer.Timeout = 15 * time.Minute
+		res, e := transfer.Do(r)
 		if e == nil {
 			res.Body.Close()
 		}
