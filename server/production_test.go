@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"testing"
 )
 
@@ -88,8 +89,56 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	action("approve", 200)
 	action("print", 409)
 	upload("slice", "gcode", []byte("G1 X1"), 409)
-	fine := upload("refine", "glb", fixtureGLB(), 200)
+	pair := field(post("/admin/node/pair", []byte("{}"), true, 200), "token")
+	dispatch := func(step string) {
+		raw, _ := json.Marshal(M{"revision": get()["revision"], "instruction": "repair"})
+		post(root+"/node/"+step, raw, true, 200)
+	}
+	node := func(method, url string, b []byte, status int) []byte {
+		t.Helper()
+		r := httptest.NewRequest(method, "/node/"+url, bytes.NewReader(b))
+		r.Header.Set("Authorization", "Bearer "+pair)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatal(url, w.Code, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	claimWork := func() string {
+		var ticket M
+		json.Unmarshal(node("POST", "claim", nil, 200), &ticket)
+		if ticket["source"] != model || ticket["step"] != "refine" {
+			t.Fatal("source not pinned")
+		}
+		return fmt.Sprintf("tasks/%.0f/", ticket["id"])
+	}
+	dispatch("refine")
+	old := claimWork()
+	dispatch("cancel")
+	node("GET", old+"input", nil, 409)
+	dispatch("refine")
+	ticket := claimWork()
+	if e := os.WriteFile(path(model), fixtureGLB(), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if !bytes.Equal(node("GET", ticket+"input", nil, 200), fixtureGLB()) {
+		t.Fatal("wrong input")
+	}
+	upload("refine", "glb", fixtureGLB(), 409)
+	node("POST", ticket+"report", []byte(`{"message":"ok"}`), 200)
+	result := fmt.Sprintf("%sresult?ext=glb&size=%d&offset=0&revision=%.0f", ticket, len(fixtureGLB()), get()["revision"])
+	node("POST", result, fixtureGLB(), 200)
+	node("POST", result, fixtureGLB(), 409)
+	fine := field(get(), "refined")
+	post("/admin/node/pair", []byte(`{"revoke":true}`), true, 200)
+	node("POST", "claim", nil, 403)
+	action("approve-slice", 409)
+	upload("slice", "gcode", []byte("G1 X9"), 409)
+	action("approve-refine", 200)
 	toolpath := upload("slice", "gcode", []byte("G1 X1 E1"), 200)
+	action("print", 409)
+	action("approve-slice", 200)
 	stale, _ := json.Marshal(M{"revision": get()["revision"]})
 	check("queued", model, fine, toolpath)
 	upload("refine", "glb", []byte("short"), 422)
@@ -107,9 +156,11 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	check("queued", model, fine, toolpath)
 	post("/orders/"+id+"/print", stale, true, 409)
 	newer := upload("slice", "gcode", []byte("G1 X2 E1"), 200)
-	check("queued", model, fine, newer)
+	check("slice_review", model, fine, newer)
+	action("approve-slice", 200)
 	next := upload("refine", "glb", fixtureGLB(), 200)
-	check("slicing", model, next, "")
+	check("refine_review", model, next, "")
+	action("approve-refine", 200)
 	action("print", 409)
 	exec("UPDATE model_settings SET directions='{}',engine='tripo-p2'")
 	action("model", 200)

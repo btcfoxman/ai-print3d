@@ -184,6 +184,11 @@ func routes() http.Handler {
 	m.HandleFunc("POST /orders/{id}/retry", retryLatestModel)
 	m.HandleFunc("POST /admin/orders/{id}/redo/{step}", redoStep)
 	m.HandleFunc("POST /admin/orders/{id}/production/{step}", workUpload)
+	m.HandleFunc("POST /admin/node/pair", pairNode)
+	m.HandleFunc("POST /admin/orders/{id}/node/{step}", requestWork)
+	m.HandleFunc("POST /node/claim", nodeAPI)
+	m.HandleFunc("GET /node/tasks/{task}/{op}", nodeAPI)
+	m.HandleFunc("POST /node/tasks/{task}/{op}", nodeAPI)
 	m.HandleFunc("POST /uploads/{id}", upload)
 	m.HandleFunc("GET /files/{key}", file)
 	m.HandleFunc("GET /downloads/{key}", spaceDownload)
@@ -309,7 +314,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data json.RawMessage
-	e := db.QueryRow(ctx, `SELECT jsonb_build_object('pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.work_rev as revision,
+	e := db.QueryRow(ctx, `SELECT jsonb_build_object('nodeConfigured',EXISTS(SELECT FROM workshop WHERE digest<>''),'nodeSeen',(SELECT seen FROM workshop),'pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.work_rev as revision,
     (SELECT CASE WHEN model_ready THEN state END FROM jobs WHERE oid=o.id AND kind='model' ORDER BY jobs.id DESC LIMIT 1) as "modelTransfer",
     o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
     (select substr(e.action,length('manual-payment:')+1) from events e where e.oid=o.id and e.action like 'manual-payment:%' order by e.id desc limit 1) as remark,
@@ -539,7 +544,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 			next = "completed"
 		case !admin(r):
 			e = conflict
-		case (a == "approve" || a == "print" || a == "finish" || a == "clear" || a == "reprint" || a == "bind-qr" || a == "ship") && (b.Revision == nil || *b.Revision != revision):
+		case (a == "approve-refine" || a == "approve-slice" || a == "approve" || a == "print" || a == "finish" || a == "clear" || a == "reprint" || a == "bind-qr" || a == "ship") && (b.Revision == nil || *b.Revision != revision || alreadyWorking(tx, id)):
 			fail(w, 409, "生产版本已变化，请刷新订单后重新核对")
 			return
 		case a == "approve" && stage == "review":
@@ -548,6 +553,10 @@ func change(w http.ResponseWriter, r *http.Request) {
 			if tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM orders o JOIN media m ON m.key=o.model AND m.kind='model' AND m.oid=o.id WHERE o.id=$1)`, id).Scan(&current) != nil || !current {
 				e = conflict
 			}
+		case a == "approve-refine" && stage == "refine_review":
+			next = "slicing"
+		case a == "approve-slice" && stage == "slice_review":
+			next = "queued"
 		case a == "print" && stage == "queued":
 			next = "printing"
 		case a == "finish" && stage == "printing":

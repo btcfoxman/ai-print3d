@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -73,6 +72,9 @@ func workUpload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
+	saveProduction(w, r, 0)
+}
+func saveProduction(w http.ResponseWriter, r *http.Request, task int64) {
 	id, step := r.PathValue("id"), r.PathValue("step")
 	q := r.URL.Query()
 	ext, session := q.Get("ext"), q.Get("upload")
@@ -99,14 +101,13 @@ func workUpload(w http.ResponseWriter, r *http.Request) {
 	var stage, model string
 	var snap workSnapshot
 	if tx.QueryRow(ctx, `SELECT stage,model,coalesce(snapshot,'{}') FROM orders WHERE id=$1 AND work_rev=$2 FOR UPDATE`, id, rev).Scan(&stage, &model, &snap) != nil ||
-		!slices.Contains([]string{"refining", "slicing", "queued", "quality", "packing"}, stage) || model == "" ||
-		step == "slice" && (stage == "refining" || snap.Refined == "") {
+		!allowWork(step, stage, snap) || model == "" || (task == 0 && alreadyWorking(tx, id)) {
 		fail(w, 409, errWorkChanged.Error())
 		return
 	}
-	source, field, next := model, "refined", "slicing"
+	source, field, next := model, "refined", "refine_review"
 	if step == "slice" {
-		source, field, next = snap.Refined, "slice", "queued"
+		source, field, next = snap.Refined, "slice", "slice_review"
 	}
 	var exists bool
 	if tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM media WHERE oid=$1 AND key=$2 AND kind=$3)`, id, source, map[string]string{"refine": "model", "slice": "refine"}[step]).Scan(&exists) != nil || !exists {
@@ -163,6 +164,12 @@ func workUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		_, err = tx.Exec(ctx, `UPDATE orders SET snapshot=coalesce(snapshot,'{}')||jsonb_build_object($2::text,$3::text),stage=$4,work_rev=work_rev+1,updated=now() WHERE id=$1`, id, field, key, next)
+	}
+	if err == nil && task != 0 {
+		tag, e := tx.Exec(ctx, `UPDATE node_tasks SET state='done',updated=now(),result=$2 WHERE id=$1 AND source=$3 AND revision=$4 AND state='running'`, task, key, source, rev)
+		if e != nil || tag.RowsAffected() != 1 {
+			err = errWorkChanged
+		}
 	}
 	if err != nil || event(tx, id, step) != nil {
 		os.Remove(path(key))

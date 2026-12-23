@@ -86,6 +86,7 @@ func TestIntegration(t *testing.T) {
 		var n int
 		db.QueryRow(ctx, "SELECT work_rev FROM orders WHERE id=$1", id).Scan(&n)
 		call("POST", fmt.Sprintf("/admin/orders/%s/production/%s?ext=%s&size=%d&offset=0&revision=%d", id, file.step, file.ext, len(file.body), n), env("ADMIN_TOKEN"), file.body, 200)
+		call("POST", p+"/approve-"+file.step, env("ADMIN_TOKEN"), rev(M{}), 200)
 	}
 	for _, a := range []string{"print", "finish", "clear", "bind-qr"} {
 		call("POST", p+"/"+a, env("ADMIN_TOKEN"), rev(M{}), 200)

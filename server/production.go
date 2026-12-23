@@ -24,7 +24,7 @@ type workSnapshot struct {
 	Views                              map[string]string
 }
 
-var workStages = []string{"model_failed", "review", "refining", "slicing", "queued", "quality", "packing"}
+var workStages = []string{"model_failed", "review", "refining", "refine_review", "slicing", "slice_review", "queued", "quality", "packing"}
 var errWorkChanged = errors.New("生产进度或版本已变化，请刷新物料重新核对")
 
 // Remove only the live pointers. Historical jobs, materials and events remain
@@ -33,11 +33,11 @@ func invalidateFrom(tx pgx.Tx, id, step string) error {
 	actions := []string{"print", "finish", "clear", "reprint", "bind-qr"}
 	keys := []string{}
 	if step != "print" {
-		actions = append(actions, "slice")
+		actions = append(actions, "slice", "approve-slice")
 		keys = append(keys, "slice")
 	}
 	if step == "refine" || step == "model" || step == "model_grid" {
-		actions = append(actions, "refine")
+		actions = append(actions, "refine", "approve-refine")
 		keys = append(keys, "refined")
 	}
 	if step == "model" || step == "model_grid" {
@@ -75,13 +75,13 @@ func redoStep(w http.ResponseWriter, r *http.Request) {
 	var people int
 	var snap workSnapshot
 	err = tx.QueryRow(ctx, `SELECT stage,preview,work_rev,people,coalesce(snapshot,'{}') FROM orders WHERE id=$1 AND preview<>'' AND snapshot->>'preview'=preview FOR UPDATE`, id).Scan(&stage, &preview, &rev, &people, &snap)
-	if err != nil || *body.Revision != rev || !slices.Contains(workStages, stage) {
+	if err != nil || *body.Revision != rev || !slices.Contains(workStages, stage) || alreadyWorking(tx, id) {
 		fail(w, 409, errWorkChanged.Error())
 		return
 	}
 	var ready bool
 	if tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM media m JOIN jobs j ON m.key=j.result_key AND m.oid=j.oid
- WHERE m.oid=$1 AND m.kind='mono' AND m.key=$2 AND j.kind='mono' AND j.state='done' AND j.payload->>'Preview'=$3)
+ WHERE m.oid=$1 AND m.kind='mono' AND ($2='' OR m.key=$2) AND j.kind='mono' AND j.state='done' AND j.payload->>'Preview'=$3)
  AND NOT EXISTS(SELECT FROM jobs WHERE oid=$1 AND kind IN ('model','model_grid') AND state IN ('running','queued'))`, id, snap.White, preview).Scan(&ready) != nil || !ready {
 		fail(w, 409, "确认版白模不可用或已有建模任务执行中")
 		return

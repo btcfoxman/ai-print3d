@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS events(id bigserial primary key, oid text, action tex
 CREATE TABLE IF NOT EXISTS media(key text primary key, oid text references orders, kind text, created timestamptz default now());
 -- A production revision changes whenever a work ticket or its inputs change.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS work_rev bigint NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS workshop(singleton boolean PRIMARY KEY CHECK(singleton),digest text NOT NULL,seen timestamptz);
+CREATE TABLE IF NOT EXISTS node_tasks(
+ id bigserial PRIMARY KEY, oid text NOT NULL REFERENCES orders ON DELETE CASCADE, revision bigint NOT NULL,
+ step text NOT NULL CHECK(step IN ('refine','slice')), source text NOT NULL, instruction text NOT NULL, cut double precision NOT NULL,
+ state text NOT NULL DEFAULT 'queued', message text NOT NULL DEFAULT '', result text, updated timestamptz NOT NULL DEFAULT now(), UNIQUE(oid,revision));
+CREATE INDEX IF NOT EXISTS node_pending ON node_tasks(id) WHERE state='queued';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS obsolete boolean NOT NULL DEFAULT false;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS source_key text;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS view_side text;
@@ -144,6 +150,6 @@ CREATE OR REPLACE VIEW manual_job_retries AS
    WHEN 'video' THEN EXISTS(SELECT FROM spaces s WHERE s.id=o.id AND s.deleted_at IS NULL)
    ELSE j.kind IN ('model_grid','model') AND o.preview=j.payload->>'Preview' AND o.preview<>''
      AND (j.payload->'build'->>'revision' IS NULL OR j.payload->'build'->>'revision'=o.work_rev::text)
-     AND (o.stage='model_failed' OR (o.stage IN ('review','refining','slicing','queued','quality','packing')
+     AND (o.stage='model_failed' OR (o.stage IN ('review','refining','slicing','refine_review','slice_review','queued','quality','packing')
         AND o.stage=j.payload->'build'->>'prior'))
  END;

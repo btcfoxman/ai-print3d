@@ -1,0 +1,194 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// A single workshop PC polls outbound. Only an explicit operator request can
+// make a source file available to it. It never receives a dashboard token.
+func pairNode(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
+		return
+	}
+	var in struct{ Revoke bool }
+	if !input(w, r, &in) {
+		return
+	}
+	key, digest := "", ""
+	if !in.Revoke {
+		key = token(32)
+		digest = hash(key)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO workshop(singleton,digest) VALUES(true,$1)
+ ON CONFLICT(singleton) DO UPDATE SET digest=excluded.digest,seen=NULL`, digest); err != nil {
+		fail(w, 503, "无法更新节点")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	send(w, M{"token": key})
+}
+
+func allowWork(step, stage string, s workSnapshot) bool {
+	switch stage {
+	case "refining", "refine_review", "slicing", "slice_review", "queued", "quality", "packing":
+		return step == "refine" || step == "slice" && stage != "refining" && stage != "refine_review" && s.Refined != ""
+	}
+	return false
+}
+
+func requestWork(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
+		return
+	}
+	var b struct {
+		Revision    *int64
+		Instruction string
+		Cut         float64
+	}
+	if !input(w, r, &b) {
+		return
+	}
+	id, step := r.PathValue("id"), r.PathValue("step")
+	if b.Revision == nil || b.Cut < 0 || b.Cut >= 50 || utf8.RuneCountInString(b.Instruction) > 600 || strings.ContainsRune(b.Instruction, 0) {
+		fail(w, 400, "请检查版本、提示词和底座切除比例")
+		return
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		fail(w, 503, "暂时无法派单")
+		return
+	}
+	defer tx.Rollback(ctx)
+	var stage, model string
+	var snap workSnapshot
+	if tx.QueryRow(ctx, "SELECT stage,model,snapshot FROM orders WHERE id=$1 AND work_rev=$2 FOR UPDATE", id, *b.Revision).Scan(&stage, &model, &snap) != nil {
+		fail(w, 409, errWorkChanged.Error())
+		return
+	}
+	if step == "cancel" {
+		tag, e := tx.Exec(ctx, `UPDATE node_tasks SET state='cancelled',updated=now() WHERE oid=$1 AND revision=$2 AND state IN ('queued','running')`, id, *b.Revision)
+		if e != nil || tag.RowsAffected() != 1 {
+			fail(w, 409, errWorkChanged.Error())
+			return
+		}
+	} else {
+		source, kind := model, "model"
+		if step == "slice" {
+			source, kind = snap.Refined, "refine"
+		}
+		if !allowWork(step, stage, snap) || source == "" {
+			fail(w, 409, errWorkChanged.Error())
+			return
+		}
+		if alreadyWorking(tx, id) {
+			fail(w, 409, "请先取消当前 PC 任务")
+			return
+		}
+		tag, e := tx.Exec(ctx, `INSERT INTO node_tasks(oid,revision,step,source,instruction,cut)
+  SELECT oid,$2,$3,key,$4,$5 FROM media WHERE oid=$1 AND key=$6 AND kind=$7
+  AND EXISTS(SELECT FROM workshop WHERE digest<>'')`, id, *b.Revision+1, step, b.Instruction, b.Cut, source, kind)
+		if e != nil || tag.RowsAffected() != 1 {
+			fail(w, 409, "请先配置 PC 节点，并核对上一步文件")
+			return
+		}
+	}
+	if _, err = tx.Exec(ctx, "UPDATE orders SET work_rev=work_rev+1,updated=now() WHERE id=$1", id); err != nil || event(tx, id, "node_"+step) != nil || tx.Commit(ctx) != nil {
+		fail(w, 409, errWorkChanged.Error())
+		return
+	}
+	signal(id)
+	send(w, M{"ok": true})
+}
+
+func alreadyWorking(tx pgx.Tx, id string) bool {
+	var busy bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM node_tasks n JOIN orders o ON n.oid=o.id AND n.revision=o.work_rev WHERE n.oid=$1 AND n.state IN ('queued','running'))`, id).Scan(&busy)
+	return err != nil || busy
+}
+
+func nodeAPI(w http.ResponseWriter, r *http.Request) {
+	var digest string
+	if db.QueryRow(ctx, "SELECT digest FROM workshop WHERE singleton").Scan(&digest) != nil || !same(hash(guard(r)), digest) {
+		fail(w, 403, "Denied")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/node/claim" {
+		_, _ = db.Exec(ctx, `UPDATE workshop SET seen=now() WHERE digest=$1 AND (seen IS NULL OR seen<now()-interval '20 seconds')`, digest)
+		var raw json.RawMessage
+		err := db.QueryRow(ctx, `WITH picked AS (
+  SELECT n.id,o.people,o.engraving FROM node_tasks n JOIN orders o ON o.id=n.oid AND o.work_rev=n.revision
+  WHERE n.state='queued' ORDER BY n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
+  UPDATE node_tasks n SET state='running',updated=now() FROM picked p WHERE p.id=n.id
+  RETURNING jsonb_build_object('id',n.id,'revision',n.revision,'step',n.step,'source',n.source,
+  'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut)`).Scan(&raw)
+		if err == pgx.ErrNoRows {
+			send(w, M{})
+			return
+		}
+		if err != nil {
+			fail(w, 503, "Unavailable")
+			return
+		}
+		send(w, raw)
+		return
+	}
+	n, err := strconv.ParseInt(r.PathValue("task"), 10, 64)
+	var id, step, key string
+	var rev int64
+	if err != nil || db.QueryRow(ctx, `SELECT oid,step,source,revision FROM node_tasks n JOIN orders o ON o.id=n.oid AND o.work_rev=n.revision
+ WHERE n.id=$1 AND n.state='running'`, n).Scan(&id, &step, &key, &rev) != nil {
+		fail(w, 409, "Expired")
+		return
+	}
+	switch r.PathValue("op") {
+	case "input":
+		if r.Method != "GET" || !materialKey.MatchString(key) || restore(key) != nil {
+			fail(w, 404, "Missing")
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeFile(w, r, path(key))
+	case "result":
+		if r.Method != "POST" || r.URL.Query().Get("revision") != strconv.FormatInt(rev, 10) {
+			fail(w, 409, "Expired")
+			return
+		}
+		r.SetPathValue("id", id)
+		r.SetPathValue("step", step)
+		saveProduction(w, r, n)
+	case "report":
+		if r.Method != "POST" {
+			fail(w, 405, "POST")
+			return
+		}
+		var b struct {
+			Failed  bool
+			Message string
+		}
+		if !input(w, r, &b) {
+			return
+		}
+		if utf8.RuneCountInString(b.Message) > 500 {
+			fail(w, 400, "Message too long")
+			return
+		}
+		tag, e := db.Exec(ctx, `UPDATE node_tasks SET message=$2,state=CASE WHEN $3 THEN 'failed' ELSE state END,updated=now() WHERE id=$1 AND state='running'`, n, b.Message, b.Failed)
+		if e != nil || tag.RowsAffected() != 1 {
+			fail(w, 409, "Expired")
+			return
+		}
+		signal(id)
+		send(w, M{"ok": true})
+	default:
+		fail(w, 404, "Missing")
+	}
+}

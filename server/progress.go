@@ -47,6 +47,10 @@ func productionProgress(stage string, hasPreview, needsAddress bool) orderProgre
 		return orderProgress{3, "建模异常，等待人工处理", "Modeling issue under review", true}
 	case "review":
 		return orderProgress{3, "正在审核模型", "Reviewing your 3D model", false}
+	case "refine_review":
+		return orderProgress{4, "精修模型审核中", "Reviewing the refined model", false}
+	case "slice_review":
+		return orderProgress{4, "打印切片审核中", "Reviewing the print file", false}
 	case "refining":
 		return orderProgress{4, "正在精修模型", "Refining the 3D model", false}
 	case "slicing":
