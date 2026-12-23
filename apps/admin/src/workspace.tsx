@@ -22,14 +22,17 @@ import {
 const pages = [
   ["orders", "订单履约", ClipboardList],
   ["users", "注册用户", Users],
-  ["jobs", "生产任务", ListChecks],
+  ["jobs", "AI 任务", ListChecks],
   ["logs", "AI 调用日志", ScrollText],
-  ["settings", "模型设置", SlidersHorizontal],
+  ["settings", "AI 设置", SlidersHorizontal],
   ["sales", "开售管理", Store],
 ] as const;
 export type Page = (typeof pages)[number][0];
 export function currentPage(): Page {
-  return pages.find(([id]) => id === location.hash.slice(1))?.[0] || "orders";
+  return (
+    pages.find(([id]) => id === location.hash.slice(1).split("/")[0])?.[0] ||
+    "orders"
+  );
 }
 export function Header({
   page,

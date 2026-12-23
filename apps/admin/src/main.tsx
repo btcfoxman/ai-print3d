@@ -5,7 +5,9 @@ import { Box, FolderOpen } from "lucide-react";
 import "./style.css";
 import { OrderMaterials } from "./order-materials";
 import { Header, OrderList, Status, Shipping, currentPage } from "./workspace";
-import { AICalls, CallResult } from "./ai-calls";
+import { AICalls, AIJobs } from "./ai-calls";
+import { AIStudio, type Requirements } from "./ai-studio";
+import "./ai.css";
 const actions: Record<string, string[]> = {
   review: ["approve", "审核通过"],
   queued: ["print", "登记开打"],
@@ -202,7 +204,13 @@ function ModelSettings({
     base: string;
     configured: boolean;
     directions: string[];
+    requirements: Requirements;
   }>();
+  const [needs, change] = useState<Requirements>({
+    quality: "ultra",
+    smoothness: "smooth",
+    texture: false,
+  });
   const [directions, choose] = useState<string[]>([]);
   const [busy, lock] = useState(false);
   const [message, say] = useState("");
@@ -212,6 +220,7 @@ function ModelSettings({
       .then((data) => {
         setSaved(data);
         choose(data.directions);
+        change(data.requirements);
       })
       .catch(() => say("无法读取建模设置"));
   }, []);
@@ -219,7 +228,7 @@ function ModelSettings({
     lock(true);
     say("正在检查建模权限…");
     try {
-      const r = await api("admin/model", { directions });
+      const r = await api("admin/model", { directions, requirements: needs });
       setSaved(await r.json());
       say("已验证权限并保存，仅对之后确认的造型生效。");
     } catch (e) {
@@ -252,7 +261,13 @@ function ModelSettings({
               S3。正面小图仅供检查。
             </p>
             <fieldset className="angles" disabled={busy}>
-              <legend>建模时附带的视角</legend>
+              <legend>建模视角 · 正面必选</legend>
+              <button
+                type="button"
+                onClick={() => choose(Object.keys(viewLabels))}
+              >
+                全部六视图
+              </button>
               {Object.entries(viewLabels).map(([side, title]) => (
                 <label key={side}>
                   <input
@@ -270,6 +285,52 @@ function ModelSettings({
                   {title}
                 </label>
               ))}
+            </fieldset>
+            <h3>
+              制作要求 <span className="tag amber">未下发</span>
+            </h3>
+            <p>
+              AIID
+              当前只接受模型和视图，以下要求仅随订单保存，不会改变上游生成结果。
+            </p>
+            <fieldset className="ai-params" disabled={busy}>
+              <label>
+                模型精度
+                <select
+                  value={needs.quality}
+                  onChange={(e) =>
+                    change({ ...needs, quality: e.target.value })
+                  }
+                >
+                  <option value="medium">中等</option>
+                  <option value="high">高</option>
+                  <option value="ultra">超高</option>
+                </select>
+              </label>
+              <label>
+                超精细模式
+                <select
+                  value={needs.smoothness}
+                  onChange={(e) =>
+                    change({ ...needs, smoothness: e.target.value })
+                  }
+                >
+                  <option value="smooth">平滑</option>
+                  <option value="sharp">锐利</option>
+                </select>
+              </label>
+              <label>
+                生成纹理
+                <select
+                  value={String(needs.texture)}
+                  onChange={(e) =>
+                    change({ ...needs, texture: e.target.value === "true" })
+                  }
+                >
+                  <option value="false">关闭</option>
+                  <option value="true">开启</option>
+                </select>
+              </label>
             </fieldset>
             <p aria-live="polite">
               {directions.length
@@ -447,18 +508,14 @@ function CustomerList({
     </article>
   );
 }
-const jobNames: Record<string, string> = {
-  model: "3D 建模",
-  model_grid: "白模六宫格",
-  preview: "彩图预览",
-  mono: "AI 白模",
-  video: "回忆短片",
-};
 function Admin() {
-  const [page, navigate] = useState(currentPage);
+  const [route, navigate] = useState(location.hash);
+  const page = currentPage();
+  const [, sub = "", ref = ""] = route.split("/");
+  const jobID = (s: string) => (/^\d+$/.test(s) ? Number(s) : 0);
   useEffect(() => {
     const sync = () => {
-      navigate(currentPage());
+      navigate(location.hash);
       window.scrollTo(0, 0);
     };
     window.addEventListener("hashchange", sync);
@@ -477,10 +534,9 @@ function Admin() {
     [problem, setProblem] = useState(""),
     [notice, setNotice] = useState("");
   const [materials, inspect] = useState("");
-  const [trace, selectTrace] = useState<{ id: number }>();
+
   useEffect(() => {
     if (page !== "orders") inspect("");
-    if (page !== "logs") selectTrace(undefined);
   }, [page]);
   const [space, setSpace] = useState<{
     id: string;
@@ -680,12 +736,24 @@ function Admin() {
           </p>
         )}
         {page === "settings" && (
-          <div className="settings">
-            <AISettings api={api} refresh={refresh} />
-            <ModelSettings api={api} />
-          </div>
+          <AIStudio
+            api={api}
+            asset={asset}
+            section={sub}
+            id={jobID(ref)}
+            provider={<AISettings api={api} refresh={refresh} />}
+            model={<ModelSettings api={api} />}
+          />
         )}
-        {page === "logs" && <AICalls api={api} trace={trace} />}
+        {page === "logs" && <AICalls key={sub} api={api} job={jobID(sub)} />}
+        {page === "jobs" && (
+          <AIJobs
+            api={api}
+            asset={asset}
+            id={jobID(sub)}
+            checkReason={checkReason}
+          />
+        )}
         {page === "users" && (
           <>
             <section className="metrics">
@@ -965,68 +1033,6 @@ function Admin() {
               )}
             />
           </>
-        )}
-        {page === "jobs" && (
-          <article className="jobs">
-            <div className="tools">
-              <h1>最近任务</h1>
-              <span>
-                最近 {data.jobs.length} 条 ·{" "}
-                {data.jobs.filter((j: any) => j.state === "failed").length}{" "}
-                条失败
-              </span>
-            </div>
-            {data.jobs.length === 0 && <p className="empty">暂无生产任务</p>}
-            {data.jobs.map((j: any) => (
-              <div className="job" key={j.id}>
-                <div className="job-summary">
-                  <code>#{j.id}</code>
-                  <b>{jobNames[j.kind] || j.kind}</b>
-                  <Status
-                    transfer={j.model_ready ? j.state : undefined}
-                    stage={j.state === "queued" ? "queued_job" : j.state}
-                  />
-                  {j.retry_of && <span>手动重试自 #{j.retry_of}</span>}
-                  {j.retry_count > 0 && (
-                    <span>
-                      自动重试 {j.retry_count}/3{" "}
-                      {j.retry_at &&
-                        " · 预计 " +
-                          new Date(j.retry_at).toLocaleString("zh-CN", {
-                            hour12: false,
-                          })}
-                    </span>
-                  )}
-                  <code>{j.oid}</code>
-                  {j.kind === "model" && (
-                    <span>{j.engine || "消耗 " + j.credits + " 积分"}</span>
-                  )}
-                  <time>
-                    {new Date(j.updated).toLocaleString("zh-CN", {
-                      hour12: false,
-                    })}
-                  </time>
-                  <button
-                    onClick={() => {
-                      selectTrace({ id: j.id });
-                      location.hash = "logs";
-                    }}
-                  >
-                    查看调用日志
-                  </button>
-                  {["mono", "preview", "model_grid"].includes(j.kind) &&
-                    j.state === "failed" &&
-                    j.failure?.includes("The task failed.") &&
-                    !j.failure.includes("content_blocked") && (
-                      <button onClick={() => checkReason(j.id)}>
-                        查询上游原因
-                      </button>
-                    )}
-                </div>
-                <CallResult failure={j.failure} requestID={j.request_id} />
-              </div>
-            ))}
-          </article>
         )}
         <dialog
           ref={library}

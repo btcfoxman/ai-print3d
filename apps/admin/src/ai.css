@@ -1,0 +1,429 @@
+.mat-links,
+.mat-links a,
+.ai-head,
+.ai-actions,
+.ai-chips,
+.ai-pages,
+.ai-ledger form,
+.ai-ledger label,
+.ai-studio nav a,
+.ai-studio .ai-head a,
+.ai-actions a,
+.ai-step a,
+.ai-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mat-links {
+  margin-left: auto;
+  gap: 14px;
+}
+.mat-links a,
+.ai-ledger td a,
+.ai-modal a,
+.ai-config a,
+.ai-step a {
+  color: #006f6c;
+  font-weight: 550;
+}
+.mat-links a {
+  font-size: 12px;
+  gap: 4px;
+  white-space: nowrap;
+}
+.mat-links a:hover,
+.ai-ledger td a:hover,
+.ai-modal a:hover,
+.ai-config a:hover {
+  text-decoration: underline;
+}
+.mat-row.mat-failed + .mat-row,
+.mat-row + .mat-failed {
+  padding-top: 6px;
+  margin-top: 6px;
+}
+.mat-failed > .mat-job:first-child {
+  background: #fff7f5;
+  border-radius: 5px;
+  flex-wrap: nowrap;
+  padding-right: 10px;
+  gap: 6px;
+}
+.mat-toggle {
+  min-width: 0;
+  gap: 10px;
+  justify-content: flex-start;
+  padding: 6px;
+  flex: 1;
+  background: transparent;
+  border: none;
+}
+.mat-toggle span {
+  color: #ac3628;
+  font-size: 12px;
+}
+.mat-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.mat-failed > .mat-job + .mat-job {
+  margin-top: 8px;
+}
+.ai-head,
+.ai-actions,
+.ai-chips,
+.ai-ledger form {
+  flex-wrap: wrap;
+}
+.ai-ledger {
+  overflow: hidden;
+  padding: 0;
+}
+.ai-ledger .ai-head,
+.ai-ledger form,
+.ai-pages {
+  padding: 12px 16px;
+}
+.ai-ledger form {
+  padding-top: 0;
+}
+.ai-ledger .ai-head > span,
+.ai-chips,
+.ai-pages,
+.ai-ledger label,
+.ai-head small,
+.ai-step small,
+.ai-step code,
+.ai-actions span,
+.ai-studio small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.ai-ledger .ai-head small,
+.ai-head > a:last-child,
+.ai-modal > .ai-head button {
+  margin-left: auto;
+}
+.ai-ledger .ai-head button,
+.ai-modal > .ai-head button {
+  padding: 6px;
+}
+.ai-ledger form label {
+  gap: 4px;
+}
+.ai-ledger input[type="checkbox"] {
+  accent-color: var(--teal);
+}
+.ai-ledger .search {
+  width: min(320px, 100%);
+}
+.ai-ledger .search input {
+  width: 100%;
+}
+.ai-ledger table {
+  white-space: nowrap;
+}
+.ai-ledger th,
+.ai-ledger td {
+  padding: 8px 13px;
+}
+.ai-ledger td:first-child,
+.ai-ledger th:first-child {
+  padding-left: 16px;
+}
+.ai-ledger td:last-child,
+.ai-ledger th:last-child {
+  position: sticky;
+  right: 0;
+  text-align: right;
+  box-shadow: -1px 0 var(--line);
+  background: white;
+}
+.ai-ledger th:last-child {
+  background: #f7f8fa;
+}
+.ai-ledger tr:hover td:last-child {
+  background: #f3faf9;
+}
+.ai-ledger td > a + a {
+  margin-left: 12px;
+}
+.ai-ledger button.link {
+  padding-inline: 0;
+}
+.ai-pages {
+  justify-content: flex-end;
+}
+.ai-ellipsis {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 175px;
+}
+.ai-pill,
+.ai-actions a {
+  padding: 5px 9px;
+  border-radius: 5px;
+  font-size: 13px;
+  background: #e8f6f4;
+  color: #006b68;
+}
+.ai-modal {
+  width: min(880px, 96vw);
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ai-modal > .ai-head {
+  padding: 11px 20px;
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: white;
+}
+.ai-modal > .ai-head button {
+  border: 0;
+}
+.ai-body {
+  padding: 16px 20px 22px;
+}
+.ai-body dl {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  font-size: 13px;
+  line-height: 1.65;
+  gap: 6px;
+  background: #f6f8fa;
+  border-radius: 6px;
+  padding: 12px;
+}
+.ai-body dt {
+  color: var(--muted);
+}
+.ai-body dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ai-actions {
+  margin-top: 14px;
+}
+.ai-step {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+.ai-step summary,
+.ai-studio summary {
+  font-size: 14px;
+}
+.ai-step code {
+  margin-left: 6px;
+}
+.ai-step pre {
+  font:
+    13px/1.6 Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #344054;
+  background: #f7f9fa;
+  padding: 10px;
+  margin: 6px 0;
+}
+.ai-chips {
+  margin: 8px 0;
+  gap: 6px;
+}
+.ai-chips code,
+.ai-chips span {
+  color: #41576a;
+  background: #eff3f7;
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+.ai-step .ai-chips a {
+  margin-left: auto;
+}
+.ai-studio {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 14px;
+  max-width: 1280px;
+  margin-inline: auto;
+  align-items: start;
+}
+.ai-side {
+  padding: 10px;
+  position: sticky;
+  top: 70px;
+}
+.ai-side h2 {
+  padding: 4px 10px 12px;
+}
+.ai-side nav a {
+  padding: 9px 10px;
+  border-radius: 5px;
+  color: #465469;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.ai-side nav a:hover {
+  background: #f4f6f8;
+}
+.ai-side nav a[aria-current="page"] {
+  background: #e2f5f2;
+  color: #006864;
+  font-weight: 650;
+}
+.ai-side nav a:last-child {
+  border-top: 1px solid var(--line);
+  margin-top: 6px;
+}
+.ai-config {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.ai-config article {
+  padding: 18px 22px;
+}
+.ai-config p {
+  font-size: 13px;
+}
+.ai-config h3,
+.ai-modal h3 {
+  font-size: 14px;
+  margin: 18px 0 6px;
+}
+.ai-config .ai-head a,
+.ai-config label {
+  font-size: 13px;
+}
+.ai-params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  border: none;
+  padding: 0;
+  margin: 12px 0;
+}
+.ai-params label,
+.ai-editor > label {
+  font-weight: 550;
+}
+.ai-params label {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  min-width: 132px;
+}
+.ai-params select,
+.ai-params input {
+  width: 100%;
+}
+.ai-editor > label {
+  display: block;
+  margin: 12px 0 6px;
+}
+.ai-editor textarea {
+  display: block;
+  font:
+    13px/1.55 Consolas,
+    monospace;
+  color: #334155;
+  background: #fafbfc;
+  width: 100%;
+  resize: vertical;
+  min-height: 58px;
+  border: 1px solid #cfd7e0;
+  border-radius: 5px;
+  margin-top: 6px;
+  padding: 10px;
+}
+.ai-editor textarea:focus {
+  outline: 2px solid var(--teal);
+  background: white;
+}
+@media (max-width: 800px) {
+  .ai-studio {
+    display: block;
+  }
+  .ai-side {
+    position: static;
+    padding: 6px;
+    margin-bottom: 10px;
+  }
+  .ai-side nav {
+    display: flex;
+    overflow: auto;
+  }
+  .ai-side h2 {
+    display: none;
+  }
+  .ai-side nav a:last-child {
+    border: 0;
+    margin: 0;
+  }
+  .ai-config article,
+  .ai-body {
+    padding: 12px;
+  }
+  .ai-ledger .ai-head,
+  .ai-ledger form {
+    padding-inline: 10px;
+  }
+  .ai-ledger .ai-head small {
+    display: none;
+  }
+  .ai-ledger .ai-head button {
+    margin-left: auto;
+  }
+  .ai-ledger .search {
+    width: 100%;
+  }
+  .ai-ledger td,
+  .ai-ledger th {
+    padding: 7px 9px;
+  }
+  .ai-modal {
+    max-width: 96vw;
+  }
+  .ai-body dl {
+    grid-template-columns: 74px 1fr;
+  }
+  .ai-params {
+    gap: 8px;
+  }
+  .ai-params label {
+    min-width: 112px;
+  }
+  .mat-links {
+    gap: 5px;
+  }
+  .mat-links a {
+    min-height: 28px;
+    min-width: 20px;
+    justify-content: center;
+  }
+  .mat-links span {
+    display: none;
+  }
+  .mat-toggle {
+    gap: 5px;
+    padding: 5px 2px;
+    font-size: 12px;
+  }
+  .mat-toggle span,
+  .mat-toggle small {
+    font-size: 11px;
+  }
+  .mat-failed > .mat-job:first-child {
+    padding-right: 4px;
+    overflow: auto;
+  }
+}

@@ -1,5 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import {
+  Search,
+  RefreshCw,
+  X,
+  ChevronRight,
+  SlidersHorizontal,
+  ScrollText,
+  ChevronLeft,
+} from "lucide-react";
+import { time } from "./material-flow";
+import { Status } from "./workspace";
+import { useTask, Snapshot, labels, type Task, type Tools } from "./ai-studio";
 type Call = {
   id: number;
   job_id: number | null;
@@ -61,189 +73,515 @@ export function CallResult({
   );
 }
 
-export function AICalls({
-  api,
-  trace,
+const stamp = (v: string) =>
+  new Date(v).toLocaleString("zh-CN", { hour12: false });
+function Modal({
+  title,
+  close,
+  children,
 }: {
-  api: (path: string) => Promise<Response>;
-  trace?: { id: number };
+  title: string;
+  close: () => void;
+  children: ReactNode;
 }) {
-  const panel = useRef<HTMLDetailsElement>(null);
-  const [open, setOpen] = useState(true),
-    [job, setJob] = useState(0),
-    [page, setPage] = useState(0),
-    [query, setQuery] = useState(""),
-    [failed, setFailed] = useState(false),
-    [rev, reload] = useState(0);
-  const [list, setList] = useState<{ total: number; records: Call[] }>(),
-    [error, setError] = useState(false);
-  const search = useRef<HTMLInputElement>(null);
+  const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    if (!trace || !panel.current) return;
-    panel.current.open = true;
-    setOpen(true);
-    setPage(0);
-    setQuery("");
-    setFailed(false);
-    setJob(trace.id);
-    if (search.current) search.current.value = "";
-    reload((n) => n + 1);
-    panel.current.scrollIntoView({ block: "start" });
-  }, [trace]);
+    const el = ref.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-label={title}
+      className="ai-modal"
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+    >
+      <div className="ai-head">
+        <h2>{title}</h2>
+        <button onClick={close} aria-label="关闭详情">
+          <X size={18} />
+        </button>
+      </div>
+      <div className="ai-body">{children}</div>
+    </dialog>
+  );
+}
+
+function Ledger<T>({
+  api,
+  job,
+  children,
+  logs = false,
+}: {
+  api: Tools["api"];
+  job?: number;
+  children: (rows: T[]) => ReactNode;
+  logs?: boolean;
+}) {
+  const [filters, filter] = useState({
+    q: "",
+    kind: "",
+    state: "",
+    failed: "0",
+    page: 0,
+  });
+  const [result, set] = useState<{ total: number; records: T[] }>();
+  const [error, fail] = useState(false),
+    [revision, reload] = useState(0);
+  const update = (change: Partial<typeof filters>) =>
+    filter({ ...filters, page: 0, ...change });
   useEffect(() => {
-    if (!open) return;
-    let active = true;
-    setList(undefined);
-    setError(false);
+    const c = new AbortController();
     const params = new URLSearchParams({
-      page: String(page),
-      failed: failed ? "1" : "0",
-      q: query,
-      job: String(job),
+      ...filters,
+      page: String(filters.page),
+      job: String(job || 0),
     });
+    set(undefined);
+    fail(false);
     async function load() {
       try {
-        const next = await (await api("admin/ai/logs?" + params)).json();
-        if (active) {
-          setList(next);
-          setError(false);
+        const next = await (
+          await api(
+            "admin/ai/" + (logs ? "logs" : "jobs") + "?" + params,
+            undefined,
+            c.signal,
+          )
+        ).json();
+        if (!c.signal.aborted) {
+          set(next);
+          fail(false);
         }
       } catch {
-        if (active) setError(true);
+        if (!c.signal.aborted) fail(true);
       }
     }
     load();
-    const timer = window.setInterval(() => {
+    const timer = setInterval(() => {
       if (!document.hidden) load();
     }, 15000);
     return () => {
-      active = false;
       clearInterval(timer);
+      c.abort();
     };
-  }, [open, job, page, query, failed, rev]);
+  }, [api, filters, job, logs, revision]);
+  const title = logs ? "AI 调用日志" : "AI 任务";
   return (
-    <article className="ai-calls">
-      <details open ref={panel} onToggle={(e) => setOpen(e.currentTarget.open)}>
-        <summary>AI 调用日志</summary>
-        <p>按调用开始时间倒序排列，保留 30 天。展开时每 15 秒刷新。</p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setPage(0);
-            setQuery(search.current?.value.trim() || "");
-            reload((n) => n + 1);
-          }}
-        >
-          {job > 0 && (
-            <button
-              type="button"
-              className="filter-job"
-              onClick={() => {
-                setJob(0);
-                setPage(0);
-              }}
-              aria-label="清除任务筛选"
-            >
-              任务 #{job} ×
-            </button>
-          )}
+    <article className="ai-ledger">
+      <div className="ai-head">
+        <h1>{title}</h1>
+        <span>{result?.total ?? "–"} 条</span>
+        {job ? (
+          <a className="ai-pill" href="#logs">
+            任务 #{job} <X size={13} />
+          </a>
+        ) : null}
+        <small>{logs ? "保留 30 天 · " : ""}每 15 秒刷新</small>
+        <button onClick={() => reload((n) => n + 1)} aria-label="刷新列表">
+          <RefreshCw size={15} />
+        </button>
+      </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          update({
+            q: String(new FormData(e.currentTarget).get("q") || "").trim(),
+          });
+        }}
+      >
+        <label className="search">
+          <Search size={15} />
           <input
+            name="q"
             type="search"
-            ref={search}
-            placeholder="订单号、模型、请求 ID 或状态码"
-            aria-label="搜索调用日志"
             maxLength={128}
+            placeholder={
+              logs
+                ? "订单、模型、请求 ID 或状态码"
+                : "任务号、订单、模型或请求 ID"
+            }
+            aria-label={"搜索" + title}
+            onChange={(e) => {
+              if (!e.target.value && filters.q) update({ q: "" });
+            }}
           />
+        </label>
+        {logs ? (
           <label>
             <input
               type="checkbox"
-              checked={failed}
-              onChange={(e) => {
-                setPage(0);
-                setFailed(e.target.checked);
-              }}
+              checked={filters.failed === "1"}
+              onChange={(e) => update({ failed: e.target.checked ? "1" : "0" })}
             />
             仅失败
           </label>
-          <button>查询</button>
-          <button type="button" onClick={() => reload((n) => n + 1)}>
-            刷新
-          </button>
-        </form>
-        {error ? (
-          <p role="alert" className="warning">
-            日志读取失败，请刷新或重新登录。
-          </p>
-        ) : !list ? (
-          <p role="status">正在读取日志…</p>
         ) : (
           <>
-            {list.records.map((c) => (
-              <div className="call-row" key={c.id}>
-                <div className="call-top">
-                  <b>
-                    {c.operation} {c.model}
-                  </b>
-                  <span className={c.failure ? "bad" : ""}>
-                    {c.failure ? "失败" : "成功"} ·{" "}
-                    {c.http_status ? "HTTP " + c.http_status : "无响应"}
-                  </span>
-                  <time dateTime={c.started}>
-                    {new Date(c.started).toLocaleString("zh-CN", {
-                      hour12: false,
-                    })}
-                    {c.elapsed_ms != null && " · " + c.elapsed_ms + " ms"}
-                  </time>
-                </div>
-                <div>
-                  {c.job_id ? (
-                    <>
-                      任务 #{c.job_id} · 订单 {c.oid}
-                    </>
-                  ) : (
-                    "配置检查"
-                  )}
-                </div>
-                {c.endpoint && (
-                  <code>
-                    {c.method} {c.host}
-                    {c.endpoint}
-                    {c.options && " · " + c.options}
-                  </code>
-                )}
-                {c.http_status === 400 &&
-                  c.model === "nano-banana-3" &&
-                  ["api.iapi.si", "iapi.si"].includes(c.host) &&
-                  c.endpoint === "/images/edits" &&
-                  c.options.includes("b64_json") && (
-                    <div>
-                      该请求指定了 IAPI 图像插件不支持的返回格式
-                      b64_json。新请求已改用 url。
-                    </div>
-                  )}
-                <CallResult
-                  failure={c.failure}
-                  requestID={c.request_id}
-                  legacy={c.legacy}
-                />
-              </div>
-            ))}
-            {!list.records.length && <p>没有符合条件的调用记录。</p>}
-            <div className="call-pages">
-              共 {list.total} 条 · 第 {page + 1} 页
-              <button disabled={page === 0} onClick={() => setPage(page - 1)}>
-                上一页
-              </button>
-              <button
-                disabled={(page + 1) * 25 >= list.total}
-                onClick={() => setPage(page + 1)}
-              >
-                下一页
-              </button>
-            </div>
+            <select
+              aria-label="任务类型"
+              value={filters.kind}
+              onChange={(e) => update({ kind: e.target.value })}
+            >
+              <option value="">全部类型</option>
+              {["preview", "mono", "model_grid", "model", "video"].map((k) => (
+                <option key={k} value={k}>
+                  {labels[k]}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="任务状态"
+              value={filters.state}
+              onChange={(e) => update({ state: e.target.value })}
+            >
+              <option value="">全部状态</option>
+              {Object.entries({
+                queued: "排队中",
+                running: "执行中",
+                failed: "失败",
+                done: "已完成",
+                superseded: "已替换",
+              }).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
           </>
         )}
-      </details>
+        <button className="primary">查询</button>
+      </form>
+      {error ? (
+        <p className="warning" role="alert">
+          列表读取失败，请刷新或重新登录。
+        </p>
+      ) : !result ? (
+        <p role="status">正在读取…</p>
+      ) : (
+        <>
+          {result.records.length ? (
+            <div className="table-scroll">{children(result.records)}</div>
+          ) : (
+            <p className="empty">没有符合条件的记录</p>
+          )}
+          <div className="ai-pages">
+            <span>
+              第 {filters.page + 1} /{" "}
+              {Math.max(Math.ceil(result.total / 25), 1)} 页
+            </span>
+            <button
+              disabled={!filters.page}
+              onClick={() => filter({ ...filters, page: filters.page - 1 })}
+            >
+              <ChevronLeft size={14} />
+              上一页
+            </button>
+            <button
+              disabled={(filters.page + 1) * 25 >= result.total}
+              onClick={() => filter({ ...filters, page: filters.page + 1 })}
+            >
+              下一页
+              <ChevronRight size={14} />
+            </button>
+          </div>
+        </>
+      )}
     </article>
+  );
+}
+
+function JobStatus({ task: j }: { task: Task }) {
+  return (
+    <Status
+      transfer={j.model_ready ? j.state : undefined}
+      stage={
+        j.retry_at
+          ? "retry_wait"
+          : j.state === "queued"
+            ? "queued_job"
+            : j.state
+      }
+    />
+  );
+}
+export function AIJobs({
+  api,
+  asset,
+  id,
+  checkReason,
+}: Tools & { id: number; checkReason: (id: number) => void }) {
+  const j = useTask(api, id);
+  return (
+    <>
+      <Ledger<Task> api={api}>
+        {(rows) => (
+          <table aria-label="AI 任务">
+            <thead>
+              <tr>
+                {[
+                  "任务",
+                  "模型",
+                  "状态",
+                  "订单号",
+                  "重试",
+                  "更新时间",
+                  "调用",
+                  "操作",
+                ].map((t) => (
+                  <th key={t}>{t}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <a href={"#jobs/" + r.id}>
+                      #{r.id}　{labels[r.kind] || r.kind}
+                    </a>
+                  </td>
+                  <td>
+                    {r.model || "—"}
+                    <small>{r.provider?.toUpperCase()}</small>
+                  </td>
+                  <td>
+                    <JobStatus task={r} />
+                    {r.failure && (
+                      <small className="ai-ellipsis" title={r.failure}>
+                        {r.failure}
+                      </small>
+                    )}
+                  </td>
+                  <td>
+                    <code>{r.oid || "—"}</code>
+                  </td>
+                  <td>
+                    {r.retry_of ? (
+                      <a href={"#jobs/" + r.retry_of}>手动 · #{r.retry_of}</a>
+                    ) : r.retry_count ? (
+                      r.retry_count + "/3"
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                  <td>{time(r.updated)}</td>
+                  <td>
+                    <a href={"#logs/" + r.id}>{r.count} 条</a>
+                  </td>
+                  <td>
+                    <a href={"#jobs/" + r.id}>详情</a>
+                    <a href={"#settings/" + r.kind + "/" + r.id}>设置</a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Ledger>
+      {!!id && (
+        <Modal
+          key={id}
+          title={"AI 任务 #" + id}
+          close={() => (location.hash = "jobs")}
+        >
+          {j ? (
+            <>
+              <div className="ai-head">
+                <h2>{labels[j.kind]}</h2>
+                <JobStatus task={j} />
+              </div>
+              <dl>
+                <dt>订单</dt>
+                <dd>
+                  <code>{j.oid || "—"}</code>
+                </dd>
+                <dt>模型</dt>
+                <dd>
+                  {j.provider?.toUpperCase()} {j.model || "未记录"}{" "}
+                  {j.credits > 0 && " · " + j.credits + " 积分"}
+                </dd>
+                <dt>创建 / 更新</dt>
+                <dd>
+                  {stamp(j.created)}　/　{stamp(j.updated)}
+                </dd>
+                <dt>重试</dt>
+                <dd>
+                  {j.retry_of ? (
+                    <a href={"#jobs/" + j.retry_of}>手动重试自 #{j.retry_of}</a>
+                  ) : (
+                    "自动重试 " + j.retry_count + "/3"
+                  )}
+                  {j.retry_at && " · 预计 " + stamp(j.retry_at)}
+                </dd>
+              </dl>
+              <CallResult failure={j.failure} requestID={j.request_id} />
+              <div className="ai-actions">
+                <a href={"#logs/" + j.id}>
+                  <ScrollText size={15} />
+                  调用日志 ({j.count})
+                </a>
+                <a href={"#settings/" + j.kind + "/" + j.id}>
+                  <SlidersHorizontal size={15} />
+                  AI 设置
+                </a>
+                {["mono", "preview", "model_grid"].includes(j.kind) &&
+                  j.state === "failed" &&
+                  j.failure?.includes("The task failed.") &&
+                  !j.failure.includes("content_blocked") && (
+                    <button onClick={() => checkReason(id)}>
+                      查询上游原因
+                    </button>
+                  )}
+              </div>
+              <h3>任务配置与物料</h3>
+              <Snapshot api={api} asset={asset} task={j} />
+            </>
+          ) : (
+            <p>{j === null ? "任务不存在或不可用。" : "正在读取任务…"}</p>
+          )}
+        </Modal>
+      )}
+    </>
+  );
+}
+
+const callStatus = (c: Call) => (
+  <span className={"tag " + (c.failure ? "red" : "green")}>
+    {c.failure ? "失败" : "成功"} · {c.http_status || "无响应"}
+  </span>
+);
+const elapsed = (c: Call) =>
+  c.elapsed_ms == null
+    ? "—"
+    : c.elapsed_ms >= 1000
+      ? (c.elapsed_ms / 1000).toFixed(2) + " s"
+      : c.elapsed_ms + " ms";
+export function AICalls({ api, job }: { api: Tools["api"]; job: number }) {
+  const [c, show] = useState<Call>();
+  return (
+    <>
+      <Ledger<Call> api={api} job={job} logs>
+        {(rows) => (
+          <table aria-label="AI 调用日志">
+            <thead>
+              <tr>
+                {[
+                  "调用时间",
+                  "操作",
+                  "模型 / 主机",
+                  "状态 · HTTP",
+                  "耗时",
+                  "关联任务",
+                  "请求 ID",
+                  "操作详情",
+                ].map((t) => (
+                  <th key={t}>{t}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td title={stamp(r.started)}>{time(r.started)}</td>
+                  <td>
+                    <button className="link" onClick={() => show(r)}>
+                      {r.operation}
+                    </button>
+                  </td>
+                  <td>
+                    {r.model || "—"}
+                    <small>{r.host}</small>
+                  </td>
+                  <td>
+                    {callStatus(r)}
+                    {r.failure && (
+                      <small title={r.failure} className="ai-ellipsis">
+                        {r.error_code || r.failure}
+                      </small>
+                    )}
+                  </td>
+                  <td>{elapsed(r)}</td>
+                  <td>
+                    {r.job_id ? (
+                      <a href={"#jobs/" + r.job_id}>#{r.job_id}</a>
+                    ) : (
+                      "配置检查"
+                    )}
+                  </td>
+                  <td>
+                    <code className="ai-ellipsis" title={r.request_id}>
+                      {r.request_id || "—"}
+                    </code>
+                  </td>
+                  <td>
+                    <button className="link" onClick={() => show(r)}>
+                      详情 <ChevronRight size={14} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Ledger>
+      {c && (
+        <Modal
+          title={"调用详情 · " + c.operation}
+          close={() => show(undefined)}
+        >
+          <div className="ai-head">
+            {callStatus(c)}
+            <strong>{c.model}</strong>
+            <span>{elapsed(c)}</span>
+          </div>
+          <dl>
+            <dt>开始时间</dt>
+            <dd>{stamp(c.started)}</dd>
+            <dt>关联任务</dt>
+            <dd>
+              {c.job_id ? (
+                <a href={"#jobs/" + c.job_id}>AI 任务 #{c.job_id}</a>
+              ) : (
+                "配置检查"
+              )}
+            </dd>
+            <dt>订单号</dt>
+            <dd>{c.oid || "—"}</dd>
+            <dt>请求端点</dt>
+            <dd>
+              <code>
+                {c.method} {c.host}
+                {c.endpoint}
+              </code>
+            </dd>
+            <dt>参数摘要</dt>
+            <dd>{c.options || "—"}</dd>
+            <dt>错误码</dt>
+            <dd>{c.error_code || "—"}</dd>
+          </dl>
+          <CallResult
+            failure={c.failure}
+            requestID={c.request_id}
+            legacy={c.legacy}
+          />
+          {c.http_status === 400 &&
+            c.model === "nano-banana-3" &&
+            c.endpoint === "/images/edits" &&
+            c.options.includes("b64_json") && (
+              <p>此请求使用了不支持的 b64_json，新请求已改用 url。</p>
+            )}
+          <div className="ai-actions">
+            <a href={c.job_id ? "#jobs/" + c.job_id : "#settings/provider"}>
+              {c.job_id ? "任务配置与物料" : "服务商与模型"}
+              <ChevronRight size={14} />
+            </a>
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }

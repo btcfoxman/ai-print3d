@@ -14,6 +14,8 @@ import {
   Box,
   Check,
   ChevronRight,
+  SlidersHorizontal,
+  ListChecks,
   Download,
   FolderOpen,
   Images,
@@ -29,6 +31,7 @@ import {
   type History,
   type Job,
   type Item,
+  type Row,
   type Material,
 } from "./material-flow";
 import { Status } from "./workspace";
@@ -320,6 +323,157 @@ function JobRetry({
     </>
   );
 }
+function MaterialPair({
+  input,
+  output,
+  job,
+  tools,
+}: Pick<Row, "input" | "output" | "job"> & { tools: Tools }) {
+  return (
+    <div className="mat-pair">
+      <div>
+        <div className="mat-label">输入</div>
+        <Items items={input} tools={tools} empty="暂无输入记录" />
+      </div>
+      <ArrowRight size={17} />
+      <ArrowDown size={17} />
+      <div>
+        <div className="mat-label">输出</div>
+        <Items
+          items={output}
+          tools={tools}
+          empty={
+            job?.state === "failed"
+              ? "生成失败，未产出文件"
+              : job?.state === "done"
+                ? "未记录对应文件"
+                : "暂无输出记录"
+          }
+        />
+      </div>
+    </div>
+  );
+}
+export function TaskMaterials({
+  id,
+  jobID,
+  api,
+  asset,
+}: Tools & { jobID: number }) {
+  const [row, set] = useState<Row | null>();
+  useEffect(() => {
+    const c = new AbortController();
+    set(undefined);
+    api(base(id), undefined, c.signal)
+      .then((r) => r.json())
+      .then((history) => {
+        const found = materialFlow(history)
+          .flatMap((s) => s.rows)
+          .find((row) => row.job?.id === jobID);
+        if (!c.signal.aborted) set(found ?? null);
+      })
+      .catch(() => {
+        if (!c.signal.aborted) set(null);
+      });
+    return () => c.abort();
+  }, [id, jobID, api]);
+  return row ? (
+    <MaterialPair {...row} tools={{ id, api, asset }} />
+  ) : (
+    <p>{row === null ? "该任务暂无可访问的物料。" : "正在读取任务物料…"}</p>
+  );
+}
+function StepRow({
+  row,
+  tools,
+  refresh,
+}: {
+  row: Row;
+  tools: Tools;
+  refresh: Props["refresh"];
+}) {
+  const { title, job, input, output } = row;
+  const [open, toggle] = useState(false);
+  const failed = job?.state === "failed";
+  const controls = job && (
+    <div className="mat-links">
+      <a href={"#jobs/" + job.id} aria-label={"AI 任务 #" + job.id}>
+        <ListChecks size={15} />
+        <span>AI 任务</span>
+      </a>
+      <a
+        href={"#settings/" + job.kind + "/" + job.id}
+        aria-label={"AI 设置 #" + job.id}
+      >
+        <SlidersHorizontal size={14} />
+        <span>AI 设置</span>
+      </a>
+    </div>
+  );
+  return (
+    <div className={"mat-row" + (failed ? " mat-failed" : "")}>
+      {job ? (
+        <div className="mat-job">
+          {failed ? (
+            <button
+              className="mat-toggle"
+              aria-expanded={open}
+              onClick={() => toggle(!open)}
+            >
+              <ChevronRight size={15} />
+              <b>
+                {kinds[job.kind]} #{job.id}
+              </b>
+              <span>第{(job.retries || 0) + 1}次失败</span>
+              <small>{time(job.updated)}</small>
+            </button>
+          ) : (
+            <>
+              <b>
+                {kinds[job.kind]} #{job.id}
+              </b>
+              <Status
+                transfer={job.modelReady ? job.state : undefined}
+                stage={
+                  job.retryAt
+                    ? "retry_wait"
+                    : job.state === "queued"
+                      ? "queued_job"
+                      : job.state
+                }
+              />
+              <small>{time(job.updated)}</small>
+              <JobRetry job={job} tools={tools} refresh={refresh} />
+            </>
+          )}
+          {controls}
+        </div>
+      ) : (
+        title && <b>{title}</b>
+      )}
+      {(!failed || open) && (
+        <>
+          {failed && (
+            <>
+              <div className="mat-job">
+                <Status
+                  stage="failed"
+                  transfer={job.modelReady ? job.state : undefined}
+                />
+                <JobRetry job={job} tools={tools} refresh={refresh} />
+              </div>
+              <p className="warning">{job.failure || "该任务执行失败"}</p>
+            </>
+          )}
+          {job?.failure && !failed && job.retries > 0 && (
+            <p>上次失败 · {job.failure}</p>
+          )}
+          <MaterialPair input={input} output={output} job={job} tools={tools} />
+        </>
+      )}
+    </div>
+  );
+}
 function Timeline({
   data,
   tools,
@@ -438,64 +592,13 @@ function Timeline({
                         : "暂无输入或输出物料"}
                 </p>
               ) : (
-                s.rows.map(({ title, job, input, output }, index) => (
-                  <div className="mat-row" key={job?.id ?? "record" + index}>
-                    {job ? (
-                      <div className="mat-job">
-                        <b>
-                          {kinds[job.kind]} #{job.id}
-                        </b>
-                        <Status
-                          transfer={job.modelReady ? job.state : undefined}
-                          stage={
-                            job.retryAt
-                              ? "retry_wait"
-                              : job.state === "queued"
-                                ? "queued_job"
-                                : job.state
-                          }
-                        />
-                        <small>{time(job.updated)}</small>
-                        <JobRetry job={job} tools={tools} refresh={refresh} />
-                      </div>
-                    ) : (
-                      title && <b>{title}</b>
-                    )}
-                    {job?.failure &&
-                      job.state !== "failed" &&
-                      job.retries > 0 && <p>上次失败 · {job.failure}</p>}
-                    {job?.state === "failed" && (
-                      <p className="warning">
-                        {job.failure || "该任务执行失败"}
-                      </p>
-                    )}
-                    <div className="mat-pair">
-                      <div>
-                        <div className="mat-label">输入</div>
-                        <Items
-                          items={input}
-                          tools={tools}
-                          empty="暂无输入记录"
-                        />
-                      </div>
-                      <ArrowRight size={17} />
-                      <ArrowDown size={17} />
-                      <div>
-                        <div className="mat-label">输出</div>
-                        <Items
-                          items={output}
-                          tools={tools}
-                          empty={
-                            job?.state === "failed"
-                              ? "生成失败，未产出文件"
-                              : job?.state === "done"
-                                ? "未记录对应文件"
-                                : "暂无输出记录"
-                          }
-                        />
-                      </div>
-                    </div>
-                  </div>
+                s.rows.map((row, index) => (
+                  <StepRow
+                    key={row.job?.id ?? "record" + index}
+                    row={row}
+                    tools={tools}
+                    refresh={refresh}
+                  />
                 ))
               )}
             </section>

@@ -228,6 +228,13 @@ try {
       });
       await page.getByRole("button", { name: "物料", exact: true }).click();
       const retry = dlg.getByRole("button", { name: "手动重试", exact: true });
+      const collapsed = dlg.getByRole("button", {
+        name: /生成六宫格 #30.*第4次失败/,
+      });
+      await collapsed.waitFor();
+      assert.equal(await collapsed.getAttribute("aria-expanded"), "false");
+      assert.equal(await retry.count(), 0);
+      await collapsed.click();
       await retry.waitFor();
       await dlg.getByText(/自动重试已用完/).waitFor();
       await page.screenshot({ path: dir + "/retry-" + width + ".png" });
@@ -269,6 +276,10 @@ try {
           .locator(".mat-summary")
           .getByText("模型已生成 · " + label)
           .waitFor();
+        if (state === "failed")
+          await dlg
+            .getByRole("button", { name: /生成模型 #32.*第1次失败/ })
+            .click();
         await dlg
           .locator("#mat-model .mat-job")
           .getByText("模型已生成 · " + label)
