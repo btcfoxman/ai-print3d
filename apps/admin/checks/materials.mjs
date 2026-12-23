@@ -21,6 +21,7 @@ const id = "sample-order-001";
 const history = {
   stage: "review",
   nodeConfigured: true,
+  autoBase: true,
   tasks: [],
   revision: 0,
   grid: "model_grid.jpg",
@@ -146,7 +147,7 @@ try {
           details.revision++;
           if (step === "cancel") details.tasks[0].state = "cancelled";
           else {
-            assert.equal(body.cut, 8);
+            assert.equal(Object.hasOwn(body, "cut"), false);
             assert.equal(body.instruction, "修补孔洞");
             details.tasks.unshift({
               id: 91,
@@ -155,7 +156,7 @@ try {
               revision: details.revision,
               updated: created,
               instruction: body.instruction,
-              cut: body.cut,
+              cut: null,
             });
           }
           return r.fulfill({ json: {} });
@@ -205,7 +206,11 @@ try {
       if (url.endsWith("/admin/ai/jobs"))
         return r.fulfill({ json: { total: 1, records: [task] } });
       if (url.endsWith("/admin/ai/logs")) {
-        assert.equal(new URL(r.request().url()).searchParams.get("job"), "32");
+        assert.ok(
+          [null, "32", "0"].includes(
+            new URL(r.request().url()).searchParams.get("job"),
+          ),
+        );
         return r.fulfill({
           json: {
             total: 1,
@@ -296,7 +301,23 @@ try {
     });
     try {
       await page.goto("http://127.0.0.1:4189/admin/");
-      await page.getByRole("button", { name: "物料", exact: true }).click();
+      const top = page.getByRole("navigation", { name: "生产管理" });
+      await top.getByText("AI任务与日志").waitFor();
+      await page.locator(".order-steps").waitFor();
+      assert.equal(await top.getByText(/开售管理|AI 调用日志/).count(), 0);
+      assert.equal(await page.locator(".order-table tbody button").count(), 1);
+      await page.screenshot({ path: dir + "/orders-" + width + ".png" });
+      await top.getByText("系统配置").click();
+      await page.getByRole("heading", { name: "生产 PC 节点" }).waitFor();
+      await page.screenshot({ path: dir + "/system-" + width + ".png" });
+      await page.getByRole("link", { name: "开售管理" }).click();
+      await page.getByText(/开售登记 ·/).waitFor();
+      await top.getByText("AI任务与日志").click();
+      await page.getByRole("table", { name: "AI 任务" }).waitFor();
+      await page.getByRole("link", { name: "调用日志", exact: true }).click();
+      await page.getByRole("table", { name: "AI 调用日志" }).waitFor();
+      await top.getByText("订单履约").click();
+      await page.getByRole("button", { name: "订单步骤", exact: true }).click();
       const dlg = page.getByRole("dialog");
       const jump = async (step) => {
         await dlg.locator('button[aria-controls="mat-' + step + '"]').click();
@@ -390,15 +411,13 @@ try {
         });
       };
       await perform("审核通过");
-      const dialogue = async (d) =>
-        d.accept(
-          d.type() === "prompt"
-            ? d.message().includes("百分比")
-              ? "8"
-              : "修补孔洞"
-            : undefined,
-        );
+      const dialogue = async (d) => {
+        assert.equal(d.type(), "confirm");
+        await d.accept();
+      };
       page.on("dialog", dialogue);
+      await dlg.getByLabel("精修调整要求").fill("修补孔洞");
+      await page.screenshot({ path: dir + "/refine-" + width + ".png" });
       await dlg.getByRole("button", { name: "PC 智能精修" }).click();
       await dlg.getByText(/PC #91.*待领取/).waitFor();
       await page.screenshot({ path: dir + "/node-" + width + ".png" });
@@ -439,7 +458,7 @@ try {
         retryMode: "restart",
         failure: "上游维护中，请稍后再试",
       });
-      await page.getByRole("button", { name: "物料", exact: true }).click();
+      await page.getByRole("button", { name: "订单步骤", exact: true }).click();
       const retry = dlg.getByRole("button", { name: "手动重试", exact: true });
       const collapsed = dlg.getByRole("button", {
         name: /生成六宫格 #30.*第4次失败/,
@@ -465,7 +484,7 @@ try {
         retryAt: created,
         failure: "维护中",
       });
-      await dlg.getByRole("button", { name: "刷新物料" }).click();
+      await dlg.getByRole("button", { name: "刷新订单步骤" }).click();
       await dlg.getByText(/自动重试 2\/3/).waitFor();
       assert.equal(await retry.count(), 0);
       details.stage = "modeling";
@@ -484,7 +503,7 @@ try {
       ]) {
         details.jobs.at(-1).state = state;
         if (state === "failed") details.stage = "model_failed";
-        await dlg.getByRole("button", { name: "刷新物料" }).click();
+        await dlg.getByRole("button", { name: "刷新订单步骤" }).click();
         await dlg
           .locator(".mat-summary")
           .getByText("模型已生成 · " + label)

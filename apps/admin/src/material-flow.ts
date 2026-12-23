@@ -30,13 +30,14 @@ export interface Job {
 }
 export interface History {
   nodeConfigured?: boolean;
+  autoBase?: boolean;
   tasks?: {
     id: number;
     step: string;
     state: string;
     message: string;
     instruction: string;
-    cut: number;
+    cut: number | null;
     updated: string;
     result: string;
     revision: number;

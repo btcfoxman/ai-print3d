@@ -1,23 +1,19 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
-import { Box, FolderOpen } from "lucide-react";
+import { Box, Printer } from "lucide-react";
 import "./style.css";
 import { OrderMaterials } from "./order-materials";
-import { Header, OrderList, Status, Shipping, currentPage } from "./workspace";
+import {
+  Header,
+  OrderList,
+  SectionNav,
+  Shipping,
+  currentPage,
+} from "./workspace";
 import { AICalls, AIJobs } from "./ai-calls";
 import { AIStudio, type Requirements } from "./ai-studio";
 import "./ai.css";
-const actions: Record<string, string[]> = {
-  review: ["approve", "审核通过"],
-  queued: ["print", "登记开打"],
-  printing: ["finish", "打印完成"],
-  clear_bed: ["clear", "已人工清床"],
-  quality: ["bind-qr", "质检通过并生成码"],
-  packing: ["ship", "核码发货"],
-  model_failed: ["retry", "重试建模"],
-  refund_review: ["refunded", "确认已原路退款"],
-};
 function AISettings({
   api,
   refresh,
@@ -561,6 +557,7 @@ function Admin() {
   const [route, navigate] = useState(location.hash);
   const page = currentPage();
   const [, sub = "", ref = ""] = route.split("/");
+  const sales = route === "#sales" || sub === "sales";
   const jobID = (s: string) => (/^\d+$/.test(s) ? Number(s) : 0);
   useEffect(() => {
     const sync = () => {
@@ -604,8 +601,8 @@ function Admin() {
 
   useEffect(() => {
     if (page !== "orders") inspect("");
-    if (page !== "settings") showNodeKey("");
-  }, [page]);
+    if (page !== "system" || sales) showNodeKey("");
+  }, [page, sales]);
   const [space, setSpace] = useState<{
     id: string;
     downloads: number;
@@ -714,10 +711,8 @@ function Admin() {
       s.close();
     };
   }, [key]);
-  async function execute(id: string, a: string) {
-    const b: any = {
-      revision: data.orders.find((order: any) => order.id === id)?.revision,
-    };
+  async function execute(id: string, a: string, revision: number) {
+    const b: any = { revision };
     if (a === "ship") {
       b.code = prompt("扫描底座二维码")?.split("/").pop();
       b.tracking = prompt("物流单号");
@@ -812,20 +807,33 @@ function Admin() {
             {msg}
           </p>
         )}
-        {page === "settings" && (
-          <details className="node-pair">
-            <summary>
-              生产 PC 节点 ·{" "}
-              {data.nodeConfigured
-                ? data.nodeSeen
-                  ? "上次连接 " + new Date(data.nodeSeen).toLocaleString()
-                  : "等待连接"
-                : "未配对"}
-            </summary>
+        {["system", "jobs", "logs"].includes(page) && (
+          <SectionNav page={page} sales={sales} />
+        )}
+        {page === "system" && !sales && (
+          <article className="node-pair">
+            <div className="node-heading">
+              <Printer size={20} />
+              <h1>生产 PC 节点</h1>
+              <small>
+                {data.nodeConfigured
+                  ? data.nodeSeen
+                    ? "上次连接 " + new Date(data.nodeSeen).toLocaleString()
+                    : "等待连接"
+                  : "未配对"}
+              </small>
+            </div>
             <p>
-              在 Windows 节点的 node.json 配置独立令牌和本地
-              AI。仅派发精修和切片任务，打印需现场启动。
+              在 Windows 工作站打开 Print3D，填写节点令牌和 AI
+              服务信息，检查配置后启动节点。节点负责精修和切片，打印由现场人员启动。
             </p>
+            {data.nodeConfigured && (
+              <p className={data.autoBase ? "" : "warning"}>
+                {data.autoBase
+                  ? "已支持自动识别底座"
+                  : "等待支持自动识别底座的新版节点连接。旧版节点无法领取新的精修任务。"}
+              </p>
+            )}
             <button onClick={() => pairNode(false)}>
               {data.nodeConfigured ? "重置令牌" : "生成节点令牌"}
             </button>
@@ -855,7 +863,7 @@ function Admin() {
                 </button>
               </p>
             )}
-          </details>
+          </article>
         )}
         {page === "settings" && (
           <AIStudio
@@ -901,7 +909,7 @@ function Admin() {
             />
           </>
         )}
-        {page === "sales" && (
+        {page === "system" && sales && (
           <>
             <article className="tools">
               <h1>开售登记 · {data.waiting}</h1>
@@ -931,7 +939,7 @@ function Admin() {
                       ? "可下单"
                       : "已满额"
                     : "未开售"}
-                  {data.launch.missing[region].length > 0 &&
+                  {data.launch.missing?.[region]?.length > 0 &&
                     " · 请检查 " + data.launch.missing[region].join("、")}
                 </p>
               ))}
@@ -963,174 +971,60 @@ function Admin() {
                 refresh={refresh}
                 api={api}
                 asset={asset}
-                close={() => inspect("")}
-              />
-            )}
-            <OrderList
-              orders={data.orders}
-              action={(o) => (
-                <>
-                  <button className="link" onClick={() => inspect(o.id)}>
-                    <FolderOpen size={15} />
-                    物料
-                  </button>
-                  {["pending", "expired"].includes(o.stage) &&
-                    o.provider === "alipay" &&
-                    o.checkout_id && (
-                      <button
-                        className="primary"
-                        onClick={() => startPayment(o)}
-                      >
-                        手动补单
-                      </button>
-                    )}
-                  {o.nodeActive && (
-                    <button onClick={() => inspect(o.id)}>查看 PC 任务</button>
-                  )}
-                  {!o.nodeActive &&
-                    [
-                      "refine_review",
-                      "slice_review",
-                      "refining",
-                      "slicing",
-                    ].includes(o.stage) && (
-                      <button className="primary" onClick={() => inspect(o.id)}>
-                        {o.stage === "refine_review"
-                          ? "审核精修"
-                          : o.stage === "slice_review"
-                            ? "审核切片"
-                            : o.stage === "refining"
-                              ? "上传精修模型"
-                              : "上传切片"}
-                      </button>
-                    )}
-                  {!o.nodeActive && actions[o.stage] && (
+                notice={msg || notice}
+                stepTools={(step, d) => {
+                  const o = data.orders.find(
+                    (order: any) => order.id === materials,
+                  );
+                  if (!o) return null;
+                  const active = o.nodeActive || o.revision !== d.revision;
+                  const button = (action: string, label: string) => (
                     <button
+                      disabled={active}
                       className="primary"
-                      onClick={() => execute(o.id, actions[o.stage][0])}
+                      onClick={() => execute(o.id, action, d.revision)}
                     >
-                      {o.stage === "model_failed" &&
-                      o.modelTransfer === "failed"
-                        ? "恢复下载"
-                        : actions[o.stage][1]}
+                      {label}
                     </button>
-                  )}
-                  {!o.nodeActive && o.stage === "quality" && (
-                    <button onClick={() => execute(o.id, "reprint")}>
-                      重打
-                    </button>
-                  )}
-                </>
-              )}
-              details={(o) => (
-                <div className="order-info">
-                  <p className="oid">
-                    <b>{o.people || 1} 人款</b>
-                    {o.people === 6 ? " · 前后各三人错排" : ""} · 高{" "}
-                    {data.launch.products?.[(o.people || 1) - 1]?.height} mm ·
-                    底座宽 {data.launch.products?.[(o.people || 1) - 1]?.width}{" "}
-                    mm · 切片参数 <code>--people {o.people || 1}</code>
-                  </p>
-                  <p className="oid">
-                    {o.space_deleted && "回忆空间已注销 · "}
-                    {o.buyer ||
-                      (o.provider === "wechat"
-                        ? "微信用户"
-                        : "账号不可用")}{" "}
-                    · {new Date(o.created).toLocaleString("zh-CN")}
-                    {o.checkout_id && " · 收银台单号 " + o.checkout_id}
-                  </p>
-                  {o.remark && (
-                    <p className="payment-note">
-                      <b>已手动补单</b> · {o.remark}{" "}
-                      {o.needs_address && " · 等待顾客补填收件地址"}
-                    </p>
-                  )}
-
-                  <div className="files">
-                    <Shipping
-                      load={async () =>
-                        (await (await api("orders/" + o.id)).json()).shipping
-                      }
-                    />
-                    {o.downloads != null && !o.space_deleted && (
-                      <button onClick={() => openSpace(o.id)}>
-                        空间文件 · 已下载 {o.downloads} 次
-                      </button>
-                    )}
-                    {o.directions?.length > 0 && (
-                      <p>
-                        六宫格 · S3 已保存 {o.synced} / 6 · 建模附带{" "}
-                        {o.directions
-                          .map((d: string) => viewLabels[d])
-                          .join("、")}
-                        　
-                        {o.grid && (
+                  );
+                  switch (step) {
+                    case "order":
+                      return (
+                        <>
+                          {o.checkout_id && (
+                            <small>收银台单号 {o.checkout_id}</small>
+                          )}
+                          {o.remark && <small>补单备注 · {o.remark}</small>}
+                          {["pending", "expired"].includes(d.stage) &&
+                            o.provider === "alipay" &&
+                            o.checkout_id && (
+                              <button
+                                className="primary"
+                                onClick={() => startPayment(o)}
+                              >
+                                手动补单
+                              </button>
+                            )}
+                          {d.stage === "refund_review" &&
+                            button("refunded", "确认已原路退款")}
+                        </>
+                      );
+                    case "preview":
+                      return (
+                        o.preview && (
                           <button
                             onClick={() =>
-                              asset("files/" + o.grid, o.id + "-grid.jpg")
+                              asset("files/" + o.preview, o.id + ".jpg")
                             }
                           >
-                            下载六宫格
+                            不含底座彩图
                           </button>
-                        )}
-                        {["front", "back", "left", "right", "top", "bottom"]
-                          .filter((d) => o.views?.[d])
-                          .map((d) => (
-                            <button
-                              key={d}
-                              onClick={() =>
-                                asset(
-                                  "files/" + o.views[d],
-                                  o.id + "-grid-" + d + ".jpg",
-                                )
-                              }
-                            >
-                              下载
-                              {d === "front"
-                                ? "正面小图（仅核对）"
-                                : viewLabels[d]}
-                            </button>
-                          ))}
-                      </p>
-                    )}
-                    {o.model && (
-                      <button
-                        onClick={() =>
-                          asset(
-                            "files/" + o.model,
-                            o.id +
-                              "-" +
-                              (o.people || 1) +
-                              (o.model.endsWith(".glb") ? "p.glb" : "p.stl"),
-                          )
-                        }
-                      >
-                        下载 {o.model.endsWith(".glb") ? "GLB" : "STL"}
-                      </button>
-                    )}
-                    {o.preview && (
-                      <>
-                        <button
-                          onClick={() =>
-                            asset(
-                              "files/" + o.preview + "?view=color&art=1",
-                              o.id + "-color.png",
-                            )
-                          }
-                        >
-                          含底座彩图
-                        </button>
-                        {o.white && (
-                          <button
-                            onClick={() =>
-                              asset("files/" + o.white, o.id + "-front.jpg")
-                            }
-                          >
-                            建模正面原图
-                          </button>
-                        )}
-                        {o.mono_state === "done" ? (
+                        )
+                      );
+                    case "mono":
+                      return (
+                        o.preview &&
+                        (o.mono_state === "done" ? (
                           <button
                             onClick={() =>
                               asset(
@@ -1141,38 +1035,70 @@ function Admin() {
                           >
                             下载 AI 白模
                           </button>
-                        ) : ["queued", "running"].includes(o.mono_state) ? (
-                          <span>白模生成中</span>
                         ) : (
                           !["drawing", "refund_review", "refunded"].includes(
-                            o.stage,
-                          ) && (
+                            d.stage,
+                          ) &&
+                          !["queued", "running"].includes(o.mono_state) && (
                             <button onClick={() => whitePreview(o)}>
                               {o.mono_state === "failed"
                                 ? "重试白模"
                                 : "生成白模"}
                             </button>
                           )
-                        )}
-                        <button
-                          onClick={() =>
-                            asset("files/" + o.preview, o.id + ".jpg")
-                          }
-                        >
-                          不含底座彩图
-                        </button>
-                      </>
-                    )}
-                    {o.code && (
-                      <button
-                        onClick={() => asset("qr/" + o.id, o.id + ".png")}
-                      >
-                        二维码
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
+                        ))
+                      );
+                    case "model_grid":
+                      return (
+                        d.grid && <small>S3 已同步 {o.synced || 0} / 6</small>
+                      );
+                    case "model":
+                      return (
+                        d.stage === "model_failed" &&
+                        button(
+                          "retry",
+                          o.modelTransfer === "failed"
+                            ? "恢复下载"
+                            : "重试建模",
+                        )
+                      );
+                    case "quality":
+                      return (
+                        d.stage === "quality" &&
+                        button("bind-qr", "质检通过并绑码")
+                      );
+                    case "ship":
+                      return (
+                        <>
+                          <Shipping
+                            load={async () =>
+                              (await (await api("orders/" + o.id)).json())
+                                .shipping
+                            }
+                          />
+                          {d.stage === "packing" && button("ship", "核码发货")}
+                        </>
+                      );
+                    case "video":
+                      return (
+                        o.downloads != null &&
+                        !o.space_deleted && (
+                          <button onClick={() => openSpace(o.id)}>
+                            空间文件 · 已下载 {o.downloads} 次
+                          </button>
+                        )
+                      );
+                  }
+                }}
+                close={() => inspect("")}
+              />
+            )}
+            <OrderList
+              orders={data.orders}
+              inspect={(id) => {
+                setNotice("");
+                inspect(id);
+              }}
             />
           </>
         )}

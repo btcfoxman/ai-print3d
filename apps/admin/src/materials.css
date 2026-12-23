@@ -480,17 +480,99 @@ dialog.mat-modal {
   overflow-wrap: anywhere;
 }
 
-.node-pair {
+.section-nav,
+.section-nav a,
+.node-heading,
+.order-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.section-nav {
+  gap: 4px;
+  width: fit-content;
+  background: #e6ecf1;
+  border-radius: 9px;
+  padding: 4px;
+  margin: 0 0 14px;
+}
+.section-nav a {
+  text-decoration: none;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13px;
+  padding: 7px 16px;
+  border-radius: 6px;
+}
+.section-nav a[aria-current],
+.section-nav a:hover {
+  color: var(--teal);
   background: white;
-  border: 1px solid var(--line);
+  box-shadow: 0 1px 3px #192b3a14;
+}
+.node-pair {
+  padding: 20px;
+}
+.node-heading {
+  flex-wrap: wrap;
+  color: var(--teal);
+}
+.node-heading small {
+  background: #eef8f6;
+  color: var(--teal);
+  padding: 4px 9px;
+  border-radius: 6px;
+}
+.node-pair p {
+  margin: 12px 0;
+  line-height: 1.75;
+}
+.node-pair button {
+  margin-right: 6px;
+}
+.order-steps {
+  color: var(--teal);
+  background: #eff9f7;
+  border: 1px solid #c1e7e1;
+  white-space: nowrap;
+}
+.order-steps:hover {
+  background: #dbf3ee;
+}
+.work-actions {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.pc-plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
   padding: 12px;
-  margin-bottom: 12px;
+  margin: 10px 0;
+  background: #f1f8f7;
   border-radius: 8px;
 }
-.node-pair summary {
-  cursor: pointer;
-  color: var(--teal);
-  font-weight: 600;
+.pc-plan div {
+  flex: 2 1 275px;
+}
+.pc-plan small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.pc-plan input {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13px;
+}
+@media (max-width: 540px) {
+  .pc-plan input,
+  .pc-plan button {
+    flex-basis: 100%;
+  }
 }
 .work-history p {
   overflow-wrap: anywhere;

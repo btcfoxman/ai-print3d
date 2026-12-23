@@ -349,7 +349,7 @@ tr.active {
   max-width: 280px;
 }
 .order-table td:last-child:not([colspan]) {
-  width: 20%;
+  width: 124px;
 }
 td button,
 .job button,
@@ -408,24 +408,6 @@ footer span,
 time {
   margin-left: auto;
 }
-.detail td {
-  background: #f5faf9;
-  padding: 0;
-}
-.order-info {
-  border-left: 3px solid #009995;
-  padding: 8px 16px 14px;
-}
-.order-info p {
-  margin: 5px 0;
-}
-.files {
-  gap: 6px;
-}
-.files p {
-  width: 100%;
-}
-.files p button,
 .library button,
 .models button,
 .user-table button {
@@ -687,10 +669,6 @@ dialog::backdrop {
     border-block-start: 1px solid var(--line);
     padding: 12px;
   }
-  .order-table tr.detail {
-    display: block;
-    padding: 0;
-  }
   .order-table td,
   .order-table td:first-child,
   .order-table td:last-child:not([colspan]),
@@ -708,8 +686,8 @@ dialog::backdrop {
   .order-table td:nth-child(4) {
     text-align: right;
   }
-  .order-table .actions {
-    justify-content: end;
+  .order-table td:last-child {
+    justify-self: end;
   }
   .order-table tr:last-child {
     border-bottom: 1px solid var(--line);

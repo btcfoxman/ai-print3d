@@ -1,17 +1,17 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { useState } from "react";
 import {
   Box,
   ClipboardList,
   Users,
   ListChecks,
+  Settings,
+  Store,
   ScrollText,
   SlidersHorizontal,
-  Store,
   RefreshCw,
   LogOut,
   Search,
-  ChevronDown,
-  ChevronUp,
+  Workflow,
   PackageCheck,
   Printer,
   Truck,
@@ -22,13 +22,15 @@ import {
 const pages = [
   ["orders", "订单履约", ClipboardList],
   ["users", "注册用户", Users],
-  ["jobs", "AI 任务", ListChecks],
-  ["logs", "AI 调用日志", ScrollText],
+  ["jobs", "AI任务与日志", ListChecks],
   ["settings", "AI 设置", SlidersHorizontal],
-  ["sales", "开售管理", Store],
+  ["system", "系统配置", Settings],
 ] as const;
-export type Page = (typeof pages)[number][0];
+export type Page = (typeof pages)[number][0] | "logs";
 export function currentPage(): Page {
+  const id = location.hash.slice(1).split("/")[0];
+  if (id === "logs") return "logs";
+  if (id === "sales") return "system";
   return (
     pages.find(([id]) => id === location.hash.slice(1).split("/")[0])?.[0] ||
     "orders"
@@ -54,7 +56,9 @@ export function Header({
           <a
             key={id}
             href={"#" + id}
-            aria-current={page === id ? "page" : undefined}
+            aria-current={
+              (page === "logs" ? "jobs" : page) === id ? "page" : undefined
+            }
           >
             <Icon size={16} />
             {label}
@@ -62,7 +66,7 @@ export function Header({
         ))}
       </nav>
       <div className="account">
-        <a href="#sales" className="quota">
+        <a href="#system/sales" className="quota">
           <i className={launch.sales ? "on" : ""} />
           {launch.sales ? "今日余量 " + launch.remaining + " / 2" : "预约模式"}
         </a>
@@ -80,6 +84,31 @@ export function Header({
         </button>
       </div>
     </header>
+  );
+}
+export function SectionNav({ page, sales }: { page: Page; sales: boolean }) {
+  const links =
+    page === "system"
+      ? ([
+          ["#system", "PC 节点", Printer, !sales],
+          ["#system/sales", "开售管理", Store, sales],
+        ] as const)
+      : ([
+          ["#jobs", "AI 任务", ListChecks, page === "jobs"],
+          ["#logs", "调用日志", ScrollText, page === "logs"],
+        ] as const);
+  return (
+    <nav
+      className="section-nav"
+      aria-label={page === "system" ? "系统配置" : "AI任务与日志"}
+    >
+      {links.map(([href, label, Icon, active]) => (
+        <a key={href} href={href} aria-current={active ? "page" : undefined}>
+          <Icon size={16} />
+          {label}
+        </a>
+      ))}
+    </nav>
   );
 }
 const stages: Record<string, string> = {
@@ -202,17 +231,14 @@ const provider: Record<string, string> = {
 };
 export function OrderList({
   orders,
-  details,
-  action,
+  inspect,
 }: {
   orders: any[];
-  details: (o: any) => ReactNode;
-  action: (o: any) => ReactNode;
+  inspect: (id: string) => void;
 }) {
   const [group, select] = useState(0),
     [stage, setStage] = useState(""),
     [query, search] = useState(""),
-    [expanded, toggle] = useState(""),
     [page, go] = useState(0);
   const valid = (o: any, i: number) =>
     !i ||
@@ -240,7 +266,6 @@ export function OrderList({
     at = Math.min(page, pages - 1);
   function reset() {
     go(0);
-    toggle("");
   }
   return (
     <>
@@ -316,7 +341,7 @@ export function OrderList({
                   "商品 / 刻字",
                   "金额 / 渠道",
                   "订单状态",
-                  "操作",
+                  "履约",
                 ].map((h) => (
                   <th key={h}>{h}</th>
                 ))}
@@ -324,70 +349,55 @@ export function OrderList({
             </thead>
             <tbody>
               {rows.slice(at * size, (at + 1) * size).map((o) => {
-                const open = o.id === expanded;
                 return (
-                  <Fragment key={o.id}>
-                    <tr className={open ? "active" : ""}>
-                      <td>
-                        <code>{o.id}</code>
-                        <small>
-                          {new Date(o.created).toLocaleString("zh-CN", {
-                            hour12: false,
-                          })}
-                        </small>
-                      </td>
-                      <td className="buyer">
-                        {o.buyer ||
-                          (o.provider === "wechat" ? "微信用户" : "账号不可用")}
-                      </td>
-                      <td>
-                        {o.people || 1} 人款{" "}
-                        {o.style === "clay"
-                          ? "· 黏土"
-                          : o.style === "chibi"
-                            ? "· Q 版"
-                            : ""}
-                        <small>{o.engraving || "未刻字"}</small>
-                      </td>
-                      <td>
-                        <b>
-                          {o.currency === "cny" ? "¥" : "$"}
-                          {(o.price / 100).toFixed(2)}
-                        </b>
-                        <small>
-                          {o.remark
-                            ? "手动补单"
-                            : provider[o.provider] || o.provider}
-                        </small>
-                      </td>
-                      <td>
-                        <Status stage={o.stage} transfer={o.modelTransfer} />
-                        {o.needs_address && <small>待补地址</small>}
-                      </td>
-                      <td>
-                        <div className="actions">
-                          {action(o)}
-                          <button
-                            className="link"
-                            aria-expanded={open}
-                            onClick={() => toggle(open ? "" : o.id)}
-                          >
-                            {open ? "收起" : "详情"}
-                            {open ? (
-                              <ChevronUp size={14} />
-                            ) : (
-                              <ChevronDown size={14} />
-                            )}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                    {open && (
-                      <tr className="detail">
-                        <td colSpan={6}>{details(o)}</td>
-                      </tr>
-                    )}
-                  </Fragment>
+                  <tr key={o.id}>
+                    <td>
+                      <code>{o.id}</code>
+                      <small>
+                        {new Date(o.created).toLocaleString("zh-CN", {
+                          hour12: false,
+                        })}
+                      </small>
+                    </td>
+                    <td className="buyer">
+                      {o.buyer ||
+                        (o.provider === "wechat" ? "微信用户" : "账号不可用")}
+                    </td>
+                    <td>
+                      {o.people || 1} 人款{" "}
+                      {o.style === "clay"
+                        ? "· 黏土"
+                        : o.style === "chibi"
+                          ? "· Q 版"
+                          : ""}
+                      <small>{o.engraving || "未刻字"}</small>
+                    </td>
+                    <td>
+                      <b>
+                        {o.currency === "cny" ? "¥" : "$"}
+                        {(o.price / 100).toFixed(2)}
+                      </b>
+                      <small>
+                        {o.remark
+                          ? "手动补单"
+                          : provider[o.provider] || o.provider}
+                      </small>
+                    </td>
+                    <td>
+                      <Status stage={o.stage} transfer={o.modelTransfer} />
+                      {o.needs_address && <small>待补地址</small>}
+                      {o.nodeActive && <small>PC 任务处理中</small>}
+                    </td>
+                    <td>
+                      <button
+                        className="order-steps"
+                        onClick={() => inspect(o.id)}
+                      >
+                        <Workflow size={15} />
+                        订单步骤
+                      </button>
+                    </td>
+                  </tr>
                 );
               })}
             </tbody>
@@ -408,7 +418,6 @@ export function OrderList({
             disabled={at === 0}
             onClick={() => {
               go(at - 1);
-              toggle("");
             }}
           >
             上一页
@@ -417,7 +426,6 @@ export function OrderList({
             disabled={at === pages - 1}
             onClick={() => {
               go(at + 1);
-              toggle("");
             }}
           >
             下一页

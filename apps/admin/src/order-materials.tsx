@@ -1,4 +1,5 @@
 import {
+  type ReactNode,
   lazy,
   Suspense,
   useEffect,
@@ -41,6 +42,8 @@ const ModelPreview = lazy(() => import("./model-preview"));
 type Props = {
   id: string;
   revision: unknown;
+  stepTools: (step: string, d: History) => ReactNode;
+  notice: string;
   refresh: () => Promise<void>;
   api: (
     path: string,
@@ -295,7 +298,7 @@ function JobRetry({
       report("已创建手动重试 #" + next.id);
       await refresh();
     } catch (err) {
-      report(err instanceof Error ? err.message : "提交失败，请刷新物料");
+      report(err instanceof Error ? err.message : "提交失败，请刷新订单步骤");
       submit(false);
     }
   }
@@ -516,7 +519,7 @@ function Timeline({
   refresh,
 }: {
   data: History;
-  tools: Tools;
+  tools: Props;
   refresh: Props["refresh"];
 }) {
   const flow = useMemo(() => materialFlow(data), [data]);
@@ -561,7 +564,7 @@ function Timeline({
             result.offset !== offset ||
             !(offset === file.size ? result.key : result.upload)
           )
-            throw Error("未能确认上传结果，请刷新物料查看");
+            throw Error("未能确认上传结果，请刷新订单步骤查看");
           query.set("upload", result.upload);
           setWorking(
             "文件上传 " + Math.floor((offset * 100) / file.size) + "%",
@@ -585,37 +588,20 @@ function Timeline({
   const task = data.tasks?.find(
     (t) => t.revision === revision && ["queued", "running"].includes(t.state),
   );
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const note = (step: string) =>
+    notes[step] ?? data.tasks?.find((t) => t.step === step)?.instruction ?? "";
   async function dispatch(step: string) {
-    let instruction = "",
-      cut = 0;
+    const instruction = step === "cancel" ? "" : note(step).trim();
     if (step === "cancel") {
       if (
         !confirm("取消任务？PC 正在执行的操作可能继续，但返回结果将不再接收。")
       )
         return;
     } else {
-      const last = data.tasks?.find((t) => t.step === step);
-      const value = prompt(
-        "调整提示词（最多 600 字）。本次从上一步的当前版本重新处理。",
-        last?.instruction || "",
-      );
-      if (value === null) return;
-      instruction = value;
-      if (step === "refine") {
-        const percent = prompt(
-          "实测底座占模型总高的百分比。已去底填 0。",
-          String(last?.cut ?? ""),
-        );
-        if (percent === null) return;
-        cut = Number(percent);
-        if (!percent.trim() || !Number.isFinite(cut) || cut < 0 || cut >= 50) {
-          setProblem("底座切除比例应在 0 至 50% 之间，不含 50%");
-          return;
-        }
-      }
       if (
         !confirm(
-          "发给生产 PC 并调用节点 AI？新文件保存成功后，本步骤需人工复审，后续步骤全部重做。",
+          "确认交给 PC 处理？将调用节点 AI，新文件保存后需重新审核并重做后续步骤。",
         )
       )
         return;
@@ -625,7 +611,7 @@ function Timeline({
     try {
       await tools.api(
         "admin/orders/" + encodeURIComponent(tools.id) + "/node/" + step,
-        { revision, instruction, cut },
+        { revision, instruction },
       );
       await refresh();
     } catch (e) {
@@ -712,11 +698,6 @@ function Timeline({
         {!refine &&
           stage === "slice_review" &&
           button("approve-slice", "切片审核通过", true)}
-        {data.nodeConfigured && (
-          <button disabled={!!working} onClick={() => dispatch(step)}>
-            {refine ? "PC 智能精修" : "PC 自动切片"}
-          </button>
-        )}
         <input
           hidden
           key={revision}
@@ -731,7 +712,7 @@ function Timeline({
           }}
         />
         <button
-          className={existing ? "" : "primary"}
+          className={existing || data.nodeConfigured ? "" : "primary"}
           disabled={!!working}
           onClick={() => document.getElementById(inputId)?.click()}
         >
@@ -792,6 +773,7 @@ function Timeline({
             {task.state === "queued" ? "待领取" : "处理中"}
           </button>
         )}
+        {tools.notice && <span role="status">{tools.notice}</span>}
         {working && <strong role="status">{working}</strong>}
         {problem && (
           <button
@@ -857,8 +839,72 @@ function Timeline({
                 {s.key === "model_grid" && data.directions?.length > 0 && (
                   <small>补充 {data.directions.length} 个视角</small>
                 )}
-                <div className="work-actions">{workButtons(s.key)}</div>
+                <div className="work-actions">
+                  {tools.stepTools(s.key, data)}
+                  {workButtons(s.key)}
+                </div>
               </div>
+              {data.nodeConfigured &&
+                !task &&
+                data.model &&
+                [
+                  "refining",
+                  "refine_review",
+                  "slicing",
+                  "slice_review",
+                  "queued",
+                  "quality",
+                  "packing",
+                ].includes(stage) &&
+                (s.key === "refine" ||
+                  (s.key === "slice" &&
+                    data.refined &&
+                    stage !== "refine_review")) && (
+                  <div className="pc-plan">
+                    <div>
+                      <strong>
+                        {s.key === "refine"
+                          ? "自动识别底座"
+                          : "自动调整切片参数"}
+                      </strong>
+                      <small>
+                        {s.key === "refine"
+                          ? "识别后合并刻字底座和二维码槽，边界不清时保留原件。"
+                          : "使用已审核的精修模型，切片完成后等待人工审核。"}
+                      </small>
+                    </div>
+                    <input
+                      maxLength={600}
+                      disabled={!!working}
+                      aria-label={s.title + "调整要求"}
+                      placeholder={
+                        s.key === "refine"
+                          ? "选填，例如保留头发细节"
+                          : "选填，例如改善表面细节"
+                      }
+                      value={note(s.key)}
+                      onChange={(e) =>
+                        setNotes({ ...notes, [s.key]: e.target.value })
+                      }
+                    />
+                    <button
+                      className="primary"
+                      disabled={!!working}
+                      onClick={() => dispatch(s.key)}
+                    >
+                      {s.key === "refine" ? "PC 智能精修" : "PC 自动切片"}
+                    </button>
+                  </div>
+                )}
+              {s.key === "refine" &&
+                data.nodeConfigured &&
+                data.autoBase === false &&
+                (!task || task.step === "refine") && (
+                  <p className="warning">
+                    请启动支持自动识别底座的新版 PC
+                    节点。连接前，精修任务将保留在队列中。
+                  </p>
+                )}
               {data.tasks
                 ?.filter((t) => t.step === s.key)
                 .map((t, i) => (
@@ -888,8 +934,11 @@ function Timeline({
                         : ""}
                     </summary>
                     <p>
-                      {t.instruction || "默认参数"}
-                      {s.key === "refine" ? " · 原底座切除 " + t.cut + "%" : ""}
+                      {t.instruction || "自动处理"}
+                      {s.key === "refine" &&
+                        (t.cut == null
+                          ? " · 自动识别底座"
+                          : " · 历史指定切除 " + t.cut + "%")}
                     </p>
                     {t.message && <p>{t.message}</p>}
                   </details>
@@ -991,16 +1040,19 @@ export function OrderMaterials(props: Props) {
     >
       <div className="mat-bar">
         <FolderOpen size={20} />
-        <h2 id="mat-title">订单物料</h2>
+        <h2 id="mat-title">订单步骤</h2>
         <code>{props.id}</code>
         <button
           disabled={loading}
           onClick={() => reload((n) => n + 1)}
-          aria-label="刷新物料"
+          aria-label="刷新订单步骤"
         >
           <RefreshCw size={16} />
         </button>
-        <button aria-label="关闭物料" onClick={() => modal.current?.close()}>
+        <button
+          aria-label="关闭订单步骤"
+          onClick={() => modal.current?.close()}
+        >
           <X size={19} />
         </button>
       </div>
@@ -1020,7 +1072,7 @@ export function OrderMaterials(props: Props) {
               读取失败，点击重试
             </button>
           ) : (
-            "正在加载物料…"
+            "正在加载订单步骤…"
           )}
         </div>
       )}
