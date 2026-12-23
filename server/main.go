@@ -138,6 +138,9 @@ func routes() http.Handler {
 	m.HandleFunc("GET /admin/ai", adminAI)
 	m.HandleFunc("GET /admin/model", adminModel)
 	m.HandleFunc("POST /admin/model", adminModel)
+	m.HandleFunc("GET /admin/ai/jobs", adminAIJobs)
+	m.HandleFunc("GET /admin/ai/presets", adminPresets)
+	m.HandleFunc("POST /admin/ai/presets", adminPresets)
 	m.HandleFunc("GET /admin/ai/logs", adminAILogs)
 	m.HandleFunc("POST /admin/ai/jobs/{job}/reason", adminTaskReason)
 	m.HandleFunc("POST /admin/ai", adminAI)
@@ -516,7 +519,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 			if e = tx.QueryRow(ctx, "SELECT directions FROM model_settings WHERE singleton").Scan(&directions); e != nil {
 				break
 			}
-			_, e = tx.Exec(ctx, `UPDATE orders SET snapshot=jsonb_build_object('photo',photo,'preview',preview,'style',style,'engraving',engraving,'model',$6::text,'directions',$7::text[],'views','{}'::jsonb,'people',people,'sku',$2::text,'height_mm',$3::int,'base_width_mm',$4::int,'base_depth_mm',$5::int) WHERE id=$1`, id, portrait(people).SKU, portrait(people).Height, portrait(people).Width, portrait(people).Depth, model3D, directions)
+			_, e = tx.Exec(ctx, `UPDATE orders SET snapshot=jsonb_build_object('photo',photo,'preview',preview,'style',style,'engraving',engraving,'model',$6::text,'directions',$7::text[],'requirements',(SELECT requirements FROM model_settings WHERE singleton),'views','{}'::jsonb,'people',people,'sku',$2::text,'height_mm',$3::int,'base_width_mm',$4::int,'base_depth_mm',$5::int) WHERE id=$1`, id, portrait(people).SKU, portrait(people).Height, portrait(people).Width, portrait(people).Depth, model3D, directions)
 			if e == nil {
 				e = queueModelStep(tx, id, b.Preview, people)
 			}

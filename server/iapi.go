@@ -34,6 +34,7 @@ type modelConfig struct {
 	Video     string `json:"video"`
 	base, key string
 	jobID     int64
+	plan      map[string]aiStep
 }
 
 func baseURL(raw string) (string, error) {
@@ -96,7 +97,7 @@ func modelsFor(provider string) (modelConfig, error) {
 }
 
 func models() (modelConfig, error) {
-	c := modelConfig{"gpt-5.6-terra", "nano-banana-3", "omni-flash-1.2", iapiBase, env("IAPI_KEY"), 0}
+	c := modelConfig{"gpt-5.6-terra", "nano-banana-3", "omni-flash-1.2", iapiBase, env("IAPI_KEY"), 0, nil}
 	if raw := env("IAPI_BASE_URL"); raw != "" {
 		c.base = raw
 	}
@@ -259,6 +260,11 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader, options
 	a := aiRecord{jobID: c.jobID, operation: label, endpoint: endpoint, options: options, prompt: prompt}
 	switch label {
 	case "文本", "正面检查":
+		kind := "text"
+		if label == "正面检查" {
+			kind = "front"
+		}
+		a.system = c.step(kind, actionInput{}).System
 		a.model = c.Text
 	case "图像", "白模":
 		a.model = c.Image
@@ -267,7 +273,8 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader, options
 		a.endpoint = "/responses/{id}"
 	case "视频":
 		a.model = c.Video
-		a.options = "720p · 5 s"
+		p := c.step("video", actionInput{})
+		a.options = fmt.Sprintf("%s · %d s · %s", p.Resolution, p.Duration, p.Ratio)
 	case "视频进度":
 		a.model = c.Video
 		a.endpoint = "/videos/{id}"
@@ -293,7 +300,7 @@ func (c modelConfig) json(label, endpoint string, params M, result any) error {
 	}
 	prompt, _ := params["prompt"].(string)
 	if messages, ok := params["messages"].([]M); ok && len(messages) > 0 {
-		prompt, _ = messages[0]["content"].(string)
+		prompt, _ = messages[len(messages)-1]["content"].(string)
 	}
 	return c.call(label, endpoint, "application/json", body, "", prompt, func(raw []byte) error {
 		if json.Unmarshal(raw, result) != nil {
@@ -316,9 +323,10 @@ func (c modelConfig) json(label, endpoint string, params M, result any) error {
 	})
 }
 
-func (c modelConfig) prompt(task string) (string, error) {
+func (c modelConfig) prompt() (string, error) {
 	var result completion
-	err := c.json("文本", "/chat/completions", M{"model": c.Text, "messages": []M{{"role": "user", "content": task + " Return only an English visual prompt under 90 words."}}}, &result)
+	p := c.step("text", actionInput{})
+	err := c.json("文本", "/chat/completions", p.chat(c.Text, p.Prompt), &result)
 	if err != nil {
 		return "", err
 	}
@@ -437,9 +445,9 @@ func (c modelConfig) edit(j *job) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return c.requestImage(j, background, reference, whitePrompt(j.Input.People), fmt.Sprintf("%d 人 · 白模 · 含底座彩图 · 1:1 · 1k", j.Input.People))
+		return c.requestImage(j, background, reference, c.step("mono", j.Input).instruction(), fmt.Sprintf("%d 人 · 白模 · 含底座彩图 · 1:1", j.Input.People))
 	}
-	photos, style := j.Input.Photos, j.Input.Style
+	photos := j.Input.Photos
 	people := j.Input.People
 	if people == 0 {
 		people = 1
@@ -451,7 +459,8 @@ func (c modelConfig) edit(j *job) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	reference, e = previewJPEG(reference, 1792)
+	step := c.step("preview", j.Input)
+	reference, e = previewJPEG(reference, step.Edge)
 	if e != nil {
 		return "", e
 	}
@@ -459,9 +468,8 @@ func (c modelConfig) edit(j *job) (string, error) {
 	if err != nil {
 		return "", errors.New("无法解析 JPEG 参考图")
 	}
-	composition := portraitComposition(people, len(photos))
-	prompt := fmt.Sprintf("Create ONE full-body %s sculpture in color. %s %s Preserve each identity, relative age, hairstyle and clothing. Keep each person identifiable without changing their orientation. %s %s Show the full composition from hair to shoes with a narrow clear margin. Show ONLY the isolated figures. Show stable contact surfaces at the very bottom. Keep the background pure white below and in any open gaps without separating touching figures. No base of any kind, disc, slab, platform, rug, ground plane, floor, cast shadow, scenery, text, watermark or collage.", style, composition, frontRules, poseRules, printBrief(people))
-	details := fmt.Sprintf("%d 人 · %d 张 · image/jpeg · %d×%d · %d B · 1k", people, len(photos), cfg.Width, cfg.Height, len(reference))
+	prompt := step.instruction()
+	details := fmt.Sprintf("%d 人 · %d 张 · image/jpeg · %d×%d · %d B", people, len(photos), cfg.Width, cfg.Height, len(reference))
 	return c.requestImage(j, background, reference, prompt, details)
 }
 
@@ -473,6 +481,15 @@ func (j *job) imageOperation() string {
 }
 
 func (c modelConfig) requestImage(j *job, background bool, reference []byte, prompt, details string) (string, error) {
+	p := c.step(j.Kind, j.Input)
+	if p.Edge > 0 && j.Kind != "preview" {
+		var err error
+		reference, err = previewJPEG(reference, p.Edge)
+		if err != nil {
+			return "", err
+		}
+	}
+	details += " · " + p.Resolution
 	if background {
 		return c.submitPreview(j, reference, prompt, details)
 	}
@@ -480,11 +497,8 @@ func (c modelConfig) requestImage(j *job, background bool, reference []byte, pro
 	form := multipart.NewWriter(&body)
 	// IAPI's si-image parser rejects b64_json before it submits an edit.
 	// Request a URL but keep uploading the private JPEG directly.
-	fields := map[string]string{"model": c.Image, "prompt": prompt, "n": "1", "resolution": "1k", "response_format": "url"}
-	if j.Kind == "model_grid" {
-		fields["resolution"] = "2k"
-		fields["aspect_ratio"] = "2:3"
-	}
+	fields := map[string]string{"model": c.Image, "prompt": prompt, "n": "1", "resolution": p.Resolution, "response_format": "url"}
+	fields["aspect_ratio"] = p.Ratio
 	for k, v := range fields {
 		form.WriteField(k, v)
 	}
@@ -540,11 +554,28 @@ type videoTask struct {
 func (c modelConfig) intro(j *job, dst string) error {
 	var v videoTask
 	if j.External == "" {
-		prompt, e := c.prompt("Compose a quiet cinematic opening shot for a personal photo album. A white porcelain flower unfolds in warm sunlight over an ivory tabletop. No people, text, logos or voices. Vertical composition.")
-		if e != nil {
-			return e
+		p := c.step("video", j.Input)
+		prompt := p.instruction()
+		if strings.Contains(prompt, "{{description}}") {
+			description, e := c.prompt()
+			if e != nil {
+				return e
+			}
+			if unsafeInstruction.MatchString(description) || strings.Contains(description, c.key) {
+				return errors.New("片头文案包含敏感内容")
+			}
+			prompt = strings.ReplaceAll(prompt, "{{description}}", description)
 		}
-		if e = c.json("视频", "/videos", M{"model": c.Video, "prompt": prompt, "duration": 5, "resolution": "720p"}, &v); e != nil {
+		if c.plan != nil {
+			if tag, e := db.Exec(ctx, `UPDATE jobs SET ai_plan=jsonb_set(ai_plan,'{video,rendered}',to_jsonb($2::text)) WHERE id=$1 AND state='running' AND retry_count=$3`, j.ID, prompt, j.Retries); e != nil || tag.RowsAffected() != 1 {
+				return errors.New("无法记录片头文案")
+			}
+		}
+		params := M{"model": c.Video, "prompt": prompt, "duration": p.Duration, "resolution": p.Resolution}
+		if p.Ratio != "auto" {
+			params["ratio"] = p.Ratio
+		}
+		if e := c.json("视频", "/videos", params, &v); e != nil {
 			return e
 		}
 		if v.ID == "" {

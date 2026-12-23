@@ -162,8 +162,8 @@ func retryJob(w http.ResponseWriter, r *http.Request) {
 		next = "modeling"
 	}
 	var newID int64
-	err = tx.QueryRow(ctx, `INSERT INTO jobs(oid,kind,payload,external_id,retry_of,model_ready)
-  SELECT oid,kind,payload-'terminal',CASE WHEN $3 THEN external_id ELSE '' END,id,model_ready AND $3
+	err = tx.QueryRow(ctx, `INSERT INTO jobs(oid,kind,payload,external_id,retry_of,model_ready,ai_plan)
+  SELECT oid,kind,payload-'terminal',CASE WHEN $3 THEN external_id ELSE '' END,id,model_ready AND $3,ai_plan
   FROM jobs WHERE id=$1 AND oid=$2 AND state='failed' RETURNING id`, id, oid, resume).Scan(&newID)
 	if err == nil && next != "" {
 		_, err = tx.Exec(ctx, "UPDATE orders SET stage=$2,updated=now() WHERE id=$1", oid, next)

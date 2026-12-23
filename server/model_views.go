@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"image"
 	"image/jpeg"
 	"net/http"
@@ -31,10 +30,17 @@ func adminModel(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Denied")
 		return
 	}
-	var cfg struct{ Directions []string }
+	var cfg struct {
+		Directions   []string
+		Requirements *printRequirements
+	}
 	key := env("AIID_KEY")
 	if r.Method == "POST" {
 		if !input(w, r, &cfg) {
+			return
+		}
+		if cfg.Requirements != nil && !cfg.Requirements.valid() {
+			fail(w, 400, "无效的制作要求")
 			return
 		}
 		if cfg.Directions == nil || !validDirections(cfg.Directions) {
@@ -66,15 +72,16 @@ func adminModel(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "当前密钥未开通 "+model3D)
 			return
 		}
-		if _, err := db.Exec(ctx, "UPDATE model_settings SET directions=$1 WHERE singleton", cfg.Directions); err != nil {
+		if _, err := db.Exec(ctx, "UPDATE model_settings SET directions=$1,requirements=coalesce($2::jsonb,requirements) WHERE singleton", cfg.Directions, cfg.Requirements); err != nil {
 			fail(w, 503, "保存失败")
 			return
 		}
-	} else if db.QueryRow(ctx, "SELECT directions FROM model_settings WHERE singleton").Scan(&cfg.Directions) != nil {
+	}
+	if db.QueryRow(ctx, "SELECT directions,requirements FROM model_settings WHERE singleton").Scan(&cfg.Directions, &cfg.Requirements) != nil {
 		fail(w, 503, "读取失败")
 		return
 	}
-	send(w, M{"directions": cfg.Directions, "model": model3D, "base": aiidOrigin, "configured": key != ""})
+	send(w, M{"directions": cfg.Directions, "requirements": cfg.Requirements, "model": model3D, "base": aiidOrigin, "configured": key != ""})
 }
 
 // The approved version and selected directions stay fixed across retries.
@@ -119,10 +126,10 @@ func queueModelStep(tx pgx.Tx, id, preview string, people int) error {
 	}
 	// Poll a known task after transport or download failure. Only a confirmed
 	// terminal failure permits replacing a known ID on explicit admin retry.
-	_, err = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload,external_id,model_ready)
-   SELECT $1,$2,$3,coalesce(prev.external_id,''),coalesce(prev.model_ready,false)
+	_, err = tx.Exec(ctx, `INSERT INTO jobs(oid,kind,payload,external_id,model_ready,ai_plan)
+   SELECT $1,$2,$3,coalesce(prev.external_id,''),coalesce(prev.model_ready,false),prev.ai_plan
    FROM (VALUES (1)) seed(n) LEFT JOIN (
-      SELECT state,external_id,model_ready,payload FROM jobs WHERE oid=$1 AND kind=$2 AND payload->>'engine'=$4
+      SELECT state,external_id,model_ready,ai_plan,payload FROM jobs WHERE oid=$1 AND kind=$2 AND payload->>'engine'=$4
       AND payload->>'Preview'=$5 ORDER BY id DESC LIMIT 1
    ) prev ON prev.state='failed' AND prev.external_id<>'' AND prev.payload->>'terminal' IS DISTINCT FROM 'true'`,
 		id, kind, b, model3D, preview)
@@ -157,12 +164,7 @@ func (c modelConfig) generateGrid(j *job, background bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	prompt := fmt.Sprintf(`Render ONE portrait 2:3 orthographic turnaround sheet of this exact rigid matte white figurine of %d people, including its single blank oval base. Use exactly TWO equal columns and THREE equal rows, six square panels, no gutters, borders, captions or labels.
-Top row: FRONT (unchanged reference) | BACK (180 degrees).
-Middle row: LEFT (camera on the original viewer's left) | RIGHT (camera on the original viewer's right).
-Bottom row: TOP (straight down, front towards bottom) | BOTTOM (straight up at the flat underside, front towards top).
-Only move the camera, never the people. Keep identical geometry, scale, orientation relative to the base, natural head tilts, poses, contact points, accessories, solid printable forms and material. Respect natural occlusion. Center the complete sculpture in each square with 10 percent clear space on every side. Maintain an uninterrupted uniform charcoal background throughout, no shadows across panels, no props or text.`, j.Input.People)
-	return c.requestImage(j, background, reference, prompt, "白模六宫格 · 2列×3行 · 2:3 · 2k")
+	return c.requestImage(j, background, reference, c.step("model_grid", j.Input).instruction(), "白模六宫格 · 2列×3行 · 2:3")
 }
 
 func splitGrid(key string) (map[string]string, error) {

@@ -46,8 +46,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS checkout_binding ON orders(checkout_id);
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_until timestamptz;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'disk';
 CREATE TABLE IF NOT EXISTS model_settings(
- singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), directions text[] NOT NULL DEFAULT '{}');
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), directions text[] NOT NULL DEFAULT '{back,left,right,top,bottom}');
 INSERT INTO model_settings DEFAULT VALUES ON CONFLICT DO NOTHING;
+ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS presets jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS requirements jsonb NOT NULL DEFAULT '{"quality":"ultra","smoothness":"smooth","texture":false}';
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS ai_plan jsonb;
 ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS provider text NOT NULL DEFAULT 'iapi' CHECK(provider IN ('iapi','aiid'));
 ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS aiid_text text NOT NULL DEFAULT 'gpt-5.6-terra';
 ALTER TABLE model_settings ADD COLUMN IF NOT EXISTS aiid_image text NOT NULL DEFAULT 'nano-banana-3';

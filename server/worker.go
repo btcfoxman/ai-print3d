@@ -232,7 +232,10 @@ func (j *job) process() (string, error) {
 			j.Failure = e.Error()
 			return "", e
 		}
-		c.jobID = j.ID
+		if e = c.prepare(j); e != nil {
+			j.Failure = e.Error()
+			return "", e
+		}
 		key, e := c.edit(j)
 		if e == nil && j.Kind == "model_grid" {
 			j.tiles, e = splitGrid(key)
@@ -352,7 +355,9 @@ func (j *job) opening() (string, error) {
 		return "", err
 	}
 	key = token(20) + ".mp4"
-	c.jobID = j.ID
+	if err = c.prepare(j); err != nil {
+		return "", err
+	}
 	if err = c.intro(j, path(key)); err != nil {
 		os.Remove(path(key))
 		return "", err

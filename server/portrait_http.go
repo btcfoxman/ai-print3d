@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"image"
 	"image/draw"
 	"image/jpeg"
@@ -12,10 +11,6 @@ import (
 	"os"
 	"strings"
 )
-
-func whitePrompt(people int) string {
-	return fmt.Sprintf(`Product photography of a collectible 3D-printed figurine. Exactly %d people are represented in this miniature. Change only the material of the entire sculpture to one uniform unpainted matte ivory-white PLA, including all garments and accessories. Preserve the original sculpted faces, expressions, head angles, clothing, poses and props. Keep the camera, framing, silhouettes, charcoal background and existing single oval base aligned with the reference for a square comparison slider. Show fine sculpted details with directional soft light from the upper right and natural contact shadows. Keep the whole piece in sharp focus. Return one square product image without lettering or additional objects.`, people)
-}
 
 func colorView(key string, people int) (*image.RGBA, error) {
 	f, err := os.Open(path(key))

@@ -14,12 +14,12 @@ import (
 	"time"
 )
 
-// No request/response bodies, authorization headers, photo URLs, or prompts
-// are persisted. The operation, endpoint template and options are supplied by
+// Call logs never persist request/response bodies, authorization headers,
+// photo URLs or prompts. The operation, endpoint template and options are supplied by
 // the caller, never copied from a URL containing a task ID or query string.
 type aiRecord struct {
 	jobID                               int64
-	prompt                              string // Only used to remove provider echoes.
+	system, prompt                      string // Only used to remove provider echoes.
 	operation, model, endpoint, options string
 }
 
@@ -201,6 +201,9 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 	if failed {
 		var msg, id string
 		code, msg, id = providerError(raw, secret, a.prompt)
+		if a.system != "" {
+			msg = strings.ReplaceAll(msg, a.system, "[已隐藏]")
+		}
 		if id != "" {
 			requestID = id
 		}

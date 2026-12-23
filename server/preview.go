@@ -65,14 +65,8 @@ func (c modelConfig) submitPreview(j *job, reference []byte, prompt, details str
 		{"type": "input_text", "text": prompt},
 		{"type": "input_image", "image_url": source},
 	}
-	aspect, resolution := "3:4", "1k"
-	if j.Kind == "model_grid" {
-		aspect, resolution = "2:3", "2k"
-	} else if j.Kind == "mono" || j.Input.People == 2 {
-		aspect = "1:1"
-	} else if j.Input.People >= 3 {
-		aspect = "4:3"
-	}
+	preset := c.step(j.Kind, j.Input)
+	aspect, resolution := preset.Ratio, preset.Resolution
 	tool := M{"type": "image_generation"}
 	bodyFields := M{"model": c.Image, "background": true, "tools": []M{tool}, "input": []M{{"role": "user", "content": input}}}
 	if c.base == aiidBase {
