@@ -7,7 +7,13 @@
 3. 在站点「AI 设置 → 生产 PC 节点」生成并复制节点令牌，填入本机 `node.json` 的 `token`。它独立于管理令牌，重置会立即使旧令牌失效。更换节点前取消未完成派单。
 4. 填写 `ai`（含 /v1 的兼容服务地址）、`model` 和 `ai_key`。只允许 HTTPS 或本机回环 HTTP。节点向 /chat/completions 发送网格统计、目标高度和管理员提示词。不要在提示词中写入顾客信息。订单文件和刻字在工作站处理。请勿上传配置或分享密钥。
 5. 在 `studio` 填写实际可执行文件路径。`machine`、`process`、`filament` 分别指向已在本机验证过的 X2D、工艺、耗材完整 JSON 预设，使用绝对路径和正斜杠。先用样件按 [Studio 命令行说明](https://github.com/bambulab/BambuStudio/wiki/Command-Line-Usage) 确认该版本能导出含单盘 G-code 的 3MF。仅含继承项的配置可能无法独立使用。
-6. 运行 `.\.venv\Scripts\python.exe workshop.py --check` 检查路径和配置格式。该命令不调用 AI、不连接打印机。双击 `Start.cmd`，保持窗口开启。节点每 10 秒主动领取一个任务，无需开放入站端口。首次使用请用获授权的测试件验证参数和尺寸。
+6. 在 PowerShell 中运行 `.\Start.cmd --check` 检查环境、路径和配置格式。该命令不领取订单、不调用 AI、不连接打印机。检查通过后双击 `Start.cmd`，保持窗口开启。节点每 10 秒主动领取一个任务，无需开放入站端口。首次使用请用获授权的测试件验证参数和尺寸。
+
+## 启动时提示找不到路径
+
+先将完整压缩包解压到可写目录。确认 `Start.cmd`、`Install.cmd`、`workshop.py` 和 `wheels` 位于同一个 `edge-agent` 文件夹。旧版可单独下载 `Print3D-Windows-launchers`，把其中两个 CMD 文件复制到该目录，保留原有 `node.json`。
+
+启动器会显示实际工作目录。若缺少 `.venv\Scripts\python.exe` 或解释器无法运行，启动器会调用本目录的离线安装程序修复。若提示找不到 Python，请先安装 Python 3.12 x64 并启用 Python Launcher，再运行 `.\Start.cmd --check`。首次安装后请先填写新生成的 `node.json`。
 
 ## 审核与重做
 

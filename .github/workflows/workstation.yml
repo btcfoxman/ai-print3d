@@ -28,18 +28,38 @@ jobs:
           Copy-Item -LiteralPath docs/workstation.md -Destination dist/README.md
           python -m pip download --only-binary=:all: --dest dist/edge-agent/wheels -r edge-agent/requirements.txt
           if ($LASTEXITCODE) { throw 'Missing Windows wheels' }
-          $package = Join-Path $env:RUNNER_TEMP 'Print3D test package'
+          $package = Join-Path $env:RUNNER_TEMP 'Print3D 测试 (PC) package'
           Copy-Item -LiteralPath dist -Destination $package -Recurse
           $agent = Join-Path $package 'edge-agent'
           $installer = Join-Path $agent 'Install.cmd'
+          $launcher = Join-Path $agent 'Start.cmd'
           $config = Join-Path $agent 'node.json'
-          & $installer --no-pause
-          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $config)) { throw 'Offline installation failed' }
-          Set-Content -LiteralPath $config -Value '{"token":"fixture"}'
+          $python = Join-Path $agent '.venv\Scripts\python.exe'
+          # Call from outside the extracted directory. Never claim a real order.
+          $fixture = Get-Content -Raw -LiteralPath "$agent\node.example.json" | ConvertFrom-Json
+          $fixture.token = 'a' * 64
+          $fixture.model = 'fixture'
+          $fixture.site = 'http://127.0.0.1:1'
+          foreach ($field in 'studio','machine','process','filament') { $fixture.$field = 'node.example.json' }
+          $fixture | ConvertTo-Json | Set-Content -LiteralPath $config
           $before = (Get-FileHash -LiteralPath $config).Hash
+          & $launcher --check
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $python)) { throw 'First launch did not create the environment' }
+          Rename-Item -LiteralPath $python -NewName 'python.missing'
+          & $launcher --check
+          if ($LASTEXITCODE -or !(Test-Path -LiteralPath $python)) { throw 'Launch did not repair the missing interpreter' }
+          & $launcher --check
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $config).Hash -ne $before) { throw 'Launch failed or changed node.json' }
           & $installer --no-pause
           if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $config).Hash -ne $before) { throw 'Reinstall did not preserve node.json' }
-          & "$agent\.venv\Scripts\python.exe" -X utf8 -m unittest discover -s edge-agent -v
+          & $python -X utf8 -m unittest discover -s edge-agent -v
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Print3D-Windows-launchers
+          path: |
+            dist/edge-agent/Install.cmd
+            dist/edge-agent/Start.cmd
+          retention-days: 30
       - uses: actions/upload-artifact@v6
         with:
           name: Print3D-Windows-x64
