@@ -9,6 +9,18 @@ import workshop as pc
 
 
 class WorkshopTest(unittest.TestCase):
+    def test_local_checks_show_missing_fields_without_secrets_or_network(self):
+        cfg = {"site": "https://example.org", "ai": "http://127.0.0.1:1234/v1",
+               "token": "private-node-token", "ai_key": "private-ai-key", "model": ""}
+        with patch.object(pc, "call") as request:
+            errors = "\n".join(pc.issues(cfg))
+            request.assert_not_called()
+        self.assertNotIn("private", errors)
+        self.assertIn("节点令牌", errors)
+        self.assertIn("模型名", errors)
+        for field in pc.FILES:
+            self.assertIn(field, errors)
+
     def test_only_bounded_parameters(self):
         for payload in [{"shell": "x"}, {"weld_digits": True, "smooth_passes": 2},
                         {"weld_digits": 6, "smooth_passes": 200}]:

@@ -1,6 +1,14 @@
 # Windows 生产节点
 
-## 安装与配对
+## 免安装版（推荐）
+
+1. 在 Windows x64 工作站下载工作流 Package Windows workshop 的 `Print3D-Desktop-Windows-x64`，解压到本机，双击 `Print3D.exe`。程序自带 Python、模型处理库及刻字字体，无需运行安装脚本。首次启动需要等待解包。
+2. 已有配置时点击「导入旧配置」，选择原目录中的 `edge-agent\node.json`。首次配置请填写节点令牌、AI 地址和模型名，使用「选择文件」指定拓竹 Studio 程序和三个预设。具体字段说明见下方第 3–5 步。拓竹 Studio 仍需在工作站单独安装。
+3. 点击「检查配置」，根据提示补齐缺失项。检查仅验证本地配置，不会连接站点、调用 AI 或领取工单。点击「启动节点」后才开始领取任务。停止时请等当前工单结束再关闭窗口，同一工作站只启动一个节点。
+
+「保存配置」和「启动节点」会将配置保存在 `%LOCALAPPDATA%\Print3D\node.json`，原目录中的配置保持不变。配置含令牌和密钥，请勿分享。换版本时可直接替换 EXE。
+
+## 脚本版安装与配对
 
 1. 在 Windows x64 工作站安装 Python 3.12 x64（含 py 启动器）和拓竹 Studio。下载 GitHub Actions 的 Package Windows workshop 对应版本的 Print3D-Windows-x64 压缩包，在仅操作员可读写的目录完整解压，保留 server 与 edge-agent 的相对位置。
 2. 进入 `edge-agent` 文件夹，双击 `Install.cmd`，或在 PowerShell 中运行 `.\Install.cmd`。安装程序用包内的 wheels 创建独立环境，重复安装会保留 `node.json`。看到 `Installation complete` 后再配置节点。旧包若提示 `Install.ps1` 未签名，可将新版 `Install.cmd` 复制到旧包的 `edge-agent` 目录运行，无需更改 PowerShell 执行策略。

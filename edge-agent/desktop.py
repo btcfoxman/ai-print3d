@@ -72,8 +72,9 @@ class Desktop:
         panel.grid(sticky="nsew")
         panel.columnconfigure(1, weight=1)
         ttk.Label(panel, text="生产节点", font=("Microsoft YaHei UI", 16, "bold")).grid(row=0, column=0, sticky="w")
-        ttk.Button(panel, text="导入旧配置", command=self.import_config).grid(row=0, column=2)
-        self.controls.append(panel.grid_slaves(row=0, column=2)[0])
+        importer = ttk.Button(panel, text="导入旧配置", command=self.import_config)
+        importer.grid(row=0, column=2)
+        self.controls.append(importer)
         defaults = read_settings(pc.ROOT / "node.example.json")
         notice = "请先填写或导入配置。点击「启动节点」后才会领取工单。"
         if path.is_file():
@@ -197,11 +198,12 @@ def self_test(root):
         ui.populate(cfg)
         assert ui.check() and ui.save() and pc.config(config) == cfg
         source = work / "sample.glb"
-        pc.tm.creation.cylinder(radius=5, height=50).export(source)
+        # GLB is Y-up, unlike the usual Z-up print model.
+        pc.tm.creation.box([10, 100, 12]).export(source)
         mesh, up = pc.load_model(source)
         target = work / "output.stl"
         pc.refine(mesh, up, dict(engraving="星光 A", people=1, cut=0),
-                  dict(weld_digits=7, smooth_passes=1), target)
+                  dict(weld_digits=7, smooth_passes=0), target)
         assert target.stat().st_size > 84
         root.destroy()
 
