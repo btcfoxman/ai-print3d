@@ -25,6 +25,8 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx --name Print3D `
             --add-data "server/products.json:server" --add-data "server/fonts:server/fonts" `
             --add-data "edge-agent/node.example.json:." --collect-data trimesh `
+            --collect-submodules scipy._external --hidden-import scipy._external.array_api_compat.numpy.fft `
+            --hidden-import scipy._external.array_api_compat.numpy.linalg `
             --collect-submodules fontTools.ttLib.tables --hidden-import manifold3d --hidden-import mapbox_earcut `
             edge-agent/desktop.py
           if ($LASTEXITCODE) { throw 'Desktop package failed' }
