@@ -106,7 +106,30 @@ def letters(text, font, width, front):
     return result
 
 
-def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0, smooth_passes=0):
+def fit_base(contacts, width, depth):
+    """Minimize area without shrinking the figure or either stock dimension."""
+    x, y = np.abs(contacts[:, 0]), contacts[:, 1]
+    if np.max(x) >= 114 or np.max(np.abs(y)) >= 114:
+        raise ValueError("Contact exceeds print margin")
+    # Keep one mm inside the inscribed polygon and the flat lettering face.
+    min_depth = depth
+    while min_depth <= 230 and min(y) < 1 - round(min_depth * .395):
+        min_depth += 1
+    best = None
+    for w in range(max(width, int(np.ceil(2*max(x)+2.01))), 231):
+        required = np.max(np.abs(y) / np.sqrt(1 - (x / (w/2 - 1))**2))
+        d = max(min_depth, int(np.ceil(2 * required + 2.01)))
+        if d <= 230 and (best is None or w*d < best[0]*best[1]):
+            best = w, d
+        if best == (width, depth):
+            break
+    if best is None:
+        raise ValueError("Contact exceeds print margin")
+    return best
+
+
+def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0, smooth_passes=0,
+            adaptive=False, dimensions=None):
     spec = PRODUCTS[people]
     width, depth, height = spec["width"], spec["depth"], spec["height"]
     front = round(depth * 0.395)
@@ -134,6 +157,12 @@ def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0, sm
     if max(person.extents[:2]) > 230:
         raise ValueError("Too wide for the production margin. Review the group layout")
     feet = person.vertices[person.vertices[:, 2] <= 12]
+    if adaptive and len(feet):
+        width, depth = fit_base(feet, width, depth)
+        front = round(depth * .395)
+    if dimensions is not None:
+        dimensions.update(width=width, depth=depth, actual_depth=depth/2 + front,
+                          enlarged=width > spec["width"] or depth > spec["depth"])
     if not len(feet) or np.any((feet[:, 0] / (width/2 - 1))**2 + (feet[:, 1] / (depth/2 - 1))**2 >= 1) or feet[:, 1].min() < 1 - front:
         raise ValueError("Reposition the feet inside the shared base")
     base = tm.creation.cylinder(radius=1, height=12, sections=160)
@@ -149,6 +178,7 @@ def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0, sm
     if (
         not merged.is_volume
         or merged.body_count != 1
+        or max(merged.extents[:2]) > 230
         or abs(merged.extents[2] - height) > 0.01
     ):
         raise ValueError("Check feet, lettering and base connection manually")

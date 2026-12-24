@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.error import HTTPError
 
 import workshop as pc
+import node_log
 
 
 def read_settings(path):
@@ -37,6 +38,14 @@ def save_settings(path, cfg):
 
 
 def serve(cfg, stop, updates):
+    try:
+        with pc.listening(cfg, updates.put):
+            poll_tasks(cfg, stop, updates)
+    finally:
+        updates.put(None)
+
+
+def poll_tasks(cfg, stop, updates):
     while not stop.is_set():
         try:
             task = pc.call(cfg["site"].rstrip("/") + "/api/v1/node/claim", cfg["token"], {})
@@ -54,12 +63,12 @@ def serve(cfg, stop, updates):
         except Exception as exc:
             updates.put(f"请求失败（{type(exc).__name__}），10 秒后重试")
         stop.wait(10)
-    updates.put(None)
 
 
 class Desktop:
     def __init__(self, root, path):
         self.root, self.path = root, path
+        self.purge_logs()
         self.running = False
         self.stop = Event()
         self.updates = SimpleQueue()
@@ -144,6 +153,11 @@ class Desktop:
             return False
         self.status.set("配置已保存到 " + str(self.path))
         return True
+
+    def purge_logs(self):
+        if not getattr(self, "running", False):
+            node_log.purge_idle()
+        self.root.after(60000, self.purge_logs)
 
     def switch(self):
         if self.running:

@@ -47,6 +47,27 @@ class WorkshopTest(unittest.TestCase):
             self.assertTrue(final.is_volume)
             self.assertAlmostEqual(final.extents[0], pc.PRODUCTS[1]["width"], places=2)
 
+    def test_rounded_wide_contact_preserves_height(self):
+        # Similar height/area envelope to an AI dome, without customer geometry.
+        import numpy as np
+        profile = np.array([[0,0],[48,0],[48,9.7],[33,11.3],[33,100],[0,100]],float)
+        mesh = tm.creation.revolve(profile, sections=96)
+        mesh.apply_scale([1,.92,1])
+        boundary, evidence = measure(mesh)
+        self.assertAlmostEqual(boundary, 11.45, places=2)
+        self.assertEqual(evidence["evidence"], "rounded_plinth")
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder)/"pair.stl"
+            status=pc.refine(mesh,"z",dict(people=2,engraving="ABC",cut=None),
+                             dict(weld_digits=7,smooth_passes=0,pedestal="remove"),target)
+            final,_=pc.load_model(target)
+            self.assertIn("底座已加大", status)
+            self.assertTrue(final.is_volume)
+            self.assertEqual(final.body_count,1)
+            self.assertAlmostEqual(final.extents[2],135,places=2)
+            self.assertGreaterEqual(final.extents[0],116)
+            self.assertLessEqual(max(final.extents),230)
+
     def test_only_bounded_parameters(self):
         for payload in [{"shell": "x"}, {"weld_digits": True, "smooth_passes": 2},
                         {"weld_digits": 6, "smooth_passes": 200}]:

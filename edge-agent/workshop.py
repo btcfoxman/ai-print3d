@@ -16,6 +16,8 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from zipfile import ZipFile
 
 import trimesh as tm
+import node_log
+from node_log import record
 from pedestal import measure, accepted_cut, UncertainBase
 from prepare import load_model, prepare, PRODUCTS
 
@@ -50,8 +52,47 @@ def call(url, secret, body=None, *, timeout=180):
     if secret:
         headers["Authorization"] = "Bearer " + secret
     data = body if binary or body is None else json.dumps(body).encode()
-    with build_opener(NoRedirect).open(Request(url, data, headers), timeout=timeout) as reply:
-        return json.loads(reply.read(1 << 20))
+    ai = url.endswith("/chat/completions")
+    op = urlsplit(url).path.rsplit("/",1)[-1]
+    category = "ai" if ai else ("poll" if op=="claim" else "request")
+    title = "POST /chat/completions" if ai else ("GET " if data is None else "POST ") + "/node/" + op
+    started = time.monotonic()
+    status, result, failed, task_id = 0, None, True, None
+    try:
+        with build_opener(NoRedirect).open(Request(url, data, headers), timeout=timeout) as reply:
+            status = reply.status
+            raw = reply.read(1 << 20)
+            if ai:
+                result = raw.decode("utf8", "replace")
+            value = json.loads(raw)
+            if op=="claim" and value:
+                task_id = value.get("id")
+                category, result = "request", value.get("step")
+            if op=="source":
+                result = {"bytes":value.get("size")}
+            failed = False
+            return value
+    except Exception as exc:
+        status = getattr(exc, "code", status)
+        if ai and isinstance(exc,HTTPError):
+            result = exc.read(4096).decode("utf8", "replace")
+        result = result or error_label(exc)
+        raise
+    finally:
+        request = body if ai else ({"bytes":len(body)} if binary else None)
+        record(category, title, task=task_id, request=request, result=result, status=status,
+               elapsed=time.monotonic()-started, failed=failed)
+
+
+def listening(cfg, notify=print):
+    def send(batch):
+        # Use a separate transport so log delivery never logs itself.
+        request = Request(cfg["site"].rstrip("/") + "/api/v1/node/logs",
+                          json.dumps(batch).encode(), {"Content-Type":"application/json",
+                          "Authorization":"Bearer " + cfg["token"]})
+        with build_opener(NoRedirect).open(request, timeout=8) as reply:
+            return json.loads(reply.read(4096))
+    return node_log.session(cfg, send, notify)
 
 
 class DownloadError(Exception):
@@ -156,6 +197,8 @@ def download_model(url, secret, output, progress):
                         if reply.status == 206 and time.monotonic() - started >= 12:
                             break
                 elapsed = time.monotonic() - started
+                record("request","GET S3",status=reply.status,elapsed=elapsed,
+                       request={"offset":offset,"end":end},result={"received":dest.tell()-start,"size":total})
                 fast = fast + 1 if elapsed < 1.5 else 0
                 if elapsed >= 5:
                     part = MIN_PART
@@ -163,6 +206,9 @@ def download_model(url, secret, output, progress):
                     part = min(part * 2, MAX_PART)
                     fast = 0
             except NETWORK_ERRORS as exc:
+                if not authorizing:
+                    record("request","GET S3",status=getattr(exc,"code",0),failed=True,request={"offset":offset},
+                           result=error_label(exc),elapsed=time.monotonic()-started)
                 part, fast = MIN_PART, 0
                 if isinstance(exc, HTTPError):
                     exc.close()
@@ -204,7 +250,9 @@ def plan_work(cfg, task, mesh, evidence=None):
         allowed = dict(allowed, pedestal=["remove", "absent", "review"])
         system += (" Assess the measured lower mesh. Select remove for a stable broad plinth with a flat "
                    "ledge and a sharp drop in cross section above, absent for narrow body contacts with no "
-                   "plinth, review for uncertain contact, seats or clothing at risk. Never propose a height.")
+                   "plinth. rounded_plinth means a verified flat underside, stable sides and a gently "
+                   "curved rim followed by sustained smaller body contacts; select remove for this evidence. "
+                   "Select review for uncertain contact, seats or clothing at risk. Never propose a height.")
     system += " Return exactly one JSON object with one allowed value for every key. " + json.dumps(allowed)
     body = {"model": cfg["model"], "messages": [{"role": "system", "content": system},
             {"role": "user", "content": json.dumps(metrics, ensure_ascii=False)}]}
@@ -224,11 +272,19 @@ def refine(mesh, up, task, plan, target):
             mesh.apply_transform(tm.transformations.rotation_matrix(1.5707963267948966, [1, 0, 0]))
             up = "z"
         boundary, _ = measure(mesh)
+        record("runtime","焊接后复测",result={"cut_percent":boundary,"decision":plan["pedestal"]})
         cut = accepted_cut(boundary, plan["pedestal"])
+    dimensions = {}
     result = prepare(mesh, text=task["engraving"], people=task["people"], up=up,
-                     base_cut_percent=cut, smooth_passes=plan["smooth_passes"])
+                     base_cut_percent=cut, smooth_passes=plan["smooth_passes"],
+                     adaptive=task.get("cut") is None, dimensions=dimensions)
+    record("runtime","底座与成品尺寸",result=dict(dimensions,cut_percent=cut,
+           finished_mm=result.extents.round(2).tolist(),faces=len(result.faces)))
     result.export(target)
-    return " · ".join(["已替换原底座" if cut else "无原底座，已添加标准底座", "×".join(map(str, result.extents.round(2))) + " mm", str(len(result.faces)) + " 面", "单体闭合"])
+    size = ("底座已加大，请审核" if dimensions["enlarged"] else "标准底座")
+    size += f' {dimensions["width"]}×{dimensions["actual_depth"]:g}×12 mm（不含凸字）'
+    return " · ".join(["已替换原底座" if cut else "已添加底座", size,
+                       "成品 " + "×".join(map(str, result.extents.round(2))) + " mm", str(len(result.faces)) + " 面", "单体闭合"])
 
 
 def slice_model(cfg, mesh, up, plan, target):
@@ -268,6 +324,19 @@ def slice_model(cfg, mesh, up, plan, target):
 
 
 def execute(cfg, task, notify=None):
+    with node_log.task_scope(task["id"]):
+        record("runtime","开始精修" if task["step"]=="refine" else "开始切片",
+               request={"revision":task["revision"],"people":task["people"]})
+        try:
+            ok = run_task(cfg, task, notify)
+        except Exception as exc:
+            record("runtime","任务通信异常",result=error_label(exc),failed=True)
+            raise
+        record("runtime","任务已回传" if ok else "任务未完成",failed=not ok)
+        return ok
+
+
+def run_task(cfg, task, notify=None):
     route = cfg["site"].rstrip("/") + "/api/v1/node/tasks/" + str(int(task["id"])) + "/"
 
     last_report = None
@@ -279,6 +348,7 @@ def execute(cfg, task, notify=None):
         if not force and last_report is not None and time.monotonic() - last_report < 15:
             return
         last_report = time.monotonic()
+        record("runtime","工序失败" if failed else "工序进度",result=message,failed=failed)
         try:
             call(route + "report", cfg["token"], {"message": message, "failed": failed}, timeout=15)
         except NETWORK_ERRORS as exc:
@@ -313,7 +383,10 @@ def execute(cfg, task, notify=None):
                 mesh.process(validate=True)
                 mesh.fill_holes()
                 mesh.fix_normals(multibody=True)
+                record("runtime","网格检查",result={"faces":len(mesh.faces),"volume":bool(mesh.is_volume),
+                       "extents":mesh.extents.round(5).tolist()})
                 _, evidence = measure(mesh)
+                record("runtime","底座识别",result=evidence)
             failure = "AI 服务或参数校验失败，请检查节点端设置和提示词"
             report("正在生成参数")
             plan = plan_work(cfg, task, mesh, evidence)
@@ -347,10 +420,21 @@ def execute(cfg, task, notify=None):
     except DownloadError as exc:
         report(str(exc), True)
         return False
-    except UncertainBase:
-        report("无法可靠区分原底座和人物，已停止精修并保留原件。请核对造型后重新建模或上传修好的模型。", True)
+    except UncertainBase as exc:
+        record("runtime","底座判定未通过",failed=True,result=str(exc))
+        reason = {"open mesh":"模型未闭合或体积异常", "unclear footprint":"底面宽度或底座高度不明确",
+                  "unstable walls":"底座侧壁收缩不稳定", "no distinct planar ledge":"未找到连续的底座顶面",
+                  "ambiguous body contact":"人物与底座的交界不清",
+                  "geometry and AI did not agree":"AI 判断与底座测量不一致或要求复核"}
+        report(reason.get(str(exc), "底座识别异常") + "，精修已停止，原件保留。", True)
         return False
     except Exception as exc:
+        import traceback
+        location = [f"{Path(frame.filename).name}:{frame.lineno}" for frame in traceback.extract_tb(exc.__traceback__)[-5:]]
+        result = {"error": error_label(exc), "frames": location}
+        if isinstance(exc, ValueError) and location and location[-1].startswith(("prepare.py:", "workshop.py:")):
+            result["reason"]=str(exc)
+        record("runtime",failure,failed=True,result=result)
         print("Task", task["id"], type(exc).__name__, failure, flush=True)
         report(failure + " · " + error_label(exc), True)
         return False
@@ -402,11 +486,14 @@ if __name__ == "__main__":
     os.chdir(ROOT)
     settings = config(args.config)
     print("Local files configured. No printer connection.", flush=True)
-    while not args.check:
-        try:
-            task = call(settings["site"].rstrip("/") + "/api/v1/node/claim", settings["token"], {})
-            if task:
-                execute(settings, task)
-        except Exception as exc:
-            print("Node request failed", type(exc).__name__, flush=True)
-        time.sleep(10)
+    node_log.purge_idle()
+    if not args.check:
+        with listening(settings):
+            while True:
+                try:
+                    task = call(settings["site"].rstrip("/") + "/api/v1/node/claim", settings["token"], {})
+                    if task:
+                        execute(settings, task)
+                except Exception as exc:
+                    print("Node request failed", type(exc).__name__, flush=True)
+                time.sleep(10)

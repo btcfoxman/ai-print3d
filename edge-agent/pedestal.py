@@ -43,8 +43,36 @@ def measure(mesh):
             or area < .57 * np.prod(span) or not .02 <= peak/400 <= .25):
         raise UncertainBase("unclear footprint")
     near = np.abs(levels - (peak+.5)/400) <= .004
-    if weights[near].sum() < area * .50:
-        raise UncertainBase("no distinct planar ledge")
+    if weights[near].sum() < area * .58:
+        # A rounded top needs independent evidence from the underside,
+        # straight walls, shoulder and durable contraction above the rim.
+        underside = (nz < -.95) & (z < .006)
+        band = np.abs(levels - (peak+.5)/400) <= .013
+        cap = weights[band].sum()
+        if (not .40 < cap/area < 1.1 or
+                np.sum(mesh.area_faces[underside] * -nz[underside]) < .65 * area):
+            raise UncertainBase("no distinct planar ledge")
+        upper = (mesh.triangles[top][band, :, 2].max(axis=1)-low)/height
+        order = np.argsort(upper)
+        sums = np.cumsum(weights[band][order])
+        boundary = float(upper[order[np.searchsorted(sums, .99 * cap)]])
+        cut = boundary + .0015
+        if not .035 < cut <= .25:
+            raise UncertainBase("unclear footprint")
+        for ratio in (.45, .74):
+            xy, sample = section(mesh, low + height * boundary * ratio)
+            if not np.allclose(xy, span, rtol=.06) or not .93 < sample/area < 1.07:
+                raise UncertainBase("unstable walls")
+        xy, above = section(mesh, low + height * cut)
+        xy2, later = section(mesh, low + height * (cut + .012))
+        if (not 0 < above/area < .57 or not 0 < later/area < .59 or
+                np.any(np.maximum(xy, xy2) >= span * .94) or
+                abs(above - later) > .065 * area or abs(cap + above - area) > .16 * area):
+            raise UncertainBase("ambiguous body contact")
+        return cut * 100, dict(info, evidence="rounded_plinth", stable_walls=True,
+                               flat_underside=True, ledge_fraction=round(boundary, 4),
+                               area_ratio_above=round(float(above/area), 3),
+                               area_ratio_later=round(float(later/area), 3))
     boundary = float(np.average(levels[near], weights=weights[near]))
     mid_span, mid = section(mesh, low + height * boundary * .55)
     # Clear small tessellation noise, then require a sharp decrease that persists.
