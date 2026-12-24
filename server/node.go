@@ -227,3 +227,47 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Missing")
 	}
 }
+
+// The node journal survives a lost /report. Never infer failure from silence:
+// slicing and mesh operations can legitimately take a long time. Match the
+// terminal sequence for one attempt, after allowing time for pending reports.
+func recoverFailedNodeReports() {
+	rows, err := db.Query(ctx, `
+ WITH failures AS (
+ SELECT t.id, f.result
+ FROM node_tasks t JOIN orders o ON o.id=t.oid AND o.work_rev=t.revision
+ CROSS JOIN LATERAL (
+  SELECT seq,kind,title,failed,received_at FROM node_events WHERE task=t.id ORDER BY seq DESC LIMIT 1
+ ) terminal
+ CROSS JOIN LATERAL (
+  SELECT seq,result FROM node_events WHERE task=t.id AND kind='runtime' AND failed AND title='工序失败'
+   AND seq<terminal.seq ORDER BY seq DESC LIMIT 1
+ ) f
+ WHERE t.state='running' AND t.result IS NULL
+ AND terminal.kind='runtime' AND terminal.failed AND terminal.title='任务通信异常'
+ AND terminal.received_at < now()-interval '1 minute' AND t.updated<=terminal.received_at
+ AND EXISTS(SELECT FROM node_events WHERE task=t.id AND seq>f.seq AND seq<terminal.seq
+  AND kind='request' AND title='POST /node/report' AND failed)
+ )
+ UPDATE node_tasks n SET state='failed',updated=now(),message=left(
+ CASE WHEN failures.result LIKE 'AI %SSLEOFError%' THEN 'AI 参数请求时连接中断（SSLEOFError）'
+ ELSE coalesce(nullif(failures.result,''),'节点执行失败') END,460) || ' · 失败回传中断，已根据节点日志恢复状态'
+ FROM failures WHERE n.id=failures.id AND n.state='running' AND n.result IS NULL
+ RETURNING n.oid`)
+	if err != nil {
+		log.Print("node report recovery unavailable")
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var oid string
+		if err := rows.Scan(&oid); err != nil {
+			log.Print("node report recovery read failed")
+			return
+		}
+		signal(oid)
+	}
+	if rows.Err() != nil {
+		log.Print("node report recovery incomplete")
+	}
+}
