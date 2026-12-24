@@ -567,7 +567,7 @@ function Timeline({
         let offset = 0;
         while (offset < file.size) {
           query.set("offset", String(offset));
-          const part = file.slice(offset, offset + 8 * 1024 * 1024);
+          const part = file.slice(offset, offset + 1024 * 1024);
           const result = await (
             await tools.api(
               "admin/" + path + "production/" + action + "?" + query,
@@ -964,7 +964,11 @@ function Timeline({
                         (
                           {
                             queued: "待领取",
-                            running: "处理中",
+                            running:
+                              t.message?.startsWith("PC 已生成") ||
+                              t.message?.startsWith("正在上传")
+                                ? "回传中"
+                                : "处理中",
                             failed: "失败",
                             cancelled: "已取消",
                             done: "已回传",
@@ -994,6 +998,22 @@ function Timeline({
                         {t.message}
                       </p>
                     )}
+                    {t.state === "running" &&
+                      t.message?.startsWith("PC 已生成") && (
+                        <p role="status">
+                          正在确认最后一段文件。请保持节点运行，待显示「已回传」后审核。
+                        </p>
+                      )}
+                    {t.state === "failed" &&
+                      !t.result &&
+                      t.message?.includes("上传未确认") && (
+                        <p className="warning">
+                          本次未登记新文件。
+                          {t.message.includes("待补传")
+                            ? "请在节点打开「待补传」，核对任务和订单版本后从本步骤上传。"
+                            : "若节点没有完整副本，请升级节点后重新派单。"}
+                        </p>
+                      )}
                     <a className="node-log-link" href={"#node-logs/" + t.id}>
                       查看 PC #{t.id} 日志与 AI 输入输出
                     </a>

@@ -825,8 +825,8 @@ function Admin() {
               </small>
             </div>
             <p>
-              在 Windows 工作站打开 Print3D，填写节点令牌和 AI
-              服务信息，检查配置后启动节点。节点负责精修和切片，打印由现场人员启动。
+              从下方下载接单版本，在 Windows 工作站启动。无版本号的旧节点需手动更换一次。
+              新版在接单前自动更新，打印仍由现场人员启动。
             </p>
             {data.nodeConfigured && (
               <p
