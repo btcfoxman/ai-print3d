@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 from pathlib import Path
 import subprocess
 import sys
@@ -28,7 +29,7 @@ LIMIT = 256 << 20
 MIN_PART = 128 << 10
 MAX_PART = 1 << 20
 TRANSIENT = (408, 429, 500, 502, 503, 504)
-NETWORK_ERRORS = (TimeoutError, ConnectionError, IncompleteRead, URLError)
+NETWORK_ERRORS = (TimeoutError, ConnectionError, IncompleteRead, URLError, ssl.SSLEOFError)
 SCHEMA = {
     "refine": {"weld_digits": [5, 6, 7, 8], "smooth_passes": [0, 1, 2, 3]},
     "slice": {"layer_height": [0.12, 0.16, 0.2], "wall_loops": [2, 3, 4],
@@ -118,6 +119,32 @@ def error_label(exc):
     if isinstance(exc, URLError):
         exc = exc.reason
     return "网络超时" if isinstance(exc, TimeoutError) else type(exc).__name__
+
+
+def transient_error(exc):
+    if isinstance(exc, HTTPError):
+        return exc.code in TRANSIENT
+    if isinstance(exc, URLError):
+        exc = exc.reason
+    return isinstance(exc, (TimeoutError, ConnectionError, IncompleteRead, ssl.SSLEOFError))
+
+
+def post_report(route, token, message, failed):
+    # A failure report is the last opportunity to release an unfinished task.
+    retries = 3 if failed else 1
+    for attempt in range(retries + 1):
+        try:
+            call(route + "report", token, {"message":message, "failed":failed}, timeout=15)
+            return
+        except NETWORK_ERRORS as exc:
+            if not transient_error(exc):
+                raise
+            if attempt == retries:
+                if failed:
+                    raise
+                # The durable diagnostic log still records missed progress.
+                return
+            time.sleep(2 ** attempt)
 
 
 def response_span(reply, offset, end, total):
@@ -271,6 +298,18 @@ def plan_work(cfg, task, mesh, evidence=None):
             {"role": "user", "content": json.dumps(metrics, ensure_ascii=False)}]}
     raw = call(cfg["ai"].rstrip("/") + "/chat/completions", cfg.get("ai_key", ""), body)
     return check_plan(step, json.loads(raw["choices"][0]["message"]["content"]), allowed)
+
+
+def plan_with_retry(cfg, task, mesh, evidence, report):
+    for attempt in range(3):
+        try:
+            return plan_work(cfg, task, mesh, evidence)
+        except NETWORK_ERRORS as exc:
+            if not transient_error(exc) or attempt == 2:
+                raise
+            time.sleep(2 ** (attempt + 1))
+            # A cancelled or superseded order returns 409 here and stops retries.
+            report(f"AI 参数请求中断 · {error_label(exc)} · 第 {attempt+1}/2 次重试")
 
 
 def refine(mesh, up, task, plan, target):
@@ -468,13 +507,7 @@ def run_task(cfg, task, notify=None):
             return
         last_report = time.monotonic()
         record("runtime","工序失败" if failed else "工序进度",result=message,failed=failed)
-        try:
-            call(route + "report", cfg["token"], {"message": message, "failed": failed}, timeout=15)
-        except NETWORK_ERRORS as exc:
-            if failed or (isinstance(exc, HTTPError) and exc.code not in TRANSIENT):
-                raise
-            # A missed progress update must not invalidate the local file.
-            print("Progress unavailable:", error_label(exc), flush=True)
+        post_report(route, cfg["token"], message, failed)
 
     step = task["step"]
     failure = "模型文件格式不支持"
@@ -508,7 +541,12 @@ def run_task(cfg, task, notify=None):
                 record("runtime","底座识别",result=evidence)
             failure = "AI 服务或参数校验失败，请检查节点端设置和提示词"
             report("正在生成参数")
-            plan = plan_work(cfg, task, mesh, evidence)
+            try:
+                plan = plan_with_retry(cfg, task, mesh, evidence, report)
+            except NETWORK_ERRORS as exc:
+                if transient_error(exc):
+                    failure = "AI 参数请求中断，重试后仍未收到有效响应，请检查节点到 AI 服务的网络"
+                raise
             summary = cfg["model"][:80] + " · " + json.dumps(plan, ensure_ascii=False)
             report(summary)
             if step == "refine":
