@@ -69,10 +69,11 @@ export function NodeVersions({
     fail("");
     try {
       const path = route + "/" + v.version;
-      const link = await materialLink(await api(external(path)));
-      if (!link) throw Error();
+      const response = await api(external(path));
       let blob: Blob;
       try {
+        const link = await materialLink(response);
+        if (!link) throw Error();
         blob = await externalBlob(link);
       } catch {
         // Some object stores do not expose browser CORS for executable files.

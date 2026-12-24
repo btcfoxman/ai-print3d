@@ -80,7 +80,21 @@ func TestNodePolicyAndDownloads(t *testing.T) {
 		if i == 13 {
 			v.SHA = hash("other")
 		}
+		if i == 7 {
+			t.Setenv("NODE_RELEASE_CLOUD", "1")
+			if _, err := nodeCatalog(); err == nil {
+				t.Fatal("empty production catalog bypassed upgrade policy")
+			}
+			if response, err := releaseStep(v, "prepare"); err != nil || response["put"] == nil {
+				t.Fatal("missing signed PUT", err)
+			}
+		}
 		objects[v.object(".exe")] = []byte("test")
+		if i == 7 {
+			if response, err := releaseStep(v, "complete"); err != nil || response["get"] == nil {
+				t.Fatal("missing readback", err)
+			}
+		}
 		err := registerRelease(v)
 		if (i == 13) != (err != nil) {
 			t.Fatal(i, err)

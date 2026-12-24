@@ -85,6 +85,9 @@ var manifestCache = struct {
 }{}
 
 func nodeCatalog() ([]nodeVersion, error) {
+	return readCatalog(env("NODE_RELEASE_CLOUD") == "1")
+}
+func readCatalog(required bool) ([]nodeVersion, error) {
 	rows, err := db.Query(ctx, `SELECT build,bucket,manifest_sha,extract(epoch from published)::bigint FROM node_releases ORDER BY build DESC LIMIT 5`)
 	if err != nil {
 		return nil, err
@@ -98,7 +101,7 @@ func nodeCatalog() ([]nodeVersion, error) {
 		}
 		index = append(index, e)
 	}
-	if rows.Err() != nil || len(index) == 0 && env("NODE_RELEASE_CLOUD") == "1" {
+	if rows.Err() != nil || len(index) == 0 && required {
 		return nil, storageErr
 	}
 	manifestCache.Lock()

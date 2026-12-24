@@ -55,7 +55,7 @@ func releaseStep(v nodeVersion, action string) (M, error) {
 	}
 	// A rerun can generate a different binary with the same workflow number.
 	// Reject it before requesting a PUT for an already published object.
-	versions, err := nodeCatalog()
+	versions, err := readCatalog(false)
 	if err != nil {
 		return nil, err
 	}
