@@ -86,6 +86,15 @@ func TestNodePolicyAndDownloads(t *testing.T) {
 			t.Fatal(i, err)
 		}
 		if i == 12 {
+			if resp, e := releaseStep(v, "prepare"); e != nil || resp["get"] == nil {
+				t.Fatal("wanted existing cloud object", e)
+			}
+			changed := v
+			changed.SHA = hash("different")
+			changed.Signature = hex.EncodeToString(ed25519.Sign(key, changed.message()))
+			if _, e := releaseStep(changed, "prepare"); e == nil {
+				t.Fatal("published version can be overwritten")
+			}
 			batch, _ := json.Marshal(v)
 			if err = processRelease([]string{"node-import"}, bytes.NewReader(append(batch, batch...))); err != nil {
 				t.Fatal("not idempotent", err)

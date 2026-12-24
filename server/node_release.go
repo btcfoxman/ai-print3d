@@ -53,6 +53,27 @@ func releaseStep(v nodeVersion, action string) (M, error) {
 	if action == "publish" {
 		return M{"published": v.Version}, registerRelease(v)
 	}
+	// A rerun can generate a different binary with the same workflow number.
+	// Reject it before requesting a PUT for an already published object.
+	versions, err := nodeCatalog()
+	if err != nil {
+		return nil, err
+	}
+	for _, known := range versions {
+		if known.Version == v.Version {
+			if known.Signature != v.Signature {
+				return nil, storageErr
+			}
+			g, e := cloudGrant(bucket, name, 900)
+			if e != nil || g.ObjectSize != v.Size {
+				return nil, storageErr
+			}
+			return M{"get": g.Request}, nil
+		}
+	}
+	if len(versions) >= 5 && v.number() < versions[len(versions)-1].number() {
+		return nil, storageErr
+	}
 	// Deterministic for every retry of this exact release, including a runner restart.
 	if action != "prepare" && action != "complete" {
 		return nil, storageErr
