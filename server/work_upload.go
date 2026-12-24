@@ -143,7 +143,17 @@ func saveProduction(w http.ResponseWriter, r *http.Request, task int64) {
 		return
 	}
 	defer f.Close()
-	if end, err := f.Seek(0, io.SeekEnd); err != nil || end != offset {
+	end, err := f.Seek(0, io.SeekEnd)
+	if err == nil && task != 0 && offset > 0 && end == offset+int64(len(data)) && end < size {
+		// The PC may have missed the acknowledgement. Verify the exact bytes
+		// under the order lock before acknowledging without appending twice.
+		existing := make([]byte, len(data))
+		if _, err := f.ReadAt(existing, offset); err == nil && bytes.Equal(existing, data) {
+			send(w, M{"upload": session, "offset": end})
+			return
+		}
+	}
+	if err != nil || end != offset {
 		fail(w, 409, "上传位置已变化，请重新上传")
 		return
 	}

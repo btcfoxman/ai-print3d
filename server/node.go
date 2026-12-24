@@ -151,6 +151,23 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := strconv.ParseInt(r.PathValue("task"), 10, 64)
+	// A lost final response can arrive after the order revision has advanced.
+	// Acknowledge the original task only, without exposing its media key.
+	if r.PathValue("op") == "receipt" && r.Method == "GET" {
+		revision, parseErr := strconv.ParseInt(r.URL.Query().Get("revision"), 10, 64)
+		if err != nil || parseErr != nil {
+			fail(w, 400, "Invalid receipt")
+			return
+		}
+		var done bool
+		if db.QueryRow(r.Context(), `SELECT EXISTS(SELECT FROM node_tasks
+ WHERE id=$1 AND revision=$2 AND state='done' AND coalesce(result,'')<>'')`, n, revision).Scan(&done) != nil {
+			fail(w, 503, "Unavailable")
+			return
+		}
+		send(w, M{"done": done})
+		return
+	}
 	var id, step, key string
 	var rev int64
 	if err != nil || db.QueryRow(ctx, `SELECT oid,step,source,revision FROM node_tasks n JOIN orders o ON o.id=n.oid AND o.work_rev=n.revision

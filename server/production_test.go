@@ -157,8 +157,26 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	upload("model", "glb", fixtureGLB(), 409)
 	upload("refine", "glb", fixtureGLB(), 409)
 	node("POST", ticket+"report", []byte(`{"message":"ok"}`), 200)
-	result := fmt.Sprintf("%sresult?ext=glb&size=%d&offset=0&revision=%.0f", ticket, len(fixtureGLB()), get()["revision"])
-	node("POST", result, fixtureGLB(), 200)
+	rev := get()["revision"]
+	receipt := fmt.Sprintf("%sreceipt?revision=%.0f", ticket, rev)
+	if !bytes.Contains(node("GET", receipt, nil, 200), []byte(`"done":false`)) {
+		t.Fatal("premature receipt")
+	}
+	result := fmt.Sprintf("%sresult?ext=glb&size=%d&revision=%.0f&offset=", ticket, len(fixtureGLB()), rev)
+	var start M
+	json.Unmarshal(node("POST", result+"0", fixtureGLB()[:4], 200), &start)
+	session := "&upload=" + field(start, "upload")
+	second := result + "4" + session
+	node("POST", second, fixtureGLB()[4:8], 200)
+	node("POST", second, []byte("oops"), 409)
+	if !bytes.Contains(node("POST", second, fixtureGLB()[4:8], 200), []byte(`"offset":8`)) {
+		t.Fatal("replayed chunk not acknowledged")
+	}
+	node("POST", result+"8"+session, fixtureGLB()[8:], 200)
+	if !bytes.Contains(node("GET", receipt, nil, 200), []byte(`"done":true`)) {
+		t.Fatal("missing final acknowledgement")
+	}
+	result += "0"
 	node("POST", result, fixtureGLB(), 409)
 	fine := field(get(), "refined")
 	post("/admin/node/pair", []byte(`{"revoke":true}`), true, 200)
