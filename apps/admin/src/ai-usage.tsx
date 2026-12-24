@@ -50,21 +50,32 @@ const verdicts: Record<string, string> = {
 const num = (v: number) =>
   v.toLocaleString("zh-CN", { maximumFractionDigits: 10 });
 const names = { text: "文本", image: "生图", video: "视频", model: "建模" };
+const currencyCode = (unit: string) => (unit === "💎" ? "CNY" : unit);
+// Accumulate at the ledger's ten-decimal precision, round only the displayed sum.
+function displayAmount(value: bigint) {
+  const cents = (value + 99999999n) / 100000000n;
+  return String(cents / 100n) + "." + String(cents % 100n).padStart(2, "0");
+}
 function cost(rows: Usage[], label = true) {
-  const amounts = new Map<string, number>();
+  const amounts = new Map<string, bigint>();
   let missing = 0;
   for (const r of rows) {
     if (r.amount == null) {
       missing++;
       continue;
     }
+    const unit = currencyCode(r.currency);
     const key =
-      (label ? (r.basis === "estimate" ? "估耗 " : "实耗 ") : "") + r.currency;
-    amounts.set(key, (amounts.get(key) || 0) + Math.round(r.amount * 1e10));
+      (label ? (r.basis === "estimate" ? "估耗 " : "实耗 ") : "") +
+      (unit === "CNY" ? "¥" : unit + " ");
+    amounts.set(
+      key,
+      (amounts.get(key) || 0n) + BigInt(r.amount.toFixed(10).replace(".", "")),
+    );
   }
   return (
     [
-      ...Array.from(amounts, ([k, v]) => k + " " + num(v / 1e10)),
+      ...Array.from(amounts, ([k, v]) => k + displayAmount(v)),
       ...(missing ? [missing + " 笔暂无金额"] : []),
     ].join(" · ") || "无调用"
   );
@@ -208,7 +219,7 @@ export function OrderUsage({
             ))}
         </div>
         <p>
-          按实际提交计次，含失败和重试，轮询及下载不重复计费。视频按生成秒数统计，缺少时长时取成功任务的预设时长。实耗已减去匹配退款。上游未返回金额时按当前单价计算估耗，缺少单价或用量时显示“—”。各币种独立汇总。
+          按实际提交计次，含失败和重试，轮询及下载不重复计费。视频按生成秒数统计，缺少时长时取成功任务的预设时长。实耗已减去匹配退款。上游未返回金额时按当前单价计算估耗，缺少单价或用量时显示“—”。各币种先按原值汇总，再向上进位到小数点后两位。
         </p>
 
         <div className="usage-scroll">
@@ -508,10 +519,12 @@ export function PriceBook({ api }: { api: API }) {
               计价单位
               <select
                 name="currency"
-                defaultValue={selected?.currency || "USD"}
+                defaultValue={currencyCode(selected?.currency || "CNY")}
               >
-                {["USD", "CNY", "EUR", "💎"].map((v) => (
-                  <option key={v}>{v}</option>
+                {["CNY", "USD", "EUR"].map((v) => (
+                  <option key={v} value={v}>
+                    {v === "CNY" ? "¥ 人民币" : v}
+                  </option>
                 ))}
               </select>
             </label>

@@ -31,7 +31,7 @@ const history = {
       kind: "image",
       step: "preview",
       output: 1,
-      amount: 0.08,
+      amount: 0.080001,
       currency: "💎",
       basis: "ledger",
       started: created,
@@ -48,6 +48,17 @@ const history = {
       started: created,
     },
     {
+      id: "api:3",
+      job: 2,
+      kind: "image",
+      step: "mono",
+      output: 1,
+      amount: 6.752585,
+      currency: "CNY",
+      basis: "response",
+      started: created,
+    },
+    {
       id: "pc:a",
       job: -92,
       step: "refine",
@@ -56,7 +67,7 @@ const history = {
       tokens: 1100,
       amount: 0.0021,
       basis: "estimate",
-      currency: "USD",
+      currency: "CNY",
       engine: "vision",
       split: { input: 800, read: 200, write: 50, output: 50 },
       started: created,
@@ -567,7 +578,10 @@ try {
       await dlg.getByText("定位当前").waitFor();
       await dlg.getByText("AI 用量", { exact: true }).click();
       const ledger = page.getByRole("dialog", { name: "订单 AI 用量" });
-      await ledger.getByText("实耗 💎 6.58 · 估耗 USD 0.0021").waitFor();
+      await ledger.getByText("实耗 ¥13.34 · 估耗 ¥0.01").waitFor();
+      await ledger.getByText("¥6.50", { exact: true }).waitFor();
+      await ledger.getByText("¥0.09", { exact: true }).waitFor();
+      assert.equal(await ledger.getByText(/💎/).count(), 0);
       await page.screenshot({ path: dir + "/usage-" + width + ".png" });
       await ledger.getByLabel("用量工序").selectOption("refine");
       assert.equal(await ledger.locator("tbody tr").count(), 1);
