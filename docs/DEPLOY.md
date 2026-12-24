@@ -43,3 +43,9 @@ systemctl status print3d-renew.timer
 2. 在已授权的本机安装 Python requests、GitHub CLI 和 OpenSSH。执行 `python deploy/recover.py <sha> web`，组件也可选 api、admin。主机会比较直连和本机已配置的 10809 代理，选择可用且更快的线路。传输失败时切换一次并续传。脚本不打印临时签名地址或密钥。
 3. 服务端校验归档 SHA-256 并导入镜像，核对镜像 ID。回到生产工作流，用 `deploy_existing_sha` 输入相同 SHA 后执行。发布仍由 Actions 完成。
 4. 对没有代理且 SSH 吞吐正常的环境，亦可用 `stage-image.yml` 经 SSH 传输。同样要求主机重新验证镜像 ID。不要在服务器上重新构建。
+
+## Windows 节点发布
+
+修改节点、字体、商品参数或打包流程并推送 main 后，`workstation.yml` 使用运行编号生成 `1.0.N`。Windows 测试和免安装包自检通过后，发布作业下载该 EXE，在 runner 上用 production 环境的 `NODE_RELEASE_SIGNING_KEY`（Ed25519 PKCS#8 PEM）签名。私钥只保存在 GitHub Secrets，API 和节点仅内置公钥。不要直接换公钥，否则旧版无法验证新包。
+
+`deploy/publish-workstation.sh` 通过已验证主机密钥的 SSH 传递预构建文件。服务器校验 SHA-256 后发布清单并保留最新 5 个版本。目录 `runtime/node-versions` 只读挂载到 API，不包含订单文件。只有管理员及配对节点可下载。Actions 的临时构建产物不属于管理端的发布库。失败可重跑发布作业，已发布版本不可覆盖。需要新版本时重新触发 main 的完整工作流。若固定版本即将被移出，提前在系统配置选择新的版本。

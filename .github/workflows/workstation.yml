@@ -2,11 +2,27 @@ name: Package Windows workshop
 on:
   push:
     branches: [main, verify/order-materials]
-    paths: ['edge-agent/**', 'server/fonts/**', 'server/products.json', '.github/workflows/workstation.yml', 'docs/workstation.md']
+    paths: ['edge-agent/**', 'deploy/publish-workstation.sh', 'server/fonts/**', 'server/products.json', '.github/workflows/workstation.yml', 'docs/workstation.md']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  verify-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check deployment scripts and Compose definition
+        run: |
+          bash -n deploy/publish-workstation.sh
+          bash -n deploy/release.sh
+          mkdir -p "$RUNNER_TEMP/compose-check"
+          cp docker-compose.prod.yml "$RUNNER_TEMP/compose-check/"
+          cd "$RUNNER_TEMP/compose-check"
+          touch .env
+          REGISTRY_IMAGE=fixture IMAGE_TAG=fixture POSTGRES_PASSWORD=fixture docker compose -f docker-compose.prod.yml config --quiet
   desktop:
     runs-on: windows-latest
     timeout-minutes: 18
@@ -118,3 +134,29 @@ jobs:
           name: Print3D-Windows-x64
           path: dist/
           retention-days: 30
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [desktop, windows, verify-publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    environment: production
+    concurrency: print3d-workstation-publish
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: Print3D-Desktop-Windows-x64
+      - name: Sign, verify and publish workstation update
+        shell: bash
+        env:
+          RELEASE_KEY: ${{ secrets.NODE_RELEASE_SIGNING_KEY }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: bash deploy/publish-workstation.sh
