@@ -104,8 +104,9 @@ func TestRefinePolicyAndPrivateArchive(t *testing.T) {
 	}
 	now := time.Now().Unix()
 	eid := token(16)
+	const rid = "20261224111111123456789abcdefghABCDEFG1"
 	b, _ := json.Marshal([]nodeEvent{
-		{ID: eid, Task: task, Kind: "ai", Title: "chat", Ts: now, Result: `{"model":"vision","usage":{"prompt_tokens":168,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":30,"cache_creation_tokens":10},"total_tokens":188}}`},
+		{ID: eid, AIIDRequest: rid, Task: task, Kind: "ai", Title: "chat", Ts: now, Result: `{"model":"vision","usage":{"prompt_tokens":168,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":30,"cache_creation_tokens":10},"total_tokens":188}}`},
 		{ID: token(16), Task: task, Kind: "runtime", Title: "精修轮次", Ts: now, Result: `{"round":1,"decision":"accept","vertices":30,"strokes":[{"crop":1,"feature":"nose","x":450,"y":510,"radius":2,"move":[0,0,0.2],"secret":"private"}]}`},
 		{ID: token(16), Task: task, Kind: "runtime", Title: "选定精修轮次", Ts: now, Result: `{"best":1}`},
 	})
@@ -135,6 +136,35 @@ func TestRefinePolicyAndPrivateArchive(t *testing.T) {
 	}
 	if strings.Contains(call(route, "", k, 200), "estimate") {
 		t.Fatal("estimate replaced receipt")
+	}
+	receipt := func(request string, debit, refund int64) {
+		t.Helper()
+		raw, _ := json.Marshal([]M{{"id": eid, "task": task, "kind": "ai", "ts": now, "aiidRequest": request,
+			"aiidBill": M{"currency": "💎", "unit": 500000, "rate": 1, "debit": debit, "refund": refund, "tokens": 200}}})
+		call("/node/logs", string(raw), secret, 200)
+	}
+	receipt(rid+"x", 7000000, 0)
+	receipt(rid, 10, 11)
+	receipt("20261224111111123456789abcdefghABCDEFG2", 8000000, 0)
+	if strings.Contains(call(route, "", k, 200), `"basis":"ledger"`) {
+		t.Fatal("accepted mismatched or malformed bill")
+	}
+	for range 2 {
+		receipt(rid, 6666300, 7)
+	}
+	m = call(route, "", k, 200)
+	if strings.Count(m, `"basis":"ledger"`) != 1 || !strings.Contains(m, `"amount":13.332586`) || !strings.Contains(m, `"tokens":188`) || strings.Contains(m, rid) {
+		t.Fatal("expected one net bill and original token count", m)
+	}
+	receipt(rid, 6666300, 6666300)
+	receipt(rid, 6666300, 7)
+	call("/node/logs", string(b), secret, 200)
+	if err := backfillUsage(); err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	if err := db.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(amount=0 AND basis='ledger' AND currency='💎' AND tokens=188) FROM order_usage WHERE oid=$1`, oid).Scan(&ok); err != nil || !ok {
+		t.Fatal("replay overwrote full refund", err)
 	}
 }
 

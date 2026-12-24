@@ -215,4 +215,6 @@ CREATE INDEX IF NOT EXISTS order_usage_sync ON order_usage(host,started);
 
 ALTER TABLE order_usage ADD COLUMN IF NOT EXISTS engine text NOT NULL DEFAULT '';
 ALTER TABLE order_usage ADD COLUMN IF NOT EXISTS token_split jsonb;
+ALTER TABLE order_usage ADD COLUMN IF NOT EXISTS pc_bill jsonb;
+CREATE UNIQUE INDEX IF NOT EXISTS pc_receipt ON order_usage(request_id) WHERE host='pc' AND basis='ledger';
 CREATE TABLE IF NOT EXISTS usage_prices(model text PRIMARY KEY,currency text NOT NULL,rates jsonb NOT NULL);

@@ -3,9 +3,88 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import json
 import math
+import re
+from urllib.request import Request
 
 from surface import Review
+
+
+AIID = "https://api.aiid.edu.kg"
+
+
+def is_aiid(url):
+    return re.fullmatch(r"https://api\.aiid\.edu\.kg(?::443)?(?:/v1)?/chat/completions", url, re.I) is not None
+
+
+def identify(meter, url, headers):
+    if not is_aiid(url) or not headers:
+        return
+    for key in ("X-Oneapi-Request-Id", "X-New-Api-Request-Id", "X-Request-ID", "Request-Id"):
+        value = headers.get(key)
+        # AIID uses a UTC timestamp, fractional seconds, build ID and random suffix.
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{15,23}[a-zA-Z0-9]{16}", value):
+            meter["aiidRequest"] = value
+            return
+
+
+def statement(opener, key, targets):
+    """Only return exact matches. Never persist the token's statement or other metadata."""
+    def read(path):
+        headers = {"User-Agent": "Print3D/1.0"}
+        if path == "log/token":
+            headers["Authorization"] = "Bearer " + key
+        with opener.open(Request(AIID + "/api/" + path, headers=headers), timeout=6) as reply:
+            raw = reply.read((12 << 20) + 1)
+            if reply.status != 200 or len(raw) > 12 << 20:
+                raise ValueError("invalid billing response")
+            envelope = json.loads(raw)
+            if envelope.get("success") is not True:
+                raise ValueError("statement unavailable")
+            return envelope["data"]
+
+    status = read("status")
+    unit = status.get("quota_per_unit")
+    currency = status.get("quota_display_type")
+    rate = 1
+    if currency == "CUSTOM":
+        currency = status.get("custom_currency_symbol")
+        rate = status.get("custom_currency_exchange_rate")
+    elif currency == "CNY":
+        rate = status.get("usd_exchange_rate")
+    elif currency != "USD":
+        raise ValueError("unknown billing unit")
+    if (currency not in ("💎", "CNY", "USD", "EUR")
+            or type(unit) not in (int, float) or not 0 < unit <= 10**12 or int(unit) != unit
+            or type(rate) not in (int, float) or not 0 < rate <= 10**8):
+        raise ValueError("unknown billing unit")
+    logs = read("log/token")
+    if not isinstance(logs, list):
+        raise ValueError("invalid statement")
+    totals = {}
+    debited = set()
+    for row in logs:
+        rid = row.get("request_id")
+        kind = row.get("type")
+        if rid not in targets or kind not in (2, 6):
+            continue
+        quota = row.get("quota")
+        if type(quota) is not int or not 0 <= quota <= 10**13:
+            raise ValueError("invalid billing quota")
+        bill = totals.setdefault(rid, dict(unit=int(unit), rate=rate, currency=currency,
+                                           debit=0, refund=0, tokens=0))
+        if kind == 6:
+            bill["refund"] += quota
+            continue
+        debited.add(rid)
+        bill["debit"] += quota
+        for field in ("prompt_tokens", "completion_tokens"):
+            n = row.get(field)
+            if type(n) is int and 0 <= n < 10**9:
+                bill["tokens"] += n
+    return {rid: b for rid, b in totals.items()
+            if rid in debited and b["refund"] <= b["debit"]}
 
 
 class BudgetStop(Review):

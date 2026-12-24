@@ -52,6 +52,7 @@ class Journal:
         self.scope = hashlib.sha256((cfg["site"].rstrip("/") + "\n" + cfg["token"]).encode()).hexdigest()
         self.secrets = [cfg["token"], cfg.get("ai_key", "")]
         self.lock = Lock()
+        self.next_old_check = 0
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=2, check_same_thread=False)
         with self.db:
@@ -65,11 +66,46 @@ class Journal:
                     task=_task.get() if task is None else task, title=redact(title, self.secrets)[:160],
                     status=status, elapsed=int(elapsed * 1000), failed=failed,
                     request=redact(request, self.secrets), result=redact(result, self.secrets))
-        if kind=="ai" and meter is not None:
-            item["meter"]=meter
+        if kind == "ai" and meter is not None:
+            item["meter"] = dict(meter)
+            if meter.get("aiidRequest"):
+                item["aiidRequest"] = item["meter"].pop("aiidRequest")
         with self.lock, self.db:
             self.db.execute("INSERT INTO events VALUES(?,?,?,0,?)",
                             (item["id"], self.scope, item["ts"], json.dumps(item, ensure_ascii=False)))
+
+    def reconcile(self, lookup):
+        # Reuse event IDs and the durable upload queue. A changed statement
+        # replaces the previous receipt, including when the net charge is zero.
+        now = int(time.time())
+        with self.lock:
+            rows = self.db.execute(
+                """SELECT data FROM events WHERE scope=? AND ts>? AND data LIKE '%"aiidRequest"%'
+                   ORDER BY ts DESC LIMIT 1000""", (self.scope, now - DAY)).fetchall()
+        events = {}
+        for row, in rows:
+            event = json.loads(row)
+            rid = event.get("aiidRequest")
+            if rid and event["task"] and event["kind"] == "ai":
+                events[rid] = event
+        if not events or (now < self.next_old_check and
+                          all(e["ts"] < now - 3600 for e in events.values())):
+            return False
+        # No DB lock while waiting for the upstream service.
+        bills = lookup(set(events))
+        self.next_old_check = now + 3600
+        with self.lock, self.db:
+            for rid, bill in bills.items():
+                event = events[rid]
+                old = event.get("aiidBill")
+                if old and (old["debit"] > bill["debit"] or old["refund"] > bill["refund"]
+                            or old == bill):
+                    continue  # statement window truncated, or already synced
+                event["aiidBill"] = bill
+                self.db.execute("UPDATE events SET data=?,sent=0 WHERE id=? AND scope=?",
+                                (json.dumps(event, ensure_ascii=False), event["id"], self.scope))
+
+        return True
 
     def flush(self, send):
         with self.lock, self.db:
@@ -84,10 +120,16 @@ class Journal:
             if batch and len(json.dumps(batch+[item], ensure_ascii=False).encode()) > 60000:
                 break
             batch.append(item)
-        if send(batch).get("ok") is not True:
+        reply = send(batch)
+        if reply.get("ok") is not True:
             raise ValueError("unconfirmed log batch")
         with self.lock, self.db:
-            self.db.executemany("UPDATE events SET sent=1 WHERE id=?", [(v["id"],) for v in batch])
+            # During a rolling upgrade an older backend acknowledges logs only.
+            if reply.get("billing") is True:
+                self.db.execute("UPDATE events SET sent=0 WHERE scope=? AND sent=2", (self.scope,))
+            self.db.executemany("UPDATE events SET sent=? WHERE id=?", [
+                (2 if "aiidBill" in v and not reply.get("billing") else 1, v["id"]) for v in batch
+            ])
         return True
 
 
@@ -126,7 +168,7 @@ def purge_idle():
 
 
 @contextmanager
-def session(cfg, send, notify=print):
+def session(cfg, send, notify=print, lookup=None):
     journal = None
     worker = None
     stop = Event()
@@ -136,6 +178,8 @@ def session(cfg, send, notify=print):
     def sync():
         backoff = 5
         offline = False
+        billing_offline = False
+        next_check = 0
         try:
             while True:
                 try:
@@ -152,6 +196,18 @@ def session(cfg, send, notify=print):
                         offline = True
                         notify("节点日志暂未同步，24 小时内将自动重试")
                     backoff = min(60, backoff * 2)
+                if lookup and not stop.is_set() and time.monotonic() >= next_check:
+                    try:
+                        checked = journal.reconcile(lookup)
+                        next_check = time.monotonic() + (120 if checked else 30)
+                        if billing_offline and checked:
+                            notify("AIID 账单查询已恢复")
+                            billing_offline = False
+                    except Exception:
+                        if not billing_offline:
+                            notify("AIID 账单暂不可用，稍后自动重试，不影响接单")
+                        billing_offline = True
+                        next_check = time.monotonic() + 120
                 if stop.wait(backoff):
                     try:
                         journal.flush(send)

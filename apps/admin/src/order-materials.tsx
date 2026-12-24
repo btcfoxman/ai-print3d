@@ -667,7 +667,7 @@ function Timeline({
       if (
         !confirm(
           checkOnly
-            ? "由 PC 检测当前精修模型？仅生成报告，不调用 AI，不改动模型或重置后续工序。"
+            ? "由 PC 复查当前精修件的壁厚、水密性、非流形边和底面接触等？只生成检测报告，不调用 AI，不改动模型或重置后续工序。若发现阻断问题，需处理后才能通过审核或开打。"
             : visual
               ? "确认将" +
                 refs.map((r) => referenceNames[r]).join("、") +
@@ -827,7 +827,11 @@ function Timeline({
           stage === "slice_review" &&
           button("approve-slice", "切片审核通过", true)}
         {refine && existing && data.nodeConfigured && (
-          <button disabled={!!working} onClick={() => dispatch("refine", true)}>
+          <button
+            title="用 PC 复查壁厚、水密性、非流形边和底面接触等。只生成报告，不调用 AI，不改模型。"
+            disabled={!!working}
+            onClick={() => dispatch("refine", true)}
+          >
             仅检测当前模型
           </button>
         )}

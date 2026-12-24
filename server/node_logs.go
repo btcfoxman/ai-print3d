@@ -12,6 +12,8 @@ import (
 
 type nodeEvent struct {
 	Meter                            callMeter
+	AIIDRequest                      string
+	AIIDBill                         *nodeBill
 	ID, Kind, Title, Request, Result string
 	Task, Ts                         int64
 	Status, Elapsed                  int
@@ -69,7 +71,7 @@ func receiveEvents(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "Unavailable")
 		return
 	}
-	send(w, M{"ok": true})
+	send(w, M{"ok": true, "billing": true})
 }
 
 func nodeLogs(w http.ResponseWriter, r *http.Request) {

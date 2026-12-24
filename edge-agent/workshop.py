@@ -78,12 +78,14 @@ def call(url, secret, body=None, *, timeout=180):
     try:
         with build_opener(NoRedirect).open(Request(url, data, headers), timeout=timeout) as reply:
             status = reply.status
+            if ai:
+                ai_meter.identify(meter, url, getattr(reply, "headers", None))
             raw = reply.read(1 << 20)
             if ai:
                 result = raw.decode("utf8", "replace")
             value = json.loads(raw)
             if ai:
-                meter = ai_meter.usage(value, getattr(reply,"headers",{}))
+                meter.update(ai_meter.usage(value, getattr(reply, "headers", {})))
             if ai and isinstance(value, dict) and value.get("choices"):
                 # Preserve the actual decision even if vendor metadata is very large.
                 try:
@@ -100,7 +102,8 @@ def call(url, secret, body=None, *, timeout=180):
             return value
     except Exception as exc:
         status = getattr(exc, "code", status)
-        if ai and isinstance(exc,HTTPError):
+        if ai and isinstance(exc, HTTPError):
+            ai_meter.identify(meter, url, exc.headers)
             try:
                 result = exc.read(4096).decode("utf8", "replace")
             except Exception:
@@ -130,7 +133,12 @@ def listening(cfg, notify=print):
                           "Authorization":"Bearer " + cfg["token"]})
         with build_opener(NoRedirect).open(request, timeout=8) as reply:
             return json.loads(reply.read(4096))
-    return node_log.session(cfg, send, notify)
+
+    def reconcile(targets):
+        return ai_meter.statement(build_opener(NoRedirect), cfg["ai_key"], targets)
+
+    enabled = cfg.get("ai_key") and ai_meter.is_aiid(cfg.get("ai", "").rstrip("/") + "/chat/completions")
+    return node_log.session(cfg, send, notify, reconcile if enabled else None)
 
 
 class DownloadError(Exception):

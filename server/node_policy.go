@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -65,6 +66,29 @@ func (s strokeSample) valid() bool {
 	return true
 }
 
+// AIID statements are scoped to the workstation's key. Only the matched
+// integer totals and conversion factors leave the workstation.
+type nodeBill struct {
+	Unit, Debit, Refund, Tokens int64
+	Rate                        float64
+	Currency                    string
+}
+
+var aiidID = regexp.MustCompile(`^[0-9]{15,23}[a-zA-Z0-9]{16}$`)
+
+func (b *nodeBill) valid() bool {
+	if b == nil || b.Unit <= 0 || b.Unit > 1e12 || b.Rate <= 0 || b.Rate > 1e8 ||
+		b.Debit < 0 || b.Debit > 1e13 || b.Refund < 0 || b.Refund > b.Debit ||
+		b.Tokens < 0 || b.Tokens > 1e9 || float64(b.Debit-b.Refund)*b.Rate/float64(b.Unit) >= 1e7 {
+		return false
+	}
+	switch b.Currency {
+	case "💎", "CNY", "USD", "EUR":
+		return true
+	}
+	return false
+}
+
 // The archive deliberately excludes prompts, images, free text, paths and order identifiers.
 func storeNodeUsage(tx pgx.Tx, e nodeEvent, at time.Time) error {
 	if e.Kind == "ai" {
@@ -97,6 +121,24 @@ func storeNodeUsage(tx pgx.Tx, e nodeEvent, at time.Time) error {
  SELECT 'pc:'||$1,oid,step,'text',-id,$3,'pc',$4,$5,$6,CASE WHEN $6='' THEN '' ELSE 'response' END,$7,$8,$9,$10
  FROM node_tasks WHERE id=$2 ON CONFLICT(source) DO UPDATE SET token_split=excluded.token_split,engine=excluded.engine
  WHERE order_usage.job=excluded.job AND order_usage.token_split IS NULL AND excluded.token_split IS NOT NULL`, e.ID, e.Task, at, m.Tokens, m.Amount, m.Currency, m.Round, e.Failed, m.engine, m.split)
+		b := e.AIIDBill
+		if err != nil || !aiidID.MatchString(e.AIIDRequest) {
+			return err
+		}
+		if !b.valid() {
+			_, err = tx.Exec(ctx, `UPDATE order_usage SET request_id=$3
+              WHERE source='pc:'||$1 AND job=$2 AND request_id=''`, e.ID, -e.Task, e.AIIDRequest)
+			return err
+		}
+		// Replays replace a statement snapshot. Do not forget refunds when an
+		// older batch arrives or a charge falls out of the provider's window.
+		_, err = tx.Exec(ctx, `UPDATE order_usage SET request_id=$3,
+          amount=($4::bigint::numeric/$5::bigint)*$6::numeric,currency=$7,basis='ledger',
+          tokens=coalesce(tokens,nullif($8::bigint,0)),pc_bill=$9,reconciled_at=now()
+          WHERE source='pc:'||$1 AND job=$2 AND host='pc' AND request_id IN ('',$3)
+          AND NOT EXISTS(SELECT FROM order_usage WHERE host='pc' AND request_id=$3 AND basis='ledger' AND source<>'pc:'||$1)
+          AND (pc_bill IS NULL OR ((pc_bill->>'Debit')::bigint<=$10 AND (pc_bill->>'Refund')::bigint<=$11))`,
+			e.ID, -e.Task, e.AIIDRequest, b.Debit-b.Refund, b.Unit, b.Rate, b.Currency, b.Tokens, b, b.Debit, b.Refund)
 		return err
 	}
 	if e.Kind != "runtime" {
