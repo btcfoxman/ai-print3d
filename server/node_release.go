@@ -14,7 +14,11 @@ import (
 // Only scoped, short-lived grants cross that boundary. No executable is
 // written to or read from an application filesystem.
 func releaseCommand(args []string) error {
-	d := json.NewDecoder(io.LimitReader(os.Stdin, 64<<10))
+	return processRelease(args, os.Stdin)
+}
+
+func processRelease(args []string, input io.Reader) error {
+	d := json.NewDecoder(io.LimitReader(input, 64<<10))
 	for {
 		var v nodeVersion
 		if err := d.Decode(&v); err != nil || !v.valid() {

@@ -19,6 +19,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Validate the production release script and service configuration
+        run: |
+          bash -n deploy/release.sh
+          mkdir "$RUNNER_TEMP/compose"
+          cp docker-compose.prod.yml "$RUNNER_TEMP/compose/"
+          cd "$RUNNER_TEMP/compose"
+          touch .env
+          REGISTRY_IMAGE=fixture IMAGE_TAG=fixture POSTGRES_PASSWORD=fixture docker compose -f docker-compose.prod.yml config --quiet
       - uses: actions/setup-go@v6
         with:
           go-version-file: server/go.mod

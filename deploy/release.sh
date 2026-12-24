@@ -51,8 +51,8 @@ import_releases(){
   # The binaries must already be verified in S3C before changing the API.
   if [ -d runtime/node-versions ] && grep -q 'NODE_RELEASE_CLOUD' "$COMPOSE_FILE"; then
     local metadata=(runtime/node-versions/1.0.*.json)
-    if [ -f "`{metadata[0]}" ]; then
-      cat "`{metadata[@]}" | compose run --rm --no-deps -T migrate node-import || return 1
+    if [ -f "${metadata[0]}" ]; then
+      cat "${metadata[@]}" | compose run --rm --no-deps -T migrate node-import || return 1
     fi
   fi
 }

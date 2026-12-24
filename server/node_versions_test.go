@@ -86,7 +86,8 @@ func TestNodePolicyAndDownloads(t *testing.T) {
 			t.Fatal(i, err)
 		}
 		if i == 12 {
-			if err = registerRelease(v); err != nil {
+			batch, _ := json.Marshal(v)
+			if err = processRelease([]string{"node-import"}, bytes.NewReader(append(batch, batch...))); err != nil {
 				t.Fatal("not idempotent", err)
 			}
 		}
