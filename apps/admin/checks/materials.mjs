@@ -161,6 +161,7 @@ try {
             assert.equal(body.instruction, "修补孔洞");
             assert.deepEqual(body.refs, ["preview", "mono"]);
             assert.equal(body.continuing, false);
+            assert.equal(body.inspection, "refine");
             details.tasks.unshift({
               id: 91,
               state: "queued",
@@ -203,6 +204,29 @@ try {
               id: 92,
               state: "done",
               result: key,
+              inspection: "refine",
+              report: {
+                limit: 1,
+                dimensions: [124, 101, 135],
+                solid: true,
+                watertight: true,
+                bodies: 1,
+                opened: 0,
+                nonmanifold: 0,
+                crossings: 0,
+                flat: true,
+                contact: 5400,
+                overhang: 12.7,
+                minimum: 0.68,
+                percent: 0.18,
+                thin: 108,
+                valid: 60000,
+                samples: 60000,
+                blocked: false,
+                markers: [[0, 0, 0, 0.68]],
+                changed: 342,
+                before: 0.36,
+              },
               message: "底座已加大，请审核 124×101×12 mm（不含凸字）",
             });
             details.slice = null;
@@ -565,7 +589,24 @@ try {
       assert.equal(await dlg.locator("#mat-refine .warning").count(), 0);
       await dlg.locator("#mat-refine .pc-success").first().waitFor();
       await dlg.getByLabel("继续精修当前成果，保留底座").check();
+      await dlg
+        .locator("#mat-refine")
+        .getByText("0.18%", { exact: true })
+        .first()
+        .waitFor();
+      await dlg.getByText("仅检测当前模型").waitFor();
       await page.screenshot({ path: dir + "/pc-success-" + width + ".png" });
+      await dlg
+        .locator("#mat-refine .mat-pair > div:last-child")
+        .getByText("查看 STL")
+        .first()
+        .click();
+      const toggle = dlg.getByRole("button", { name: /薄壁标记/ }).first();
+      await toggle.click();
+      assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+      await dlg.getByText("定位最薄点").first().click();
+      await dlg.getByText("悬垂面 · 蓝色").first().click();
+      await page.screenshot({ path: dir + "/inspection-" + width + ".png" });
       await perform("精修审核通过");
       await upload("slice", "print.gcode");
       await perform("切片审核通过");

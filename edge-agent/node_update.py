@@ -127,7 +127,9 @@ def redirect():
     try:
         meta = json.loads((home() / "versions/active.json").read_text("utf-8"))
         target = verify(meta)
-        if meta["version"] != VERSION and valid(target, meta):
+        # A manually downloaded newer EXE must not redirect to a stale cached build.
+        # The claim loop still enforces an explicit server rollback before work.
+        if (VERSION=="dev" or int(meta["version"].split(".")[-1])>int(VERSION.split(".")[-1])) and valid(target, meta):
             launch(target, [])
             return True
     except Exception:

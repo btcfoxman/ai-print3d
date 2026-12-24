@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS node_tasks(
 -- NULL means automatic pedestal recognition. Preserve measurements on legacy jobs.
 ALTER TABLE node_tasks ALTER COLUMN cut DROP NOT NULL;
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS vision_refs jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS inspection text NOT NULL DEFAULT '';
+ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS print_report jsonb;
+ALTER TABLE workshop ADD COLUMN IF NOT EXISTS inspection boolean NOT NULL DEFAULT false;
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS continue_refine boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS vision boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS node_uploads(

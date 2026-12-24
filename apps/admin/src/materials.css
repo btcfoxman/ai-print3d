@@ -618,3 +618,98 @@ dialog.mat-modal {
   font-size: 13px;
   line-height: 1.55;
 }
+
+.print-report {
+  margin: 10px 0;
+  border: 1px solid #cde6df;
+  background: #fff;
+  border-radius: 8px;
+  color: #243649;
+  overflow: hidden;
+  font-size: 13px;
+}
+.inspection-heading,
+.wall-reading,
+.inspection-view {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 12px;
+}
+.inspection-heading {
+  background: #e7f7f3;
+  color: #16685d;
+}
+.print-report.rejected .inspection-heading {
+  background: #fff1ee;
+  color: #a53324;
+}
+.print-report.rejected {
+  border-color: #f4d4cc;
+}
+.inspection-heading small,
+.wall-reading small {
+  margin-left: auto;
+  color: inherit;
+}
+.wall-reading {
+  padding-bottom: 0;
+}
+.wall-reading strong {
+  font-size: 18px;
+  color: #146d63;
+  font-variant-numeric: tabular-nums;
+}
+.print-report dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 10px;
+  margin: 10px 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.print-report dt,
+.print-report > small,
+.print-report details {
+  color: var(--muted);
+  font-size: 12px;
+}
+.print-report dd {
+  margin: 4px 0 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.print-report > small,
+.print-report > p,
+.print-report details {
+  display: block;
+  margin: 8px 12px;
+  line-height: 1.55;
+}
+.print-report details summary {
+  color: #34635f;
+  font-size: 12px;
+}
+.inspection-view {
+  color: #fff;
+  font-size: 12px;
+  padding-inline: 0;
+}
+.inspection-view button {
+  background: #475664;
+  color: white;
+  min-height: 28px;
+  padding: 4px 8px;
+}
+.inspection-view button[aria-pressed="true"] {
+  background: #ffe6b9;
+  color: #814400;
+}
+@media (max-width: 540px) {
+  .inspection-heading small,
+  .wall-reading small {
+    width: 100%;
+    margin: 0;
+  }
+}

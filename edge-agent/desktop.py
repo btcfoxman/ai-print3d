@@ -1,5 +1,6 @@
 """Print3D desktop node. Configuration and local checks never claim a job."""
 import json
+import hashlib
 import os
 from pathlib import Path
 from queue import SimpleQueue
@@ -121,11 +122,22 @@ class Desktop:
                 choose = ttk.Button(panel, text="选择文件", command=lambda k=key: self.choose(k))
                 choose.grid(row=i, column=2, padx=(8, 0), pady=gap)
                 self.controls.append(choose)
+        self.profiles = {k:v for k,v in defaults.items() if k.startswith("wall_profile_")}
+        self.wall = tk.StringVar(value=defaults.get("wall_mm","1"))
+        self.profile = self.profile_key()
+        self.wall.set(self.profiles.get(self.profile,self.wall.get()))
+        ttk.Label(panel,text="薄壁阈值 (mm)").grid(row=10,column=0,sticky="w",pady=5)
+        wall = ttk.Entry(panel,textvariable=self.wall,width=10)
+        wall.grid(row=10,column=1,sticky="w")
+        self.controls.append(wall)
+        ttk.Label(panel,text="按打印机、喷嘴和耗材预设保存").grid(row=10,column=2,sticky="e")
+        for key in ("machine","filament"):
+            self.fields[key].trace_add("write", self.switch_profile)
         self.status = tk.StringVar(value=notice)
         ttk.Label(panel, textvariable=self.status, wraplength=565, foreground="#006963").grid(
-            row=10, columnspan=3, sticky="w", pady=(16, 8))
+            row=11, columnspan=3, sticky="w", pady=(16, 8))
         toolbar = ttk.Frame(panel)
-        toolbar.grid(row=11, columnspan=3, sticky="ew")
+        toolbar.grid(row=12, columnspan=3, sticky="ew")
         for label, callback in (("检查配置", self.check), ("保存配置", self.save)):
             b = ttk.Button(toolbar, text=label, command=callback)
             b.pack(side="left", padx=(0, 6))
@@ -149,13 +161,38 @@ class Desktop:
         except ValueError as exc:
             self.status.set(str(exc))
 
+    def profile_key(self):
+        values=[]
+        for k in ("machine","filament"):
+            path=self.fields[k].get().strip()
+            values.append(os.path.normcase(path))
+            try:
+                obj=json.loads(Path(path).read_text("utf-8-sig"))
+                values.extend([obj.get("name"),obj.get("nozzle_diameter")])
+            except (OSError,ValueError,AttributeError):
+                pass
+        return "wall_profile_"+hashlib.sha256(json.dumps(values).encode()).hexdigest()[:24]
+
+    def switch_profile(self, *_):
+        key=self.profile_key()
+        if key != self.profile:
+            if self.wall.get().strip():
+                self.profiles[self.profile]=self.wall.get().strip()
+            self.profile=key
+            self.wall.set(self.profiles.get(key,"1"))
+
     def populate(self, cfg):
         for key, field in self.fields.items():
             field.set(cfg.get(key, ""))
+        self.profiles = {k:v for k,v in cfg.items() if k.startswith("wall_profile_")}
+        self.profile=self.profile_key()
+        self.wall.set(self.profiles.get(self.profile,cfg.get("wall_mm","1")))
         self.status.set("已导入。请核对站点和 AI 地址，再保存配置。")
 
     def values(self):
-        return {k: v.get().strip() for k, v in self.fields.items()}
+        cfg={k: v.get().strip() for k, v in self.fields.items()}
+        wall=self.wall.get().strip() or "1"
+        return dict(cfg, **self.profiles, wall_mm=wall) | {self.profile:wall}
 
     def check(self):
         errors = pc.issues(self.values())
@@ -240,6 +277,12 @@ def self_test(root):
         cfg.update(site="http://127.0.0.1:1", token="a" * 64, model="fixture")
         cfg.update({k: str(pc.ROOT / "node.example.json") for k in pc.FILES})
         ui.populate(cfg)
+        ui.wall.set("1.25")
+        ui.fields["filament"].set("other.json")
+        assert ui.wall.get()=="1"
+        ui.fields["filament"].set(cfg["filament"])
+        assert ui.wall.get()=="1.25"
+        cfg=ui.values()
         assert ui.check() and ui.save() and pc.config(config) == cfg
         journal = node_log.Journal(cfg, work / "test.sqlite3")
         try:
@@ -255,6 +298,8 @@ def self_test(root):
         pc.refine(mesh, up, dict(engraving="星光 A", people=1),
                   dict(weld_digits=7, smooth_passes=0, pedestal="absent"), target)
         assert target.stat().st_size > 84
+        stats=pc.print_check.inspect_file(target,1,count=2000)
+        assert not stats["blocked"] and stats["crossings"]==0
         from surface import Camera
         from portrait import messages
         model, _ = pc.load_model(target)

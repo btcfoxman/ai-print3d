@@ -21,6 +21,7 @@ import trimesh as tm
 import node_log
 import node_update
 import portrait
+import print_check
 from node_log import record
 from pedestal import measure, accepted_cut, UncertainBase
 from prepare import load_model, prepare, PRODUCTS
@@ -53,6 +54,7 @@ def call(url, secret, body=None, *, timeout=180):
     if url.endswith("/api/v1/node/claim"):
         headers.update(node_update.identity())
         headers["X-Print3D-Direct-Output"] = "1"
+        headers["X-Print3D-Inspection"] = "1"
         headers["X-Print3D-Vision"] = "1"
         headers["X-Print3D-Auto-Base"] = "1"
         headers["X-Print3D-External-Input"] = "1"
@@ -344,7 +346,7 @@ def read_reference(route, token, role):
             time.sleep(2**attempt)
 
 
-def visual_edit(cfg, task, route, report, mesh):
+def visual_edit(cfg, task, route, report, mesh, reviewers=None):
     report("正在读取本次授权的参考图")
     refs = [(portrait.ROLES[role],read_reference(route,cfg["token"],role)) for role in task["refs"]]
 
@@ -365,6 +367,19 @@ def visual_edit(cfg, task, route, report, mesh):
             except (ValueError,KeyError,IndexError,TypeError,AttributeError) as exc:
                 raise portrait.Review("视觉分析结果无效，请检查节点 AI 的多图与 JSON 能力") from exc
 
+    if reviewers is not None:
+        def verify_wall(before, after):
+            report("AI 正在复核局部加厚前后的外观")
+            images = list(refs)
+            for yaw in (0, -45, 45, 180):
+                cam = portrait.Camera.overview(before, yaw)
+                images.extend([(f"Before {yaw}",cam.render(before)[0]),(f"After {yaw}",cam.render(after)[0])])
+            reply = ask(portrait.messages(
+                "Compare paired views before and after local print reinforcement. Accept only if faces, "
+                "expressions, details, proportions and base remain intact. Reply with decision accept "
+                "or review and a Chinese reason.", {"instruction":task["instruction"]},images))
+            return isinstance(reply,dict) and reply.get("decision")=="accept" and bool(reply.get("reason"))
+        reviewers.append(verify_wall)
     return portrait.repair(mesh,task,refs,ask,report)
 
 
@@ -401,16 +416,43 @@ def refine(mesh, up, task, plan, target, edit_face=None):
                        "成品 " + "×".join(map(str, result.extents.round(2))) + " mm", str(len(result.faces)) + " 面", "单体闭合"]) + (" · "+changes if changes else "")
 
 
-def slice_model(cfg, mesh, up, plan, target):
+def publish_inspection(cfg, route, task, stats):
+    payload = {"revision":task["revision"],"report":stats}
+    record("runtime","打印适应性检测",result={k:v for k,v in stats.items() if k!="markers"})
+    for attempt in range(3):
+        try:
+            call(route+"inspection",cfg["token"],payload,timeout=25)
+            return
+        except NETWORK_ERRORS as exc:
+            if not transient_error(exc) or attempt==2:
+                raise
+            time.sleep(2**attempt)
+
+
+class InspectionStopped(Exception):
+    """The server already accepted the terminal diagnostic report."""
+
+
+def print_review(path, cfg, task, route, report, reviewers):
+    stats = print_check.inspect_file(path,print_check.threshold(cfg),report,
+                     repair=task["inspection"]=="refine",review=reviewers[0] if reviewers else None)
+    publish_inspection(cfg,route,task,stats)
+    if stats["blocked"]:
+        raise InspectionStopped()
+    return f"薄壁 {stats['percent']:g}%（<{stats['limit']:g} mm）"
+
+
+def slice_model(cfg, mesh, up, plan, target, checked=False):
     if up == "y":
         mesh.apply_transform(tm.transformations.rotation_matrix(1.5707963267948966, [1, 0, 0]))
         # GLB uses metres, our STL work files use millimetres.
         mesh.apply_scale(1000)
-    if not mesh.is_volume or mesh.body_count != 1 or max(mesh.extents[:2]) > 230:
+    if not checked and (not mesh.is_volume or mesh.body_count != 1 or max(mesh.extents[:2]) > 230):
         raise ValueError("inspect dimensions and mesh")
     work = target.parent
     model = work / "print.stl"
-    mesh.export(model)
+    if not checked:
+        mesh.export(model)
     machine, process, filament = [Path(cfg[k]).resolve(strict=True) for k in ("machine", "process", "filament")]
     settings = json.loads(process.read_text("utf-8-sig"))
     settings.update({k: str(v) for k, v in plan.items()})
@@ -641,8 +683,27 @@ def run_task(cfg, task, notify=None):
             mesh, up = load_model(source)
             visual = step=="refine" and bool(task.get("refs"))
             continuing = task.get("continuing",False)
+            reviewers=[]
             def edit_face(model):
-                return visual_edit(cfg,task,route,report,model)
+                return visual_edit(cfg,task,route,report,model,reviewers)
+            def inspect(path):
+                return print_review(path,cfg,task,route,report,reviewers)
+            if task.get("inspection")=="check":
+                failure = "打印适应性检测失败"
+                if up=="y":
+                    source=work/"check.stl"
+                    print_check.orient(mesh,up).export(source)
+                del mesh
+                stats=print_check.inspect_file(source,print_check.threshold(cfg),report)
+                publish_inspection(cfg,route,task,stats)
+                return not stats["blocked"]
+            if task.get("inspection")=="slice":
+                failure = "切片前打印适应性检测失败"
+                print_check.orient(mesh,up)
+                up="z"
+                model = work/"print.stl"
+                mesh.export(model)
+                inspect(model)
             evidence = None
             if step == "refine" and not continuing and task.get("cut") is None:
                 failure = "底座识别失败，请检查模型网格"
@@ -683,13 +744,17 @@ def run_task(cfg, task, notify=None):
                     mesh.export(target)
                 else:
                     status = refine(mesh, up, task, plan, target, edit_face if visual else None)
+                if task.get("inspection")=="refine":
+                    del mesh
+                    failure = "打印适应性检测或报告同步失败，未替换原件"
+                    status += " · "+inspect(target)
             else:
                 failure = "切片失败，请核对网格、尺寸、Studio 路径和完整预设"
                 target = work / "plate.gcode.3mf"
                 height = mesh.extents[1] * 1000 if up == "y" else mesh.extents[2]
                 if abs(height - PRODUCTS[task["people"]]["height"]) > 0.5:
                     raise ValueError("height mismatch")
-                status = slice_model(cfg, mesh, up, plan, target)
+                status = slice_model(cfg, mesh, up, plan, target, checked=task.get("inspection")=="slice")
             failure = "生成的生产文件为空或超过 256 MiB"
             size = target.stat().st_size
             if not 0 < size <= LIMIT:
@@ -708,6 +773,10 @@ def run_task(cfg, task, notify=None):
                     except OSError:
                         failure += " · 本地暂存失败，请检查磁盘"
                 raise
+    except InspectionStopped:
+        if notify:
+            notify("打印适应性未通过，请查看检测报告")
+        return False
     except portrait.Review as exc:
         report(str(exc)+" · 已停止，原件保留",True)
         return False
@@ -758,6 +827,10 @@ def issues(cfg):
         errors.append("请在管理端「系统配置 → PC 节点」复制 64 位节点令牌")
     if not isinstance(cfg.get("model"), str) or not cfg["model"].strip():
         errors.append("请填写本机 AI 服务提供的模型名")
+    try:
+        print_check.threshold(cfg)
+    except (TypeError,ValueError):
+        errors.append("薄壁阈值需为 0.2 至 3 mm")
     for k, label in FILES.items():
         if not isinstance(cfg.get(k), str) or not Path(cfg[k]).is_file():
             errors.append("找不到" + label + "（" + k + "），请重新选择文件")

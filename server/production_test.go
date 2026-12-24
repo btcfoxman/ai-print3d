@@ -103,6 +103,9 @@ func TestReplaceProductionOutputs(t *testing.T) {
 		if url == "claim" && b != nil {
 			r.Header.Set("X-Print3D-Auto-Base", "1")
 			r.Header.Set("X-Print3D-External-Input", "1")
+			if string(b) == "inspect" {
+				r.Header.Set("X-Print3D-Inspection", "1")
+			}
 			if string(b) == "vision" {
 				r.Header.Set("X-Print3D-Vision", "1")
 			}
@@ -183,6 +186,42 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	node("POST", result, fixtureGLB(), 409)
 	fine := field(get(), "refined")
 	exec("UPDATE media SET backend='s3',bucket='assets',object_key='ai-print3d/models/'||key WHERE key IN ($1,$2)", fine, white)
+	for _, blocked := range []bool{true, false} {
+		raw, _ := json.Marshal(M{"revision": get()["revision"], "inspection": "check"})
+		post(root+"/node/refine", raw, true, 200)
+		if len(bytes.TrimSpace(node("POST", "claim", []byte("{}"), 200))) != 2 {
+			t.Fatal("legacy worker claimed inspection")
+		}
+		var diagnostic M
+		json.Unmarshal(node("POST", "claim", []byte("inspect"), 200), &diagnostic)
+		if diagnostic["source"] != fine || diagnostic["inspection"] != "check" {
+			t.Fatal("wrong inspection input", diagnostic)
+		}
+		path := fmt.Sprintf("tasks/%.0f/", diagnostic["id"])
+		node("POST", path+"part", []byte("{}"), 409)
+		p := M{"limit": 1, "dimensions": []int{80, 70, 120}, "watertight": true, "flat": true, "solid": true, "bodies": 1, "crossings": 0, "contact": 100, "samples": 60000, "valid": 60000, "thin": 108, "percent": .18, "minimum": .68, "markers": [][]float64{{0, 0, 24, .68}}, "blocked": false}
+		report := func(code int) {
+			raw, _ := json.Marshal(M{"revision": diagnostic["revision"], "report": p})
+			node("POST", path+"inspection", raw, code)
+		}
+		state := "done"
+		if blocked {
+			p["nonmanifold"] = 1
+			report(400)
+			p["blocked"] = true
+			state = "failed"
+		}
+		report(200)
+		report(200)
+		check("refine_review", model, fine)
+		task := get()["tasks"].([]any)[0].(map[string]any)
+		if task["state"] != state || task["source"] != fine || task["report"].(map[string]any)["percent"] != .18 {
+			t.Fatal("inspection missing", task)
+		}
+		if blocked {
+			action("approve-refine", 409)
+		}
+	}
 	visual := func(roles []string, code int) {
 		raw, _ := json.Marshal(M{"revision": get()["revision"], "refs": roles, "continuing": true})
 		post(root+"/node/refine", raw, true, code)

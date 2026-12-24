@@ -28,7 +28,30 @@ export interface Job {
   style: string | null;
   engraving: string | null;
 }
+export interface PrintReport {
+  limit: number;
+  dimensions: number[];
+  watertight: boolean;
+  solid: boolean;
+  opened: number;
+  nonmanifold: number;
+  bodies: number;
+  crossings: number | null;
+  flat: boolean;
+  contact: number;
+  overhang: number;
+  blocked: boolean;
+  samples: number;
+  valid: number;
+  thin: number;
+  minimum: number | null;
+  percent: number | null;
+  markers: number[][];
+  changed: number;
+  before?: number;
+}
 export interface History {
+  inspectionReady?: boolean;
   nodeConfigured?: boolean;
   vision?: boolean;
   original?: string | null;
@@ -43,6 +66,9 @@ export interface History {
     cut: number | null;
     refs?: string[];
     continuing?: boolean;
+    inspection?: "refine" | "check" | "slice" | "";
+    report?: PrintReport;
+    source?: string;
     updated: string;
     result: string;
     revision: number;
@@ -76,6 +102,7 @@ export type Item = {
   file?: Material;
   value?: string;
   composed?: boolean;
+  report?: PrintReport;
 };
 export type Row = { title?: string; job?: Job; input: Item[]; output: Item[] };
 export const sides: Record<string, string> = {
@@ -172,7 +199,15 @@ export function materialFlow(d: History) {
   }
   function pick(key: string | null, label?: string, composed = false): Item[] {
     const f = key && files.get(key);
-    return f ? [{ file: f, label: label || name(f), composed }] : [];
+    const report =
+      f && f.kind === "refine"
+        ? d.tasks?.find(
+            (t) =>
+              t.report &&
+              (t.inspection === "refine" ? t.result === key : t.source === key),
+          )?.report
+        : undefined;
+    return f ? [{ file: f, label: label || name(f), composed, report }] : [];
   }
   const gallery = (list: Material[]) => list.flatMap((f) => pick(f.key));
   const log = (...actions: string[]) =>

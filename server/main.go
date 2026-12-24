@@ -572,6 +572,9 @@ func change(w http.ResponseWriter, r *http.Request) {
 		case (a == "approve-refine" || a == "approve-slice" || a == "approve" || a == "print" || a == "finish" || a == "clear" || a == "reprint" || a == "bind-qr" || a == "ship") && (b.Revision == nil || *b.Revision != revision || alreadyWorking(tx, id)):
 			fail(w, 409, "生产版本已变化，请刷新订单后重新核对")
 			return
+		case (a == "approve-refine" || a == "approve-slice" || a == "print") && inspectionBlocked(tx, id):
+			fail(w, 409, "当前精修模型未通过打印检测，请先修复并重新检测")
+			return
 		case a == "approve" && stage == "review":
 			next = "refining"
 			var current bool

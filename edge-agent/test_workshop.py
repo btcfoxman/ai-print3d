@@ -81,7 +81,7 @@ class WorkshopTest(unittest.TestCase):
             cfg = dict(site="https://example.org", token="node", ai="https://example.net/v1",
                        model="fixture", ai_key="local", studio=profile, machine=profile, process=profile, filament=profile)
             source = tm.creation.cylinder(radius=6, height=100).export(file_type="stl")
-            task = dict(id=1, source="mesh.stl", people=1, engraving="ABC", step="refine", revision=2, instruction="", cut=None)
+            task = dict(id=1, source="mesh.stl", people=1, engraving="ABC", step="refine", revision=2, instruction="", cut=None,inspection="refine")
             files = []
             def fetch(url, key, output, progress):
                 self.assertTrue(url.endswith("/source"))
@@ -98,6 +98,10 @@ class WorkshopTest(unittest.TestCase):
                         plan["pedestal"] = "absent"
                     return {"choices":[{"message":{"content": pc.json.dumps(plan)}}]}
                 self.assertEqual(key, "node")
+                if url.endswith("/inspection"):
+                    self.assertFalse(body["report"]["blocked"])
+                    self.assertEqual(body["report"]["crossings"],0)
+                    return {"ok":True}
                 if "result?" in url:
                     files.append(body)
                     return {"offset":len(body), "key":"ok"}
@@ -112,7 +116,7 @@ class WorkshopTest(unittest.TestCase):
             with patch.object(pc, "call", api), patch.object(pc, "download_model", fetch), \
                     patch.object(pc.subprocess, "run", studio):
                 self.assertTrue(pc.execute(cfg, task))
-                task.update(id=2, step="slice", revision=4)
+                task.update(id=2, step="slice", revision=4,inspection="slice")
                 self.assertTrue(pc.execute(cfg, task))
                 self.assertEqual(len(files), 2)
                 self.assertTrue(files[-1].startswith(b"PK"))

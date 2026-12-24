@@ -36,6 +36,7 @@ import {
   type Row,
   type Material,
 } from "./material-flow";
+import { InspectionReport } from "./inspection-report";
 import { Status } from "./workspace";
 import "./materials.css";
 
@@ -188,7 +189,11 @@ function Media({
           <small>加载中…</small>
         ) : data.model ? (
           <Suspense fallback="加载查看器…">
-            <ModelPreview file={data.model} glb={key.endsWith(".glb")} />
+            <ModelPreview
+              file={data.model}
+              glb={key.endsWith(".glb")}
+              report={item.report}
+            />
           </Suspense>
         ) : text ? (
           <pre>{data.text || "空文件"}</pre>
@@ -640,9 +645,18 @@ function Timeline({
     data.refined &&
     data.tasks?.some((t) => t.state === "done" && t.result === data.refined);
   const continuing = !!canResume && resume && refs.length > 0;
-  async function dispatch(step: string) {
-    const visual = step === "refine" && refs.length > 0;
-    const instruction = step === "cancel" ? "" : note(step).trim();
+  const blocked =
+    !!data.refined &&
+    !!data.tasks?.find(
+      (t) =>
+        t.report &&
+        (t.inspection === "refine"
+          ? t.result === data.refined
+          : t.source === data.refined),
+    )?.report?.blocked;
+  async function dispatch(step: string, checkOnly = false) {
+    const visual = !checkOnly && step === "refine" && refs.length > 0;
+    const instruction = step === "cancel" || checkOnly ? "" : note(step).trim();
     if (step === "cancel") {
       if (
         !confirm("取消任务？PC 正在执行的操作可能继续，但返回结果将不再接收。")
@@ -651,13 +665,15 @@ function Timeline({
     } else {
       if (
         !confirm(
-          visual
-            ? "确认将" +
+          checkOnly
+            ? "由 PC 检测当前精修模型？仅生成报告，不调用 AI，不改动模型或重置后续工序。"
+            : visual
+              ? "确认将" +
                 refs.map((r) => referenceNames[r]).join("、") +
                 "和模型渲染图发送给 PC 配置的视觉 AI？" +
                 (refs.includes("photo") ? "请确认已获真人照片使用授权。" : "") +
                 "会产生额外调用费用，成果回传后需重新审核并重做后续步骤。"
-            : "确认交给 PC 处理？将调用节点 AI，新文件保存后需重新审核并重做后续步骤。",
+              : "确认交给 PC 处理？将调用节点 AI，新文件保存后需重新审核并重做后续步骤。",
         )
       )
         return;
@@ -667,7 +683,12 @@ function Timeline({
     try {
       await tools.api(
         "admin/orders/" + encodeURIComponent(tools.id) + "/node/" + step,
-        { revision, instruction, ...(visual ? { refs, continuing } : {}) },
+        {
+          revision,
+          instruction,
+          inspection: checkOnly ? "check" : step === "cancel" ? "" : step,
+          ...(visual ? { refs, continuing } : {}),
+        },
       );
       await refresh();
     } catch (e) {
@@ -731,7 +752,11 @@ function Timeline({
     const button = (action: WorkAction, label: string, primary = false) => (
       <button
         type="button"
-        disabled={!!working}
+        disabled={
+          !!working ||
+          (blocked &&
+            ["approve-refine", "approve-slice", "print"].includes(action))
+        }
         className={primary ? "primary" : ""}
         onClick={() => run(action)}
       >
@@ -798,6 +823,11 @@ function Timeline({
         {!refine &&
           stage === "slice_review" &&
           button("approve-slice", "切片审核通过", true)}
+        {refine && existing && data.nodeConfigured && (
+          <button disabled={!!working} onClick={() => dispatch("refine", true)}>
+            仅检测当前模型
+          </button>
+        )}
         {upload(step, existing)}
       </>
     );
@@ -916,6 +946,18 @@ function Timeline({
                   {workButtons(s.key)}
                 </div>
               </div>
+              {s.key === "refine" && blocked && (
+                <p role="alert">
+                  当前模型未通过检测，请重新精修或上传修正文件后再审核。
+                </p>
+              )}
+              {s.key === "refine" &&
+                data.inspectionReady === false &&
+                data.nodeConfigured && (
+                  <p role="status">
+                    等待支持打印检测的 PC 节点连接。新版任务会保留在队列中。
+                  </p>
+                )}
               {s.key === "refine" &&
                 data.refined &&
                 data.tasks
@@ -1064,26 +1106,34 @@ function Timeline({
                                 : "处理中",
                             failed: "失败",
                             cancelled: "已取消",
-                            done: "已回传",
+                            done:
+                              t.inspection === "check" ? "已检测" : "已回传",
                           } as Record<string, string>
                         )[t.state]
                       }{" "}
                       · {time(t.updated)}
-                      {t.result &&
-                      t.result !== data.refined &&
-                      t.result !== data.slice
+                      {(t.inspection === "check" &&
+                        t.source !== data.refined) ||
+                      (t.result &&
+                        t.result !== data.refined &&
+                        t.result !== data.slice)
                         ? " · 历史版本"
                         : ""}
                     </summary>
-                    <p>
-                      {t.instruction || "自动处理"}
-                      {s.key === "refine" &&
-                        (t.continuing
-                          ? " · 沿用精修底座"
-                          : t.cut == null
-                            ? " · 自动识别底座"
-                            : " · 历史指定切除 " + t.cut + "%")}
-                    </p>
+                    {t.inspection !== "check" && (
+                      <p>
+                        {t.instruction || "自动处理"}
+                        {s.key === "refine" &&
+                          (t.continuing
+                            ? " · 沿用精修底座"
+                            : t.cut == null
+                              ? " · 自动识别底座"
+                              : " · 历史指定切除 " + t.cut + "%")}
+                      </p>
+                    )}
+                    {t.report && (
+                      <InspectionReport report={t.report} mode={t.inspection} />
+                    )}
                     {!!t.refs?.length && (
                       <p>
                         视觉参考 ·{" "}

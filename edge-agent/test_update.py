@@ -53,6 +53,12 @@ class UpdateTests(unittest.TestCase):
         update.verify(self.meta).write_bytes(b"broken")
         self.assertFalse(update.redirect())
 
+    def test_manual_upgrade_does_not_relaunch_older_cache(self):
+        self.reply(b"MZfile")
+        self.activate()
+        with patch.object(update,"VERSION","1.0.100000000"):
+            self.assertFalse(update.redirect())
+
     def test_failed_self_test_does_not_activate(self):
         self.reply(b"MZfile")
         self.launch.side_effect = OSError()
