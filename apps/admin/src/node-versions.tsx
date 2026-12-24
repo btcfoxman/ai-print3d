@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Download, RefreshCw, ShieldCheck } from "lucide-react";
 import "./node-versions.css";
+import { external, externalBlob, materialLink } from "./external-media";
 
 type Version = {
   version: string;
@@ -67,7 +68,16 @@ export function NodeVersions({
     wait(v.version);
     fail("");
     try {
-      const blob = await (await api(route + "/" + v.version)).blob();
+      const path = route + "/" + v.version;
+      const link = await materialLink(await api(external(path)));
+      if (!link) throw Error();
+      let blob: Blob;
+      try {
+        blob = await externalBlob(link);
+      } catch {
+        // Some object stores do not expose browser CORS for executable files.
+        blob = await (await api(path)).blob();
+      }
       const bytes = await crypto.subtle.digest(
         "SHA-256",
         await blob.arrayBuffer(),

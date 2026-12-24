@@ -4,6 +4,7 @@ import { io } from "socket.io-client";
 import { Box, Printer } from "lucide-react";
 import "./style.css";
 import { external, saveMaterial } from "./external-media";
+import { S3Config } from "./s3c";
 import { NodeVersions } from "./node-versions";
 import { NodeLogs } from "./node-logs";
 import { OrderMaterials } from "./order-materials";
@@ -560,6 +561,7 @@ function Admin() {
   const [route, navigate] = useState(location.hash);
   const page = currentPage();
   const [, sub = "", ref = ""] = route.split("/");
+  const s3c = sub === "s3c";
   const sales = route === "#sales" || sub === "sales";
   const jobID = (s: string) => (/^\d+$/.test(s) ? Number(s) : 0);
   useEffect(() => {
@@ -604,8 +606,8 @@ function Admin() {
 
   useEffect(() => {
     if (page !== "orders") inspect("");
-    if (page !== "system" || sales) showNodeKey("");
-  }, [page, sales]);
+    if (page !== "system" || sales || s3c) showNodeKey("");
+  }, [page, sales, s3c]);
   const [space, setSpace] = useState<{
     id: string;
     downloads: number;
@@ -675,6 +677,7 @@ function Admin() {
           (path.endsWith("/manual-payment") ||
             path.endsWith("/retry") ||
             path.includes("/node/") ||
+            path === "admin/s3c" ||
             path.includes("/production/") ||
             path.includes("/redo/") ||
             path.startsWith("orders/") ||
@@ -806,9 +809,10 @@ function Admin() {
           </p>
         )}
         {["system", "jobs", "logs", "node-logs"].includes(page) && (
-          <SectionNav page={page} sales={sales} />
+          <SectionNav page={page} sales={sales} s3c={s3c} />
         )}
-        {page === "system" && !sales && (
+        {page === "system" && s3c && <S3Config api={api} />}
+        {page === "system" && !sales && !s3c && (
           <article className="node-pair">
             <div className="node-heading">
               <Printer size={20} />
@@ -825,7 +829,8 @@ function Admin() {
               </small>
             </div>
             <p>
-              从下方下载接单版本，在 Windows 工作站启动。无版本号的旧节点需手动更换一次。
+              从下方下载接单版本，在 Windows
+              工作站启动。无版本号的旧节点需手动更换一次。
               新版在接单前自动更新，打印仍由现场人员启动。
             </p>
             {data.nodeConfigured && (
@@ -868,7 +873,7 @@ function Admin() {
             )}
           </article>
         )}
-        {page === "system" && !sales && <NodeVersions api={api} />}
+        {page === "system" && !sales && !s3c && <NodeVersions api={api} />}
         {page === "settings" && (
           <AIStudio
             api={api}

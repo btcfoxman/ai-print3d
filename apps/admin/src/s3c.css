@@ -1,0 +1,138 @@
+.s3c-card {
+  padding: 20px;
+  max-width: 920px;
+}
+.s3c-title,
+.s3c-card button,
+.s3c-actions,
+.s3c-fields label span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.s3c-title {
+  color: var(--teal);
+}
+.s3c-title h1 {
+  font-size: 17px;
+  margin: 0;
+}
+.s3c-title span {
+  font-size: 12px;
+  background: #e6f6f2;
+  color: #056556;
+  border-radius: 6px;
+  padding: 4px 9px;
+}
+.s3c-card button {
+  font-size: 13px;
+  color: #30435b;
+  border: 1px solid #dce4ed;
+  background: white;
+  padding: 8px 12px;
+}
+.s3c-title button {
+  margin-left: auto;
+}
+.s3c-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 18px 0;
+  background: #f4f7fa;
+  padding: 14px 0;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #566681;
+}
+.s3c-stats div {
+  padding: 0 16px;
+}
+.s3c-stats div + div {
+  border-left: 1px solid #dae3ec;
+}
+.s3c-stats strong {
+  display: block;
+  color: #1b3350;
+  font-size: 21px;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.s3c-card dl {
+  display: grid;
+  grid-template-columns: 111px 1fr;
+  font-size: 14px;
+  gap: 12px;
+}
+.s3c-card dt {
+  color: #607086;
+}
+.s3c-card dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.s3c-card p {
+  font-size: 13px;
+  color: #607086;
+  line-height: 1.65;
+}
+.s3c-card form {
+  border-top: 1px solid #e5eaf0;
+  padding-top: 15px;
+}
+.s3c-fields {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.s3c-fields label {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+}
+.s3c-fields input,
+.s3c-fields select {
+  min-width: 0;
+  width: 100%;
+  font-size: 14px;
+  height: 38px;
+}
+.s3c-actions button:first-child {
+  background: var(--teal);
+  color: white;
+}
+.s3c-card p[role="status"] {
+  color: var(--teal);
+}
+.s3c-card p[role="alert"] {
+  color: #b52a20;
+}
+@media (max-width: 660px) {
+  .s3c-fields {
+    grid-template-columns: 1fr;
+  }
+  .s3c-stats div {
+    padding: 0 8px;
+  }
+  .s3c-card {
+    padding: 14px;
+  }
+  .s3c-card dl {
+    grid-template-columns: 92px 1fr;
+    gap: 10px;
+  }
+  .s3c-title button {
+    padding: 6px 8px;
+  }
+  .section-nav[aria-label="系统配置"] {
+    display: flex;
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .section-nav[aria-label="系统配置"] a {
+    padding: 8px 7px;
+    gap: 4px;
+    font-size: 13px;
+  }
+}

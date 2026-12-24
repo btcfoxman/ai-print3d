@@ -219,6 +219,23 @@ try {
         details.revision++;
         return r.fulfill({ json: {} });
       }
+      if (url.endsWith("/admin/s3c")) {
+        const b =
+          r.request().method() === "POST" ? r.request().postDataJSON() : {};
+        return r.fulfill({
+          json: {
+            endpoint: "https://fixture.example.org",
+            bucket: "assets",
+            prefix: "ai-print3d/",
+            releases: "ai-print3d/node-versions/",
+            objects: 24,
+            pending: 1,
+            versions: 3,
+            configured: true,
+            minutes: b.minutes || 15,
+          },
+        });
+      }
       if (url.endsWith("/admin/node/versions")) {
         const pin =
           r.request().method() === "POST" ? r.request().postDataJSON().pin : "";
@@ -395,6 +412,17 @@ try {
       page.once("dialog", (d) => d.accept());
       await page.getByRole("button", { name: "恢复自动更新" }).click();
       await page.getByText("跟随最新 · v1.0.23").waitFor();
+      await page.getByRole("link", { name: "S3C存储配置" }).click();
+      await page.getByText("ai-print3d/node-versions/").waitFor();
+      await page.getByRole("button", { name: "测试读取权限" }).click();
+      await page.getByText(/读取链接签发成功/).waitFor();
+      await page.getByLabel("节点下载链接有效期").selectOption("30");
+      await page.getByRole("button", { name: "验证并保存" }).click();
+      await page.getByText(/配置已保存/).waitFor();
+      await page.screenshot({
+        path: dir + "/s3c-" + width + ".png",
+        fullPage: true,
+      });
       await page.getByRole("link", { name: "开售管理" }).click();
       await page.getByText(/开售登记 ·/).waitFor();
       await top.getByText("AI任务与日志").click();

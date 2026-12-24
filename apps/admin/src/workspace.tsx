@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   Box,
+  HardDrive,
   ClipboardList,
   Users,
   ListChecks,
@@ -88,11 +89,20 @@ export function Header({
     </header>
   );
 }
-export function SectionNav({ page, sales }: { page: Page; sales: boolean }) {
+export function SectionNav({
+  page,
+  sales,
+  s3c,
+}: {
+  page: Page;
+  sales: boolean;
+  s3c: boolean;
+}) {
   const links =
     page === "system"
       ? ([
-          ["#system", "PC 节点", Printer, !sales],
+          ["#system", "PC 节点", Printer, !sales && !s3c],
+          ["#system/s3c", "S3C存储配置", HardDrive, s3c],
           ["#system/sales", "开售管理", Store, sales],
         ] as const)
       : ([
