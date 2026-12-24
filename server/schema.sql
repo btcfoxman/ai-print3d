@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS node_tasks(
 -- NULL means automatic pedestal recognition. Preserve measurements on legacy jobs.
 ALTER TABLE node_tasks ALTER COLUMN cut DROP NOT NULL;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS external_input boolean NOT NULL DEFAULT false;
+ALTER TABLE workshop ADD COLUMN IF NOT EXISTS pinned_version text NOT NULL DEFAULT '';
+ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS node_version text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS node_installs(
+ version text NOT NULL, device text NOT NULL, seen timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(version,device));
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS auto_base boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS node_pending ON node_tasks(id) WHERE state='queued';
 ALTER TABLE events ADD COLUMN IF NOT EXISTS obsolete boolean NOT NULL DEFAULT false;

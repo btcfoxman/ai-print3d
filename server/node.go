@@ -124,6 +124,9 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 		receiveEvents(w, r)
 		return
 	}
+	if (r.URL.Path == "/node/claim" || r.PathValue("version") != "") && nodeUpgrade(w, r) {
+		return
+	}
 	if r.URL.Path == "/node/claim" {
 		auto := r.Header.Get("X-Print3D-Auto-Base") == "1"
 		direct := r.Header.Get("X-Print3D-External-Input") == "1"
@@ -136,9 +139,9 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 		err := db.QueryRow(ctx, `WITH picked AS (
   SELECT n.id,o.people,o.engraving FROM node_tasks n JOIN orders o ON o.id=n.oid AND o.work_rev=n.revision
   WHERE n.state='queued' AND EXISTS(SELECT FROM media m WHERE m.key=n.source AND m.oid=n.oid AND m.backend='s3') AND ($1 OR n.step<>'refine' OR n.cut IS NOT NULL) ORDER BY n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
-  UPDATE node_tasks n SET state='running',updated=now() FROM picked p WHERE p.id=n.id
+  UPDATE node_tasks n SET state='running',node_version=$2,updated=now() FROM picked p WHERE p.id=n.id
   RETURNING jsonb_build_object('id',n.id,'revision',n.revision,'step',n.step,'source',n.source,
-  'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut)`, auto).Scan(&raw)
+  'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut)`, auto, r.Header.Get("X-Print3D-Version")).Scan(&raw)
 		if err == pgx.ErrNoRows {
 			send(w, M{})
 			return

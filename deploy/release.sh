@@ -8,6 +8,8 @@ trap 'rm -f "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG" || true' EXIT
 exec 9>runtime/deploy.lock
 flock -n 9
 test -s .env
+mkdir -p runtime/node-versions
+chmod 755 runtime/node-versions
 export COMPOSE_FILE="releases/$IMAGE_TAG.yml"
 compose(){ docker compose --project-directory "$PWD" --env-file .env -f "$COMPOSE_FILE" "$@"; }
 compose config --quiet
