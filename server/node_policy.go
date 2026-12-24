@@ -69,8 +69,22 @@ func (s strokeSample) valid() bool {
 func storeNodeUsage(tx pgx.Tx, e nodeEvent, at time.Time) error {
 	if e.Kind == "ai" {
 		m := e.Meter
-		if m.Tokens == nil || m.Amount == nil {
+		{
 			legacy := readMeter([]byte(e.Result))
+			m.engine = legacy.engine
+			if m.engine == "" {
+				var info struct{ Model string }
+				if json.Unmarshal([]byte(e.Request), &info) == nil {
+					m.engine = ref(info.Model, "")
+				}
+			}
+			m.split = legacy.split
+			if m.Counts != nil {
+				m.split = splitTokens(m.Counts, m.Tokens)
+			}
+			if m.split != nil && m.Tokens != nil && *m.Tokens != m.split.total() {
+				m.split = nil
+			}
 			if m.Tokens == nil {
 				m.Tokens = legacy.Tokens
 			}
@@ -79,9 +93,10 @@ func storeNodeUsage(tx pgx.Tx, e nodeEvent, at time.Time) error {
 			}
 		}
 		m.sanitize()
-		_, err := tx.Exec(ctx, `INSERT INTO order_usage(source,oid,step,kind,job,started,host,tokens,amount,currency,basis,round_no,failed)
- SELECT 'pc:'||$1,oid,step,'text',-id,$3,'pc',$4,$5,$6,CASE WHEN $6='' THEN '' ELSE 'response' END,$7,$8
- FROM node_tasks WHERE id=$2 ON CONFLICT DO NOTHING`, e.ID, e.Task, at, m.Tokens, m.Amount, m.Currency, m.Round, e.Failed)
+		_, err := tx.Exec(ctx, `INSERT INTO order_usage(source,oid,step,kind,job,started,host,tokens,amount,currency,basis,round_no,failed,engine,token_split)
+ SELECT 'pc:'||$1,oid,step,'text',-id,$3,'pc',$4,$5,$6,CASE WHEN $6='' THEN '' ELSE 'response' END,$7,$8,$9,$10
+ FROM node_tasks WHERE id=$2 ON CONFLICT(source) DO UPDATE SET token_split=excluded.token_split,engine=excluded.engine
+ WHERE order_usage.job=excluded.job AND order_usage.token_split IS NULL AND excluded.token_split IS NOT NULL`, e.ID, e.Task, at, m.Tokens, m.Amount, m.Currency, m.Round, e.Failed, m.engine, m.split)
 		return err
 	}
 	if e.Kind != "runtime" {

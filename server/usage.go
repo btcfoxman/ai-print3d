@@ -13,6 +13,9 @@ import (
 )
 
 type callMeter struct {
+	Counts                   M
+	split                    *tokenSplit
+	engine                   string
 	Tokens                   *int64
 	Amount                   *float64
 	Currency                 string
@@ -83,6 +86,16 @@ func readMeter(raw []byte) callMeter {
 				break
 			}
 		}
+	}
+	m.engine = ref(field(v, "model"), "")
+	if total := intQuantity(u["total_tokens"]); total > 0 {
+		m.split = splitTokens(u, m.Tokens)
+	} else {
+		m.split = splitTokens(u, nil)
+	}
+	if m.split != nil {
+		n := m.split.total()
+		m.Tokens = &n
 	}
 	nested, _ := v["data"].(M)
 	for _, obj := range []M{u, v, nested} {
@@ -182,10 +195,10 @@ func (a aiRecord) account(c context.Context, id int64, host, method string, ok b
 		if ok && m.completed && m.output == 0 {
 			m.output = 1
 		}
-		_, err = db.Exec(c, `INSERT INTO order_usage(source,oid,step,kind,job,started,host,request_id,remote_hash,tokens,amount,currency,basis,failed,output_count,seconds,credits)
- SELECT 'api:'||a.id,j.oid,j.kind,`+operationKind+`,j.id,a.started,a.host,a.request_id,$2,$3,$4,$5,CASE WHEN $5='' THEN '' ELSE 'response' END,a.failure<>'',$6,$7,$8
+		_, err = db.Exec(c, `INSERT INTO order_usage(source,oid,step,kind,job,started,host,request_id,remote_hash,tokens,amount,currency,basis,failed,output_count,seconds,credits,engine,token_split)
+ SELECT 'api:'||a.id,j.oid,j.kind,`+operationKind+`,j.id,a.started,a.host,a.request_id,$2,$3,$4,$5,CASE WHEN $5='' THEN '' ELSE 'response' END,a.failure<>'',$6,$7,$8,a.model,$9
  FROM ai_calls a JOIN jobs j ON j.id=a.job_id WHERE a.id=$1 AND j.oid IS NOT NULL AND a.operation IN ('图像','白模','建模提交','文本','正面检查','视频')
- ON CONFLICT DO NOTHING`, id, m.remote, m.Tokens, m.Amount, m.Currency, m.output, m.seconds, m.credits)
+ ON CONFLICT DO NOTHING`, id, m.remote, m.Tokens, m.Amount, m.Currency, m.output, m.seconds, m.credits, m.split)
 	} else if strings.HasSuffix(a.operation, "进度") && m.remote != "" && m.completed {
 		_, err = db.Exec(c, `UPDATE order_usage SET output_count=greatest(output_count,$3,1),
  seconds=coalesce(nullif($4,0),seconds),credits=greatest(credits,$5),
@@ -203,13 +216,13 @@ func backfillUsage() error {
 	_, err := db.Exec(ctx, `WITH old AS (
  SELECT a.*,row_number() OVER (PARTITION BY a.job_id,a.operation ORDER BY a.id DESC) AS last FROM ai_calls a
  WHERE method='POST' AND operation IN ('图像','白模','建模提交','文本','正面检查','视频'))
- INSERT INTO order_usage(source,oid,step,kind,job,started,host,request_id,remote_hash,failed,output_count,seconds,credits)
+ INSERT INTO order_usage(source,oid,step,kind,job,started,host,request_id,remote_hash,failed,output_count,seconds,credits,engine)
  SELECT 'api:'||a.id,j.oid,j.kind,`+operationKind+`,j.id,a.started,a.host,a.request_id,
  CASE WHEN a.last=1 AND j.external_id<>'' AND a.operation NOT IN ('文本','正面检查') THEN encode(sha256(convert_to(j.external_id,'UTF8')),'hex') ELSE '' END,
  a.failure<>'',CASE WHEN a.last=1 AND (j.state='done' OR j.model_ready) AND a.operation NOT IN ('文本','正面检查') THEN 1 ELSE 0 END,
  CASE WHEN a.operation='视频' THEN coalesce(substring(a.options FROM '([0-9]{1,5}) s')::integer,0) ELSE 0 END,
- CASE WHEN a.operation='建模提交' AND a.last=1 THEN j.credits ELSE 0 END
- FROM old a JOIN jobs j ON a.job_id=j.id WHERE j.oid IS NOT NULL ON CONFLICT DO NOTHING`)
+ CASE WHEN a.operation='建模提交' AND a.last=1 THEN j.credits ELSE 0 END,a.model
+ FROM old a JOIN jobs j ON a.job_id=j.id WHERE j.oid IS NOT NULL ON CONFLICT(source) DO UPDATE SET engine=excluded.engine WHERE order_usage.engine=''`)
 	if err != nil {
 		return err
 	}
@@ -219,7 +232,7 @@ func backfillUsage() error {
 	}
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `SELECT event_id,task,result,failed,extract(epoch from logged_at)::bigint FROM node_events e
- WHERE kind='ai' AND task IS NOT NULL AND NOT EXISTS(SELECT FROM order_usage WHERE source='pc:'||e.event_id)`)
+ WHERE kind='ai' AND task IS NOT NULL AND NOT EXISTS(SELECT FROM order_usage WHERE source='pc:'||e.event_id AND token_split IS NOT NULL)`)
 	if err != nil {
 		return err
 	}
@@ -242,34 +255,4 @@ func backfillUsage() error {
 		}
 	}
 	return tx.Commit(ctx)
-}
-
-// Manual reconciliation is limited to gaps. A verified provider bill takes
-// precedence if it arrives later. Never write manufacturing costs here.
-func settleUsage(w http.ResponseWriter, r *http.Request) {
-	if !admin(r) {
-		fail(w, 403, "Denied")
-		return
-	}
-	var b struct {
-		ID, Currency string
-		Amount       *float64
-	}
-	if !input(w, r, &b) {
-		return
-	}
-	m := callMeter{Amount: b.Amount, Currency: b.Currency}
-	m.sanitize()
-	if m.Amount == nil || len(b.ID) > 64 {
-		fail(w, 400, "请核对实际金额和币种")
-		return
-	}
-	oid := r.PathValue("id")
-	tag, e := db.Exec(r.Context(), `UPDATE order_usage SET currency=$3,amount=$4,basis='manual' WHERE oid=$1 AND source=$2 AND amount IS NULL`, oid, b.ID, m.Currency, m.Amount)
-	if e != nil || tag.RowsAffected() != 1 {
-		fail(w, 409, "账单已变化，请刷新")
-		return
-	}
-	signal(oid)
-	send(w, M{"ok": true})
 }

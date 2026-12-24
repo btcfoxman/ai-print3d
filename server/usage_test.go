@@ -105,7 +105,7 @@ func TestRefinePolicyAndPrivateArchive(t *testing.T) {
 	now := time.Now().Unix()
 	eid := token(16)
 	b, _ := json.Marshal([]nodeEvent{
-		{ID: eid, Task: task, Kind: "ai", Title: "chat", Ts: now, Result: `{"usage":{"total_tokens":188}}`},
+		{ID: eid, Task: task, Kind: "ai", Title: "chat", Ts: now, Result: `{"model":"vision","usage":{"prompt_tokens":168,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":30,"cache_creation_tokens":10},"total_tokens":188}}`},
 		{ID: token(16), Task: task, Kind: "runtime", Title: "精修轮次", Ts: now, Result: `{"round":1,"decision":"accept","vertices":30,"strokes":[{"crop":1,"feature":"nose","x":450,"y":510,"radius":2,"move":[0,0,0.2],"secret":"private"}]}`},
 		{ID: token(16), Task: task, Kind: "runtime", Title: "选定精修轮次", Ts: now, Result: `{"best":1}`},
 	})
@@ -117,12 +117,35 @@ func TestRefinePolicyAndPrivateArchive(t *testing.T) {
 	if strings.Count(raw, "nose") != 1 || strings.Contains(raw, "private") || strings.Contains(raw, oid) || !strings.Contains(raw, `"selected": true`) {
 		t.Fatal(raw)
 	}
-	cost := `{"id":"pc:` + eid + `","amount":0.3,"currency":"USD"}`
-	route := "/admin/orders/" + oid
-	call(route+"/usage", cost, k, 200)
-	call(route+"/usage", cost, k, 409)
-	m := call(route+"/materials", "", k, 200)
-	if !strings.Contains(m, `"tokens":188`) || !strings.Contains(m, `"basis":"manual"`) {
+	path = "/admin/node/prices"
+	call(path, "", "wrong", 403)
+	call(path, `{"currency":"USD","rates":{"input":-1}}`, k, 400)
+	call(path, `{"currency":"USD","rates":{"input":1,"output":5}}`, k, 200)
+	route := "/admin/orders/" + oid + "/materials"
+	if strings.Contains(call(route, "", k, 200), `"basis":"estimate"`) {
+		t.Fatal("partial estimate")
+	}
+	call(path, `{"model":"vision","currency":"CNY","rates":{"input":2,"output":5,"read":1,"write":10}}`, k, 200)
+	m := call(route, "", k, 200)
+	if !strings.Contains(m, `"tokens":188`) || !strings.Contains(m, `"basis":"estimate"`) || !strings.Contains(m, `"amount":0.000486`) {
 		t.Fatal(m)
+	}
+	if _, err := db.Exec(ctx, "UPDATE order_usage SET amount=0,currency='USD',basis='response'"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(call(route, "", k, 200), "estimate") {
+		t.Fatal("estimate replaced receipt")
+	}
+}
+
+func TestCacheSplits(t *testing.T) {
+	for _, raw := range []string{
+		`{"usage":{"input_tokens":100,"cache_read_input_tokens":20,"cache_creation_input_tokens":5,"output_tokens":10}}`,
+		`{"usage":{"input_tokens":125,"input_tokens_details":{"cached_tokens":20,"cache_creation_tokens":5},"output_tokens":10,"total_tokens":135}}`,
+	} {
+		m := readMeter([]byte(raw))
+		if m.split == nil || m.split.Input != 100 || m.split.Read != 20 || m.split.Write != 5 || *m.Tokens != 135 {
+			t.Fatal("incorrect split", raw)
+		}
 	}
 }

@@ -889,13 +889,7 @@ function Timeline({
             {problem} ×
           </button>
         )}
-        <OrderUsage
-          rows={data.usage || []}
-          id={tools.id}
-          api={tools.api}
-          reload={refresh}
-          steps={flow}
-        />
+        <OrderUsage rows={data.usage || []} steps={flow} />
         <button className="link" onClick={() => jump(current.key)}>
           <LocateFixed size={15} />
           定位当前

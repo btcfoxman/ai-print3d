@@ -54,7 +54,11 @@ const history = {
       kind: "text",
       round: 1,
       tokens: 1100,
-      amount: null,
+      amount: 0.0021,
+      basis: "estimate",
+      currency: "USD",
+      engine: "vision",
+      split: { input: 800, read: 200, write: 50, output: 50 },
       started: created,
     },
   ],
@@ -303,6 +307,18 @@ try {
           },
         });
       }
+      if (url.endsWith("/admin/node/prices")) {
+        const prices =
+          r.request().method() === "POST" ? [r.request().postDataJSON()] : [];
+        if (prices.length)
+          assert.deepEqual(prices[0].rates, {
+            input: 2,
+            output: 5,
+            read: 0.5,
+            write: 3,
+          });
+        return r.fulfill({ json: { models: ["vision"], prices } });
+      }
       if (url.endsWith("/admin/node/policy"))
         return r.fulfill({
           json:
@@ -483,6 +499,17 @@ try {
       await page.getByLabel("Token 限额（0 不限）").fill("13000");
       await page.getByText("保存精修策略").click();
       await page.getByText("已保存，新派发的精修任务生效").waitFor();
+      await page.getByLabel("适用模型").selectOption("vision");
+      for (const [label, v] of [
+        ["输入", 2],
+        ["输出", 5],
+        ["缓存读取", 0.5],
+        ["缓存创建", 3],
+      ])
+        await page.getByLabel(label, { exact: true }).fill(String(v));
+      await page.getByText("保存估耗单价").click();
+      await page.getByText("已更新估耗单价").waitFor();
+      await page.screenshot({ path: dir + "/prices-" + width + ".png" });
       page.once("dialog", (d) => d.accept());
       await page.getByRole("button", { name: "固定版本" }).last().click();
       await page.getByText("已固定 · v1.0.22").waitFor();
@@ -540,7 +567,7 @@ try {
       await dlg.getByText("定位当前").waitFor();
       await dlg.getByText("AI 用量", { exact: true }).click();
       const ledger = page.getByRole("dialog", { name: "订单 AI 用量" });
-      await ledger.getByText("💎 6.58 · 1 笔待核").waitFor();
+      await ledger.getByText("实耗 💎 6.58 · 估耗 USD 0.0021").waitFor();
       await page.screenshot({ path: dir + "/usage-" + width + ".png" });
       await ledger.getByLabel("用量工序").selectOption("refine");
       assert.equal(await ledger.locator("tbody tr").count(), 1);

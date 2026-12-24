@@ -31,9 +31,7 @@ const orderFiles = `WITH files AS (
 const materialQuery = orderFiles + `SELECT jsonb_build_object(
   'stage',o.stage,'revision',o.work_rev,
  'policy',(SELECT jsonb_build_object('rounds',rounds,'tokens',tokens) FROM refine_policy WHERE singleton),
- 'usage',coalesce((SELECT jsonb_agg(jsonb_build_object('id',u.source,'step',u.step,'job',u.job,'kind',u.kind,'tokens',u.tokens,'output',u.output_count,
-    'seconds',u.seconds,'credits',u.credits,'amount',u.amount,'currency',u.currency,'basis',u.basis,'started',u.started,'round',u.round_no,'failed',u.failed) ORDER BY u.started)
-    FROM order_usage u WHERE u.oid=o.id),'[]'),
+ 'usage',coalesce((` + usageRows + `),'[]'),
  'inspectionReady',EXISTS(SELECT FROM workshop WHERE digest<>'' AND inspection),
  'vision',EXISTS(SELECT FROM workshop WHERE digest<>'' AND vision),
  'original',(SELECT key FROM files WHERE kind='photo' AND key=o.snapshot->>'photo' AND o.snapshot->>'preview'=o.preview),

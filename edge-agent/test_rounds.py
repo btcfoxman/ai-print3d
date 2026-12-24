@@ -76,6 +76,19 @@ class TestRounds(unittest.TestCase):
             np.linalg.norm(mesh.vertices - model().vertices, axis=1).max(), 0.71
         )
 
+    def test_cache_meter_preserves_only_counts(self):
+        usage = {
+            "input_tokens": 200,
+            "output_tokens": 80,
+            "cache_read_input_tokens": 100,
+            "cache_creation_input_tokens": 20,
+            "note": "private",
+        }
+        m = ai_meter.usage({"usage": usage}, {})
+        self.assertEqual(m["tokens"], 400)
+        self.assertEqual(m["counts"]["cache_creation_input_tokens"], 20)
+        self.assertNotIn("private", str(m))
+
     def test_limit_is_sent_on_the_wire_and_stops_next_call(self):
         url = "https://example.org/v1/chat/completions"
         task = {"step": "refine", "tokenLimit": 300}

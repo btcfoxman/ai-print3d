@@ -212,3 +212,7 @@ CREATE INDEX IF NOT EXISTS order_usage_history ON order_usage(oid,started);
 CREATE INDEX IF NOT EXISTS order_usage_request ON order_usage(host,request_id);
 CREATE INDEX IF NOT EXISTS order_usage_remote ON order_usage(host,remote_hash);
 CREATE INDEX IF NOT EXISTS order_usage_sync ON order_usage(host,started);
+
+ALTER TABLE order_usage ADD COLUMN IF NOT EXISTS engine text NOT NULL DEFAULT '';
+ALTER TABLE order_usage ADD COLUMN IF NOT EXISTS token_split jsonb;
+CREATE TABLE IF NOT EXISTS usage_prices(model text PRIMARY KEY,currency text NOT NULL,rates jsonb NOT NULL);

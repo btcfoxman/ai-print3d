@@ -18,6 +18,8 @@ export interface Usage {
   job: number;
   kind: "text" | "image" | "video" | "model";
   tokens: number | null;
+  engine?: string;
+  split?: { input: number; output: number; read: number; write: number };
   output: number;
   seconds: number;
   credits: number;
@@ -48,21 +50,22 @@ const verdicts: Record<string, string> = {
 const num = (v: number) =>
   v.toLocaleString("zh-CN", { maximumFractionDigits: 10 });
 const names = { text: "文本", image: "生图", video: "视频", model: "建模" };
-function cost(rows: Usage[]) {
+function cost(rows: Usage[], label = true) {
   const amounts = new Map<string, number>();
   let missing = 0;
   for (const r of rows) {
-    if (r.amount == null) missing++;
-    else
-      amounts.set(
-        r.currency,
-        (amounts.get(r.currency) || 0) + Math.round(r.amount * 1e10),
-      );
+    if (r.amount == null) {
+      missing++;
+      continue;
+    }
+    const key =
+      (label ? (r.basis === "estimate" ? "估耗 " : "实耗 ") : "") + r.currency;
+    amounts.set(key, (amounts.get(key) || 0) + Math.round(r.amount * 1e10));
   }
   return (
     [
-      ...Array.from(amounts, ([c, n]) => c + " " + num(n / 1e10)),
-      ...(missing ? [missing + " 笔待核"] : []),
+      ...Array.from(amounts, ([k, v]) => k + " " + num(v / 1e10)),
+      ...(missing ? [missing + " 笔暂无金额"] : []),
     ].join(" · ") || "无调用"
   );
 }
@@ -95,7 +98,7 @@ function metrics(rows: Usage[]) {
         (credits ? " · " + num(credits) + " 积分" : "") +
         (model.length ? " · " + cost(model) : ""),
     ],
-    ["上游净额", cost(rows)],
+    ["上游", cost(rows)],
   ];
 }
 export function StepUsage({ rows }: { rows: Usage[] }) {
@@ -149,21 +152,12 @@ export function RoundList({
 }
 export function OrderUsage({
   rows,
-  api,
-  id,
-  reload,
   steps,
 }: {
   rows: Usage[];
-  api: API;
-  id: string;
-  reload: () => void;
   steps: { key: string; title: string }[];
 }) {
   const pop = useRef<HTMLDialogElement>(null);
-  const [editing, set] = useState("");
-  const [notice, show] = useState("");
-  const [saving, busy] = useState(false);
   const [filter, select] = useState("");
   const list = rows.filter((r) => !filter || r.step === filter);
   const money = cost(list);
@@ -186,8 +180,6 @@ export function OrderUsage({
             value={filter}
             onChange={(e) => {
               select(e.target.value);
-              set("");
-              show("");
             }}
           >
             <option value="">全部工序</option>
@@ -202,9 +194,7 @@ export function OrderUsage({
           </button>
         </div>
         <div className="usage-total">
-          <span>
-            {list.some((r) => r.amount == null) ? "已知上游净额" : "上游净额"}
-          </span>
+          <span>上游消耗</span>
           <b>{money}</b>
         </div>
         <div className="usage-grid">
@@ -218,9 +208,9 @@ export function OrderUsage({
             ))}
         </div>
         <p>
-          按实际提交计次，含失败和重试，轮询及下载不重复计费。视频按生成秒数统计，缺少时长时取成功任务的预设时长。净额扣除已匹配退款，分币种汇总。未返回的费用与历史缺失记录不计入合计。
+          按实际提交计次，含失败和重试，轮询及下载不重复计费。视频按生成秒数统计，缺少时长时取成功任务的预设时长。实耗已减去匹配退款。上游未返回金额时按当前单价计算估耗，缺少单价或用量时显示“—”。各币种独立汇总。
         </p>
-        {notice && <p role="status">{notice}</p>}
+
         <div className="usage-scroll">
           <table>
             <thead>
@@ -251,6 +241,13 @@ export function OrderUsage({
                         {r.failed ? " · 请求失败" : ""}
                       </span>
                     </small>
+                    {!!r.engine && <small>{r.engine}</small>}
+                    {r.split && (
+                      <small>
+                        输入 {num(r.split.input)} · 输出 {num(r.split.output)} ·
+                        缓存读 {num(r.split.read)} · 创建 {num(r.split.write)}
+                      </small>
+                    )}
                   </td>
                   <td>
                     {new Date(r.started).toLocaleString("zh-CN", {
@@ -267,7 +264,7 @@ export function OrderUsage({
                   <td>
                     {r.kind === "text"
                       ? r.tokens == null
-                        ? "待核"
+                        ? "—"
                         : num(r.tokens) + " Token"
                       : r.kind === "image"
                         ? r.output + " 张"
@@ -277,23 +274,14 @@ export function OrderUsage({
                             ? r.credits + " 积分"
                             : "1 次"}
                   </td>
-                  <td>{r.amount == null ? "待核" : cost([r])}</td>
+                  <td>{r.amount == null ? "—" : cost([r], false)}</td>
                   <td>
-                    {r.basis === "ledger" ? (
-                      "账单"
-                    ) : r.basis === "response" ? (
-                      "响应"
-                    ) : r.basis === "manual" ? (
-                      "已补录"
+                    {r.amount == null ? (
+                      "—"
+                    ) : r.basis === "estimate" ? (
+                      <span className="estimated">估耗</span>
                     ) : (
-                      <button
-                        onClick={() => {
-                          set(r.id);
-                          show("");
-                        }}
-                      >
-                        补录
-                      </button>
+                      <span className="actual">实耗</span>
                     )}
                   </td>
                 </tr>
@@ -302,59 +290,6 @@ export function OrderUsage({
           </table>
           {!list.length && <p>该范围暂无 AI 调用记录</p>}
         </div>
-        {editing && (
-          <form
-            className="usage-edit"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const d = new FormData(e.currentTarget);
-              if (
-                !confirm("按已核实的账单补录此笔净额？仅记录成本，不产生扣款。")
-              )
-                return;
-              busy(true);
-              try {
-                await api("admin/orders/" + encodeURIComponent(id) + "/usage", {
-                  id: editing,
-                  amount: Number(d.get("amount")),
-                  currency: d.get("currency"),
-                });
-                set("");
-                reload();
-                show("已补录实际金额");
-              } catch {
-                show("补录失败，请刷新核对");
-              } finally {
-                busy(false);
-              }
-            }}
-          >
-            <strong>
-              补录净额 · {list.findIndex((r) => r.id === editing) + 1} /{" "}
-              {list.length}
-            </strong>
-            <select name="currency" aria-label="币种">
-              {["💎", "USD", "CNY", "EUR"].map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
-            <input
-              aria-label="实际金额"
-              name="amount"
-              required
-              type="number"
-              min="0"
-              max="9999999"
-              step="0.0000000001"
-            />
-            <button disabled={saving} className="primary">
-              保存净额
-            </button>
-            <button type="button" onClick={() => set("")}>
-              取消
-            </button>
-          </form>
-        )}
       </dialog>
     </>
   );
@@ -456,6 +391,170 @@ export function RefinePolicy({ api }: { api: API }) {
         复核，满意即停，退步则回退。按整次精修累计输入与输出
         Token，达到限额或用量未知时停止追加调用。最后一次响应可能超额。样本仅含结构化操作和评估结果，不含照片或提示词。
       </p>
+      {notice && <span role="status">{notice}</span>}
+    </article>
+  );
+}
+
+type Price = { model: string; currency: string; rates: Record<string, number> };
+type Book = { prices: Price[]; models: string[] };
+const rateFields = [
+  ["input", "输入"],
+  ["output", "输出"],
+  ["read", "缓存读取"],
+  ["write", "缓存创建"],
+  ["image", "图像 / 张"],
+  ["video", "视频 / 秒"],
+  ["model", "3D / 个"],
+];
+export function PriceBook({ api }: { api: API }) {
+  const [data, load] = useState<Book>();
+  const [engine, choose] = useState("");
+  const [notice, show] = useState("");
+  const [saving, busy] = useState(false);
+  const path = "admin/node/prices";
+  useEffect(() => {
+    const c = new AbortController();
+    api(path, undefined, c.signal)
+      .then((r) => r.json())
+      .then(load)
+      .catch(() => {
+        if (!c.signal.aborted) show("读取价格失败");
+      });
+    return () => c.abort();
+  }, [api]);
+  const models = Array.from(
+    new Set([
+      ...(data?.models || []),
+      ...(data?.prices.map((p) => p.model) || []),
+    ]),
+  ).filter(Boolean);
+  const selected = data?.prices.find((p) => p.model === engine);
+  return (
+    <article className="refine-policy rate-card">
+      <h2>
+        <ChartNoAxesCombined size={17} />
+        AI 估耗单价
+      </h2>
+      <p>
+        实耗优先。缺少实耗时按当前单价估耗，模型专用价格优先于通用价格。价格留空表示未配置，填
+        0 表示免费。改价会重新计算历史估耗。
+      </p>
+      {data && (
+        <form
+          key={engine}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const d = new FormData(e.currentTarget);
+            const model =
+              engine === "*" ? String(d.get("newModel")).trim() : engine;
+            if (engine === "*" && !model) {
+              show("请填写模型名");
+              return;
+            }
+            const rates = Object.fromEntries(
+              rateFields
+                .filter(([k]) => d.get(k) !== "")
+                .map(([k]) => [k, Number(d.get(k))]),
+            );
+            if (
+              !Object.keys(rates).length &&
+              !confirm("清除这组估耗单价？历史实耗不变。")
+            )
+              return;
+            busy(true);
+            try {
+              const next: Book = await (
+                await api(path, { model, rates, currency: d.get("currency") })
+              ).json();
+              load(next);
+              choose(next.prices.some((p) => p.model === model) ? model : "");
+              show("已更新估耗单价");
+            } catch {
+              show("保存失败，请检查单价和模型名");
+            } finally {
+              busy(false);
+            }
+          }}
+        >
+          <div className="rate-picker">
+            <label>
+              适用模型
+              <select
+                value={engine}
+                disabled={saving}
+                onChange={(e) => {
+                  choose(e.target.value);
+                  show("");
+                }}
+              >
+                <option value="">通用价格</option>
+                {models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                    {data.prices.some((p) => p.model === m) ? " · 已配置" : ""}
+                  </option>
+                ))}
+                <option value="*">新增模型…</option>
+              </select>
+            </label>
+            {engine === "*" && (
+              <label>
+                模型名
+                <input name="newModel" required maxLength={100} />
+              </label>
+            )}
+            <label>
+              计价单位
+              <select
+                name="currency"
+                defaultValue={selected?.currency || "USD"}
+              >
+                {["USD", "CNY", "EUR", "💎"].map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <fieldset>
+            <legend>每百万 Token</legend>
+            {rateFields.slice(0, 4).map(([key, title]) => (
+              <label key={key}>
+                {title}
+                <input
+                  name={key}
+                  type="number"
+                  min="0"
+                  max="1000000"
+                  step="any"
+                  placeholder="未配置"
+                  defaultValue={selected?.rates[key]}
+                />
+              </label>
+            ))}
+          </fieldset>
+          <fieldset>
+            <legend>按生成结果</legend>
+            {rateFields.slice(4).map(([key, title]) => (
+              <label key={key}>
+                {title}
+                <input
+                  name={key}
+                  type="number"
+                  min="0"
+                  max="1000000"
+                  step="any"
+                  placeholder="未配置"
+                  defaultValue={selected?.rates[key]}
+                />
+              </label>
+            ))}
+          </fieldset>
+          <button disabled={saving} className="primary">
+            保存估耗单价
+          </button>
+        </form>
+      )}
       {notice && <span role="status">{notice}</span>}
     </article>
   );

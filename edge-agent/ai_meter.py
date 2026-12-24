@@ -19,12 +19,43 @@ def usage(value, headers):
     u = value.get("usage")
     if not isinstance(u, dict):
         u = {}
+    # Keep counters separate from the truncated diagnostic message. Do not copy
+    # arbitrary provider metadata or prompts into the long-lived usage ledger.
+    fields = (
+        "total_tokens",
+        "prompt_tokens",
+        "input_tokens",
+        "output_tokens",
+        "completion_tokens",
+        "cached_tokens",
+        "cache_read_input_tokens",
+        "cache_read_tokens",
+        "prompt_cache_hit_tokens",
+        "cache_creation_input_tokens",
+        "cache_creation_tokens",
+        "cache_write_tokens",
+    )
+    counts = {k: u[k] for k in fields if type(u.get(k)) is int and 0 <= u[k] <= 10**9}
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        detail = u.get(key)
+        if isinstance(detail, dict):
+            counts[key] = {
+                k: detail[k]
+                for k in fields
+                if type(detail.get(k)) is int and 0 <= detail[k] <= 10**9
+            }
+    if counts:
+        result["counts"] = counts
     tokens = u.get("total_tokens")
     if type(tokens) is not int:
         a = u.get("prompt_tokens", u.get("input_tokens"))
         b = u.get("completion_tokens", u.get("output_tokens"))
         if type(a) is int and type(b) is int and min(a, b) >= 0:
             tokens = a + b
+            if "prompt_tokens" not in u:
+                tokens += counts.get("cache_read_input_tokens", 0) + counts.get(
+                    "cache_creation_input_tokens", 0
+                )
     if type(tokens) is int and 0 <= tokens <= 10**9:
         result["tokens"] = tokens
     currency = u.get("currency") or value.get("currency")

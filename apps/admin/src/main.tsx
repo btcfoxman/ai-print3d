@@ -5,7 +5,7 @@ import { Box, Printer } from "lucide-react";
 import "./style.css";
 import { external, saveMaterial } from "./external-media";
 import { S3Config } from "./s3c";
-import { RefinePolicy } from "./ai-usage";
+import { RefinePolicy, PriceBook } from "./ai-usage";
 import { NodeVersions } from "./node-versions";
 import { NodeLogs } from "./node-logs";
 import { OrderMaterials } from "./order-materials";
@@ -882,6 +882,7 @@ function Admin() {
         {page === "system" && !sales && !s3c && (
           <>
             <RefinePolicy api={api} />
+            <PriceBook api={api} />
             <NodeVersions api={api} />
           </>
         )}
