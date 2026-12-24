@@ -195,6 +195,13 @@ try {
             details.stage = "review";
           } else if (step === "refine") {
             details.refined = key;
+            details.tasks.unshift({
+              ...details.tasks[0],
+              id: 92,
+              state: "done",
+              result: key,
+              message: "底座已加大，请审核 124×101×12 mm（不含凸字）",
+            });
             details.slice = null;
             details.stage = "refine_review";
           } else {
@@ -212,6 +219,25 @@ try {
         details.revision++;
         return r.fulfill({ json: {} });
       }
+      if (url.endsWith("/admin/node/logs"))
+        return r.fulfill({
+          json: [
+            {
+              seq: 7,
+              task: 91,
+              step: "refine",
+              oid: id,
+              kind: "ai",
+              title: "POST /chat/completions",
+              status: 200,
+              elapsed: 1350,
+              logged_at: created,
+              received_at: created,
+              request: '{"model":"fixture"}',
+              result: '{"pedestal":"remove"}',
+            },
+          ],
+        });
       if (url.endsWith("/orders"))
         return r.fulfill({
           json: {
@@ -346,6 +372,17 @@ try {
       await page.getByRole("table", { name: "AI 任务" }).waitFor();
       await page.getByRole("link", { name: "调用日志", exact: true }).click();
       await page.getByRole("table", { name: "AI 调用日志" }).waitFor();
+      await page.getByRole("link", { name: "PC 节点日志" }).click();
+      await page.getByLabel("日志类型").selectOption("ai");
+      await page.getByRole("link", { name: "精修 #91" }).click();
+      await page.getByRole("link", { name: "清除任务筛选" }).waitFor();
+      await page.getByRole("button", { name: "查看记录 7" }).click();
+      const logDetail = page.getByRole("dialog", { name: "节点日志详情" });
+      await logDetail.getByText(/pedestal/).waitFor();
+      await logDetail.getByText(/fixture/).waitFor();
+      await page.screenshot({ path: dir + "/pc-log-" + width + ".png" });
+      await page.keyboard.press("Escape");
+      await logDetail.waitFor({ state: "hidden" });
       await top.getByText("订单履约").click();
       await page.getByRole("button", { name: "订单步骤", exact: true }).click();
       const dlg = page.getByRole("dialog");
@@ -455,6 +492,8 @@ try {
       await dlg.getByText(/PC #91.*已取消/).waitFor();
       page.off("dialog", dialogue);
       await upload("refine", "fixture.stl");
+      await dlg.locator("#mat-refine").getByRole("status").filter({ hasText: "124×101×12" }).waitFor();
+      await dlg.locator('.node-log-link[href="#node-logs/92"]').waitFor({ state: "attached" });
       await perform("精修审核通过");
       await upload("slice", "print.gcode");
       await perform("切片审核通过");

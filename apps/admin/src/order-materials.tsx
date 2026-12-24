@@ -875,6 +875,19 @@ function Timeline({
                   {workButtons(s.key)}
                 </div>
               </div>
+              {s.key === "refine" &&
+                data.refined &&
+                data.tasks
+                  ?.filter(
+                    (t) =>
+                      t.result === data.refined &&
+                      t.message?.includes("底座已加大"),
+                  )
+                  .map((t) => (
+                    <p key={t.id} className="warning" role="status">
+                      {t.message.slice(t.message.indexOf("底座已加大"))}
+                    </p>
+                  ))}
               {data.nodeConfigured &&
                 !task &&
                 data.model &&
@@ -972,7 +985,18 @@ function Timeline({
                           ? " · 自动识别底座"
                           : " · 历史指定切除 " + t.cut + "%")}
                     </p>
-                    {t.message && <p>{t.message}</p>}
+                    {t.message && (
+                      <p
+                        className={
+                          t.message.includes("底座已加大") ? "warning" : ""
+                        }
+                      >
+                        {t.message}
+                      </p>
+                    )}
+                    <a className="node-log-link" href={"#node-logs/" + t.id}>
+                      查看 PC #{t.id} 日志与 AI 输入输出
+                    </a>
                   </details>
                 ))}
               {!s.rows.length ? (

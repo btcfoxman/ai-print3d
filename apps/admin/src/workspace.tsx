@@ -26,10 +26,10 @@ const pages = [
   ["settings", "AI 设置", SlidersHorizontal],
   ["system", "系统配置", Settings],
 ] as const;
-export type Page = (typeof pages)[number][0] | "logs";
+export type Page = (typeof pages)[number][0] | "logs" | "node-logs";
 export function currentPage(): Page {
   const id = location.hash.slice(1).split("/")[0];
-  if (id === "logs") return "logs";
+  if (id === "logs" || id === "node-logs") return id;
   if (id === "sales") return "system";
   return (
     pages.find(([id]) => id === location.hash.slice(1).split("/")[0])?.[0] ||
@@ -57,7 +57,9 @@ export function Header({
             key={id}
             href={"#" + id}
             aria-current={
-              (page === "logs" ? "jobs" : page) === id ? "page" : undefined
+              (page === "logs" || page === "node-logs" ? "jobs" : page) === id
+                ? "page"
+                : undefined
             }
           >
             <Icon size={16} />
@@ -96,6 +98,7 @@ export function SectionNav({ page, sales }: { page: Page; sales: boolean }) {
       : ([
           ["#jobs", "AI 任务", ListChecks, page === "jobs"],
           ["#logs", "调用日志", ScrollText, page === "logs"],
+          ["#node-logs", "PC 节点日志", Printer, page === "node-logs"],
         ] as const);
   return (
     <nav

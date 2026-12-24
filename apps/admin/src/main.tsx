@@ -4,6 +4,7 @@ import { io } from "socket.io-client";
 import { Box, Printer } from "lucide-react";
 import "./style.css";
 import { external, saveMaterial } from "./external-media";
+import { NodeLogs } from "./node-logs";
 import { OrderMaterials } from "./order-materials";
 import {
   Header,
@@ -803,7 +804,7 @@ function Admin() {
             {msg}
           </p>
         )}
-        {["system", "jobs", "logs"].includes(page) && (
+        {["system", "jobs", "logs", "node-logs"].includes(page) && (
           <SectionNav page={page} sales={sales} />
         )}
         {page === "system" && !sales && (
@@ -811,6 +812,9 @@ function Admin() {
             <div className="node-heading">
               <Printer size={20} />
               <h1>生产 PC 节点</h1>
+              <a href="#node-logs" className="node-log-link">
+                查看节点日志
+              </a>
               <small>
                 {data.nodeConfigured
                   ? data.nodeSeen
@@ -872,6 +876,9 @@ function Admin() {
             provider={<AISettings api={api} refresh={refresh} />}
             model={<ModelSettings api={api} />}
           />
+        )}
+        {page === "node-logs" && (
+          <NodeLogs key={sub} api={api} task={jobID(sub)} />
         )}
         {page === "logs" && <AICalls key={sub} api={api} job={jobID(sub)} />}
         {page === "jobs" && (
