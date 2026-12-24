@@ -1,4 +1,5 @@
 """Print3D desktop node. Configuration and local checks never claim a job."""
+import io
 import json
 import hashlib
 import os
@@ -64,7 +65,19 @@ def poll_tasks(cfg, stop, updates, config):
                     continue
             if task:
                 updates.put("正在执行任务 #" + str(task["id"]))
-                ok = pc.execute(cfg, task, updates.put)
+                refine = task["step"] == "refine" and task.get("inspection") != "check"
+
+                def preview(section, title, pictures):
+                    updates.put(("preview", section, title, pictures))
+
+                if refine:
+                    updates.put(("begin", task["id"]))
+                ok = False
+                try:
+                    ok = pc.execute(cfg, task, updates.put, preview if refine else None)
+                finally:
+                    if refine:
+                        updates.put(("end", ok))
                 updates.put("已回传，待人工审核" if ok else "任务失败，请在订单步骤中查看原因")
             else:
                 updates.put("已连接 · 正在等待任务")
@@ -143,6 +156,11 @@ class Desktop:
             b.pack(side="left", padx=(0, 6))
             self.controls.append(b)
         ttk.Button(toolbar, text="待补传", command=self.open_recovery).pack(side="left", padx=(0, 6))
+        self.gallery = {}
+        self.viewer = None
+        self.preview_timer = None
+        self.preview_button = ttk.Button(toolbar, text="精修预览", command=self.open_preview, state="disabled")
+        self.preview_button.pack(side="left", padx=(0, 6))
         self.toggle = ttk.Button(toolbar, text="启动节点", command=self.switch)
         self.toggle.pack(side="right")
         root.after(250, self.poll)
@@ -239,16 +257,113 @@ class Desktop:
             control.configure(state="disabled")
         Thread(target=serve, args=(self.values(), self.stop, self.updates, self.path), daemon=True).start()
 
+    def clear_preview(self):
+        if self.preview_timer:
+            self.root.after_cancel(self.preview_timer)
+            self.preview_timer = None
+        self.gallery.clear()
+        self.photos = []
+        self.preview_button.configure(state="disabled")
+        if self.viewer:
+            self.viewer.destroy()
+            self.viewer = None
+
+    def open_preview(self):
+        if self.viewer:
+            self.viewer.lift()
+            return
+        window = self.viewer = tk.Toplevel(self.root)
+        window.title(f"精修预览 · PC #{self.preview_id}")
+        window.resizable(False, False)
+        frame = ttk.Frame(window, padding=14)
+        frame.pack()
+        ttk.Label(frame, textvariable=self.preview_status, foreground="#006963").pack(anchor="w")
+        self.picker = ttk.Combobox(frame, state="readonly", width=56)
+        self.picker.pack(fill="x", pady=8)
+        self.picker.bind("<<ComboboxSelected>>", lambda _: self.draw_preview())
+        self.preview_body = ttk.Frame(frame)
+        self.preview_body.pack()
+        self.page = tk.IntVar(value=1)
+        bar = ttk.Frame(frame)
+        bar.pack(fill="x", pady=(8, 0))
+        ttk.Button(bar, text="上一组", command=lambda: self.draw_preview(-1)).pack(side="left")
+        self.counter = ttk.Label(bar)
+        self.counter.pack(side="left", padx=10)
+        ttk.Button(bar, text="下一组", command=lambda: self.draw_preview(1)).pack(side="left")
+        ttk.Label(bar, text="自动复核，无需操作").pack(side="right")
+        def close():
+            window.destroy()
+            self.viewer = None
+            self.photos = []
+        window.protocol("WM_DELETE_WINDOW", close)
+        self.update_picker()
+
+    def update_picker(self):
+        if self.viewer and self.gallery:
+            self.picker.configure(values=[s for s, _ in self.gallery.values()])
+            self.picker.current(len(self.gallery) - 1)
+            self.draw_preview()
+
+    def draw_preview(self, change=0):
+        # Only model renders enter the window. No photos or previews written to disk.
+        section = list(self.gallery)[self.picker.current()]
+        _, pictures = self.gallery[section]
+        columns = 1 if section in ("detail", "evidence") else 2
+        pages = (len(pictures) + columns - 1) // columns
+        page = (self.page.get() - 1 + change) % pages if change else 0
+        self.page.set(page + 1)
+        self.counter.configure(text=f"{page+1} / {pages}")
+        for widget in self.preview_body.winfo_children():
+            widget.destroy()
+        self.photos = []
+        width = min(960, self.root.winfo_screenwidth() - 100) // columns
+        height = min(540, self.root.winfo_screenheight() - 235)
+        for i, (caption, img) in enumerate(pictures[page*columns:(page+1)*columns]):
+            picture = img.copy()
+            picture.thumbnail((width, height))
+            buffer = io.BytesIO()
+            picture.save(buffer, format="PNG")
+            photo = tk.PhotoImage(data=buffer.getvalue(), format="png")
+            self.photos.append(photo)
+            ttk.Label(self.preview_body, text=caption).grid(row=0, column=i, pady=(0, 6))
+            ttk.Label(self.preview_body, image=photo).grid(row=1, column=i, padx=2)
+
+    def preview_event(self, event):
+        if event[0] == "begin":
+            self.clear_preview()
+            self.preview_timer = self.root.after(86400000, self.clear_preview)
+            self.preview_id = event[1]
+            self.preview_status = tk.StringVar(value="处理中 · 仅供查看，以回传结果为准")
+        elif event[0] == "preview":
+            _, section, title, pictures = event
+            self.gallery.pop(section, None)
+            self.gallery[section] = (title, pictures)
+            self.preview_button.configure(state="normal")
+            self.update_picker()
+        elif event[0] == "end":
+            self.preview_status.set("已回传 · 请在管理端审核成品" if event[1] else "本次未确认回传，候选不可用于生产")
+            if "final" in self.gallery:
+                self.gallery["final"] = ("成品 STL · 已回传" if event[1] else "成品 STL · 回传未确认",
+                                         self.gallery["final"][1])
+            self.update_picker()
+
     def poll(self):
         while not self.updates.empty():
             msg = self.updates.get()
             if msg == ("restarted",):
                 self.root.destroy()
                 return
+            if isinstance(msg, tuple):
+                try:
+                    self.preview_event(msg)
+                except (tk.TclError, ValueError, OSError):
+                    self.status.set("本机预览不可用，任务继续执行")
+                continue
             if msg is not None:
                 self.status.set(msg)
                 continue
             self.running = False
+            self.clear_preview()
             if self.stop.is_set():
                 self.status.set("已停止接单")
             self.toggle.configure(text="启动节点", state="normal")
@@ -305,6 +420,15 @@ def self_test(root):
         model, _ = pc.load_model(target)
         img, _ = Camera.overview(model, 0).render(model)
         assert messages("fixture", {}, [("render", img)])[1]["content"][-1]["type"]=="image_url"
+        ui.preview_event(("begin", 123))
+        ui.preview_event(("preview", "overview", "全貌", [("前", img), ("后", img)]))
+        ui.open_preview()
+        assert len(ui.photos) == 2
+        ui.preview_event(("preview", "final", "成品", [("前", img), ("后", img)]))
+        ui.preview_event(("end", True))
+        assert "已回传" in ui.picker.get()
+        ui.clear_preview()
+        assert not ui.gallery and not ui.viewer
         root.destroy()
 
 

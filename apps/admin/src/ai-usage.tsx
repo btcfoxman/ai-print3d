@@ -41,9 +41,10 @@ const verdicts: Record<string, string> = {
   improve: "保留，继续",
   retry: "撤销重试",
   keep: "沿用上轮",
-  review: "待复核",
+  review: "AI 判断不确定，未采用",
+  error: "分析未完成",
   remodel: "建议重建",
-  geometry: "几何拦截",
+  geometry: "几何检查未通过",
   budget: "预算停止",
   duplicate: "重复方案停止",
 };
@@ -134,15 +135,46 @@ export function RoundList({
   rounds,
   best,
   rows,
+  legacyReview,
+  running,
 }: {
   rounds: Round[];
+  legacyReview?: boolean;
+  running?: boolean;
   best?: number;
   rows: Usage[];
 }) {
+  // Older nodes emitted a metered call but no sample on an uncertain decision.
+  const ids = [...new Set([
+    ...rounds.map((r) => r.round),
+    ...rows.filter((r) => r.round > 0).map((r) => r.round),
+  ])].sort((a, b) => a - b);
   return (
     <div className="round-list">
-      {rounds.map((r) => {
-        const calls = rows.filter((v) => v.round === r.round);
+      {ids.map((id) => {
+        const r = rounds.find((item) => item.round === id);
+        const calls = rows.filter((v) => v.round === id);
+        const usage = (
+          <small>
+            {calls.length} 次调用 · {metrics(calls)[0][1]} Token
+          </small>
+        );
+        if (!r) {
+          const last = id === ids[ids.length - 1];
+          return (
+            <div key={id}>
+              <b>第 {id} 轮</b>
+              <span>
+                {last && legacyReview
+                  ? verdicts.review
+                  : last && running
+                    ? "分析中"
+                    : "未记录轮次结果"}
+              </span>
+              {usage}
+            </div>
+          );
+        }
         return (
           <div className={r.round === best ? "chosen" : ""} key={r.round}>
             <b>第 {r.round} 轮</b>
@@ -150,11 +182,12 @@ export function RoundList({
               {verdicts[r.decision]} {r.round === best ? "· 已选用" : ""}
             </span>
             <span>
-              {r.count} 处 · {num(r.vertices)} 个顶点
+              {r.count ? "拟调整 " + r.count + " 处 · " : ""}
+              {r.vertices
+                ? "候选涉及 " + num(r.vertices) + " 个顶点"
+                : "未应用修改"}
             </span>
-            <small>
-              {calls.length} 次调用 · {metrics(calls)[0][1]} Token
-            </small>
+            {usage}
           </div>
         );
       })}
@@ -399,7 +432,7 @@ export function RefinePolicy({ api }: { api: API }) {
       )}
       <p>
         使用视觉参考时，每轮调整后由 AI
-        复核，满意即停，退步则回退。按整次精修累计输入与输出
+        复核，遇到遮挡自动补充斜视图和深度边界，满意即停，退步则回退。按整次精修累计输入与输出
         Token，达到限额或用量未知时停止追加调用。最后一次响应可能超额。样本仅含结构化操作和评估结果，不含照片或提示词。
       </p>
       {notice && <span role="status">{notice}</span>}

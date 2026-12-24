@@ -3,6 +3,8 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import gzip
+import io
 import json
 import math
 import re
@@ -32,13 +34,18 @@ def identify(meter, url, headers):
 def statement(opener, key, targets):
     """Only return exact matches. Never persist the token's statement or other metadata."""
     def read(path):
-        headers = {"User-Agent": "Print3D/1.0"}
+        headers = {"User-Agent": "Print3D/1.0", "Accept-Encoding": "gzip"}
         if path == "log/token":
             headers["Authorization"] = "Bearer " + key
         with opener.open(Request(AIID + "/api/" + path, headers=headers), timeout=6) as reply:
             raw = reply.read((12 << 20) + 1)
             if reply.status != 200 or len(raw) > 12 << 20:
                 raise ValueError("invalid billing response")
+            if reply.headers.get("Content-Encoding") == "gzip":
+                with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+                    raw = stream.read((12 << 20) + 1)
+                if len(raw) > 12 << 20:
+                    raise ValueError("invalid billing response")
             envelope = json.loads(raw)
             if envelope.get("success") is not True:
                 raise ValueError("statement unavailable")

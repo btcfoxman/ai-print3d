@@ -746,6 +746,23 @@ try {
       await page.keyboard.press("Escape");
       await dlg.waitFor({ state: "hidden" });
       details = structuredClone(history);
+      details.tasks = [{
+        id: 92, step: "refine", state: "failed", updated: created,
+        refs: ["mono", "preview"], roundLimit: 10,
+        rounds: [{round: 1, decision: "geometry", count: 10, vertices: 0}],
+        message: "需人工复核 · 请补充掩膜",
+      }];
+      details.usage.push({...details.usage.at(-1), id:"pc:b", round:2, tokens:3179});
+      await page.getByRole("button", { name: "订单步骤", exact: true }).click();
+      const legacy = dlg.locator("#mat-refine .work-history").first();
+      await legacy.getByText("第 2 轮").waitFor();
+      assert.match(await legacy.innerText(), /拟调整 10 处 · 未应用修改/);
+      assert.match(await legacy.innerText(), /AI 判断不确定，未采用/);
+      assert.match(await legacy.innerText(), /3,179 Token/);
+      assert.doesNotMatch(await legacy.innerText(), /请补充掩膜/);
+      await page.keyboard.press("Escape");
+      await dlg.waitFor({ state: "hidden" });
+      details = structuredClone(history);
       details.stage = "model_failed";
       details.jobs = details.jobs.slice(0, 3);
       const grid = details.jobs.at(-1);

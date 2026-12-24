@@ -103,6 +103,20 @@ class TestPortrait(unittest.TestCase):
             sculpt(pair, [([0, -18, 80], 4, [0, 0, 0.3])])
         np.testing.assert_array_equal(pair.vertices, prior)
 
+    def test_depth_edges_and_oblique_views_follow_off_center_person(self):
+        mesh = model().apply_translation([60, 25, 0])
+        cam = Camera(0, 60, 80, 42, 128)
+        image, depth = cam.render(mesh)
+        original = depth.copy()
+        depth[:, 67:71] -= 3
+        overlay = np.asarray(cam.boundaries(image, depth))
+        np.testing.assert_array_equal(overlay[64, 67], [255, 151, 31])
+        self.assertTrue((overlay[64, 40] == image.getpixel((40, 64))).all())
+        for angle in (-48, 28):
+            side = cam.oblique(original, angle)
+            self.assertEqual(side.yaw, angle)
+            self.assertGreater(np.isfinite(side.render(mesh)[1]).sum(), 10000)
+
     def test_depth_selects_nearest_surface_even_if_back_mesh_rendered_last(self):
         mesh = model()
         cam = Camera(0, 0, 80, 42, 128)

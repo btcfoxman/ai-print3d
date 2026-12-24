@@ -53,6 +53,7 @@ class Journal:
         self.secrets = [cfg["token"], cfg.get("ai_key", "")]
         self.lock = Lock()
         self.next_old_check = 0
+        self.bill_state = None
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=2, check_same_thread=False)
         with self.db:
@@ -92,7 +93,20 @@ class Journal:
                           all(e["ts"] < now - 3600 for e in events.values())):
             return False
         # No DB lock while waiting for the upstream service.
-        bills = lookup(set(events))
+        try:
+            bills = lookup(set(events))
+        except Exception as exc:
+            # Never include provider payloads, URLs, IDs or exception text.
+            code = getattr(exc, "code", None)
+            state = f"HTTP {code}" if type(code) is int else type(exc).__name__
+            if state != self.bill_state:
+                self.append("runtime", "AIID 对账", failed=True, result=state)
+                self.bill_state = state
+            raise
+        state = f"近 24 小时匹配 {len(bills)}/{len(events)} 笔"
+        if state != self.bill_state:
+            self.append("runtime", "AIID 对账", result=state)
+            self.bill_state = state
         self.next_old_check = now + 3600
         with self.lock, self.db:
             for rid, bill in bills.items():

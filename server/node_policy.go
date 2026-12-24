@@ -160,7 +160,7 @@ func storeNodeUsage(tx pgx.Tx, e nodeEvent, at time.Time) error {
 		return nil
 	}
 	switch s.Decision {
-	case "accept", "improve", "keep", "retry", "review", "remodel", "geometry", "budget", "duplicate":
+	case "accept", "improve", "keep", "retry", "review", "remodel", "geometry", "budget", "duplicate", "error":
 	default:
 		return nil
 	}

@@ -364,7 +364,7 @@ def read_reference(route, token, role):
             time.sleep(2**attempt)
 
 
-def visual_edit(cfg, task, route, report, mesh, reviewers=None):
+def visual_edit(cfg, task, route, report, mesh, reviewers=None, preview=None):
     report("正在读取本次授权的参考图")
     refs = [(portrait.ROLES[role],read_reference(route,cfg["token"],role)) for role in task["refs"]]
 
@@ -405,7 +405,7 @@ def visual_edit(cfg, task, route, report, mesh, reviewers=None):
                 return False
         reviewers.append(guarded_review)
     try:
-        return portrait.repair(mesh,task,refs,ask,report)
+        return portrait.repair(mesh,task,refs,ask,report,preview)
     finally:
         if ai_meter.active.get():
             ai_meter.active.get().round=0
@@ -665,12 +665,12 @@ def upload_result(route, secret, target, revision, report, summary):
                     time.sleep(2 ** attempt)
 
 
-def execute(cfg, task, notify=None):
+def execute(cfg, task, notify=None, preview=None):
     with node_log.task_scope(task["id"]), ai_meter.scope(task):
         record("runtime","开始精修" if task["step"]=="refine" else "开始切片",
                request={"revision":task.get("revision"),"people":task.get("people")})
         try:
-            ok = run_task(cfg, task, notify)
+            ok = run_task(cfg, task, notify, preview)
         except Exception as exc:
             record("runtime","任务通信异常",result=error_label(exc),failed=True)
             raise
@@ -678,7 +678,7 @@ def execute(cfg, task, notify=None):
         return ok
 
 
-def run_task(cfg, task, notify=None):
+def run_task(cfg, task, notify=None, preview=None):
     route = cfg["site"].rstrip("/") + "/api/v1/node/tasks/" + str(int(task["id"])) + "/"
 
     last_report = None
@@ -713,7 +713,7 @@ def run_task(cfg, task, notify=None):
             continuing = task.get("continuing",False)
             reviewers=[]
             def edit_face(model):
-                return visual_edit(cfg,task,route,report,model,reviewers)
+                return visual_edit(cfg,task,route,report,model,reviewers,preview)
             def inspect(path):
                 return print_review(path,cfg,task,route,report,reviewers)
             if task.get("inspection")=="check":
@@ -776,6 +776,18 @@ def run_task(cfg, task, notify=None):
                     del mesh
                     failure = "打印适应性检测或报告同步失败，未替换原件"
                     status += " · "+inspect(target)
+                if preview:
+                    # Re-read the final STL after any accepted wall reinforcement.
+                    # A display problem must never prevent upload.
+                    report("正在渲染精修成品预览")
+                    try:
+                        result, _ = load_model(target)
+                        views = [(f"{v}°", portrait.Camera.overview(result, v).render(result)[0])
+                                 for v in portrait.DIRECTIONS]
+                        del result
+                        preview("final", "成品 STL · 待回传", views)
+                    except Exception:
+                        record("runtime","成品预览不可用，继续回传")
             else:
                 failure = "切片失败，请核对网格、尺寸、Studio 路径和完整预设"
                 target = work / "plate.gcode.3mf"

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import gaussian_filter, maximum_filter, minimum_filter
 
 
 class Review(Exception):
@@ -46,6 +46,30 @@ class Camera:
             512,
         )
 
+    def oblique(self, depth, offset):
+        # Rotate around the visible face, not the origin of a group model.
+        k = self.size // 3
+        region = depth[k:-k, k:-k]
+        visible = region[np.isfinite(region)]
+        if not visible.size:
+            raise Review("特写中心没有可见表面")
+        anchor = np.array([self.x, -self.z, np.median(visible)]) @ self.basis
+        yaw = self.yaw + offset
+        side = Camera(yaw, 0, self.z, self.width * 1.12, 384)
+        return Camera(yaw, float(anchor @ side.basis[0]), self.z, side.width, side.size)
+
+    def boundaries(self, image, depth):
+        # Depth breaks are exclusion hints only. Connectivity and mesh checks
+        # still run in 3D for every brush, including apparently clear regions.
+        visible = np.isfinite(depth)
+        z = np.where(visible, depth, 0)
+        jumps = maximum_filter(z, 3) - minimum_filter(z, 3)
+        edges = (jumps > max(0.5, 5 * self.width / self.size)) | ~visible
+        overlay = np.array(image.convert("RGB"))
+        overlay[maximum_filter(edges, 5) & visible] = (255, 151, 31)
+        overlay[~visible] = (24, 30, 35)
+        return Image.fromarray(overlay)
+
     def render(self, mesh):
         points = np.asarray(mesh.vertices) @ self.basis.T
         points[:, :2] -= [self.x, -self.z]
@@ -74,7 +98,7 @@ class Camera:
         col, row = (np.array([x, y]) * self.size / 1000).astype(int)
         d = depth[row, col]
         if not np.isfinite(d):
-            raise Review("五官定位落在背景或遮挡边缘，需人工复核")
+            raise Review("五官定位落在背景或遮挡边缘")
         unit = self.width / self.size
         return (
             np.array(
@@ -126,7 +150,7 @@ def sculpt(mesh, strokes):
     vertices = np.asarray(mesh.vertices)
     delta = np.zeros_like(vertices)
     budget = np.zeros(len(vertices))
-    for center, radius, move in strokes:
+    for index, (center, radius, move) in enumerate(strokes, 1):
         magnitude = np.linalg.norm(move)
         if (
             not np.isfinite([*center, radius, *move]).all()
@@ -157,7 +181,7 @@ def sculpt(mesh, strokes):
             remaining.difference_update(adjacent)
             todo.extend(adjacent)
         if remaining:
-            raise Review("局部选区跨越多个表面，请检查遮挡并缩小范围")
+            raise Review(f"第 {index} 处选区跨越多个表面，整轮未应用")
         weight = (1 - (distance[patch] / radius) ** 2) ** 2
         delta[patch] += weight[:, None] * move
         budget[patch] += magnitude / radius

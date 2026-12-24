@@ -1,4 +1,5 @@
 from io import BytesIO
+import gzip
 import json
 from pathlib import Path
 import tempfile
@@ -114,7 +115,8 @@ class LogTests(unittest.TestCase):
                 self.assertEqual(req.full_url, ai_meter.AIID + "/api/log/token")
                 self.assertEqual(req.get_header("Authorization"), "Bearer private-ai")
                 data = logs
-            reply.read.return_value = json.dumps(dict(success=True, data=data)).encode()
+            reply.headers = {"Content-Encoding": "gzip"}
+            reply.read.return_value = gzip.compress(json.dumps(dict(success=True, data=data)).encode())
             return reply
 
         opener.open.side_effect = read
@@ -137,12 +139,15 @@ class LogTests(unittest.TestCase):
         journal = log.Journal(self.cfg, self.path)
         self.addCleanup(journal.db.close)
         self.assertTrue(journal.flush(send))
-        self.assertEqual(len(batches[-1]), 1)
+        self.assertEqual(len(batches[-1]), 2)
+        self.assertEqual(batches[-1][1]["result"], "近 24 小时匹配 1/2 笔")
         self.assertEqual(batches[0][0]["id"], batches[-1][0]["id"])
         bill = batches[-1][0]["aiidBill"]
         self.assertEqual(bill, dict(debit=55, refund=5, tokens=12, unit=500000, rate=1, currency="💎"))
         self.assertNotIn("private", json.dumps(batches))
         journal.reconcile(lookup)
+        self.assertTrue(journal.flush(send))  # restarted session reports status only
+        self.assertEqual([v["kind"] for v in batches[-1]], ["runtime"])
         self.assertFalse(journal.flush(send))
         logs.append(dict(type=6, request_id=rid, quota=50))
         journal.reconcile(lookup)
@@ -157,3 +162,6 @@ class LogTests(unittest.TestCase):
         status["quota_per_unit"] = 0
         with self.assertRaises(ValueError):
             journal.reconcile(lookup)
+        self.assertTrue(journal.flush(send))
+        self.assertEqual(batches[-1][0]["result"], "ValueError")
+        self.assertNotIn("private", json.dumps(batches))

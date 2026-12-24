@@ -1014,13 +1014,13 @@ function Timeline({
                       <small>
                         {s.key === "refine"
                           ? refs.length
-                            ? "定位后逐轮微调并复核，最多 " +
+                            ? "AI 逐轮调整、换角度复核，最多 " +
                               (data.policy?.rounds || 10) +
                               " 轮 · " +
                               (data.policy?.tokens
                                 ? data.policy.tokens + " Token"
                                 : "Token 不限额") +
-                              "。严重变形建议重新建模。"
+                              "。PC「精修预览」可查看过程，无需手动选区。严重变形建议重新建模。"
                             : "仅修补网格、合并刻字底座和二维码槽，不调整五官。"
                           : "使用已审核的精修模型，切片完成后等待人工审核。"}
                       </small>
@@ -1156,9 +1156,12 @@ function Timeline({
                           : "Token 不限额"}
                       </p>
                     ) : null}
-                    {!!t.rounds?.length && (
+                    {(!!t.rounds?.length ||
+                      data.usage?.some((r) => r.job === -t.id && r.round > 0)) && (
                       <RoundList
-                        rounds={t.rounds}
+                        rounds={t.rounds || []}
+                        running={t.state === "running"}
+                        legacyReview={t.state === "failed" && t.message?.startsWith("需人工复核")}
                         best={t.bestRound}
                         rows={(data.usage || []).filter((r) => r.job === -t.id)}
                       />
@@ -1182,7 +1185,9 @@ function Timeline({
                               : "notice"
                         }
                       >
-                        {t.message}
+                        {t.state === "failed" && !t.result && t.message.startsWith("需人工复核")
+                          ? "旧版节点无法确认修改效果，未生成新精修件，原件已保留。可用新版节点重新精修，自动补充视角并由 AI 复核。"
+                          : t.message}
                       </p>
                     )}
                     {t.state === "running" &&
