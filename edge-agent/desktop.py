@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 
 import workshop as pc
 import node_log
+import node_update
 
 
 def read_settings(path):
@@ -37,18 +38,29 @@ def save_settings(path, cfg):
         temp.unlink(missing_ok=True)
 
 
-def serve(cfg, stop, updates):
+def serve(cfg, stop, updates, config):
     try:
         with pc.listening(cfg, updates.put):
-            poll_tasks(cfg, stop, updates)
+            handoff = poll_tasks(cfg, stop, updates, config)
+        if handoff:
+            updates.put(("restarted",))
     finally:
         updates.put(None)
 
 
-def poll_tasks(cfg, stop, updates):
+def poll_tasks(cfg, stop, updates, config):
     while not stop.is_set():
         try:
             task = pc.call(cfg["site"].rstrip("/") + "/api/v1/node/claim", cfg["token"], {})
+            if task.get("upgrade"):
+                try:
+                    return node_update.activate(task["upgrade"], cfg, stop, updates.put,
+                                                ["--resume", "--config", str(config.resolve())])
+                except Exception as exc:
+                    node_log.record("runtime", "节点更新失败", failed=True, result=pc.error_label(exc))
+                    updates.put("更新失败，已暂停接单 · " + pc.error_label(exc) + " · 60 秒后重试")
+                    stop.wait(60)
+                    continue
             if task:
                 updates.put("正在执行任务 #" + str(task["id"]))
                 ok = pc.execute(cfg, task, updates.put)
@@ -56,6 +68,9 @@ def poll_tasks(cfg, stop, updates):
             else:
                 updates.put("已连接 · 正在等待任务")
         except HTTPError as exc:
+            if exc.code == 426:
+                updates.put("请在管理端系统配置下载新版 Windows 节点。")
+                break
             if exc.code == 403:
                 updates.put("节点令牌被拒绝，请核对站点、令牌和节点启用状态。")
                 break
@@ -73,7 +88,7 @@ class Desktop:
         self.stop = Event()
         self.updates = SimpleQueue()
         self.fields, self.controls = {}, []
-        root.title("Print3D  ·  生产节点")
+        root.title("Print3D  ·  生产节点  v" + node_update.VERSION)
         root.option_add("*Font", "{Microsoft YaHei UI} 10")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.columnconfigure(0, weight=1)
@@ -81,6 +96,7 @@ class Desktop:
         panel.grid(sticky="nsew")
         panel.columnconfigure(1, weight=1)
         ttk.Label(panel, text="生产节点", font=("Microsoft YaHei UI", 16, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(panel, text="v" + node_update.VERSION, foreground="#006963").grid(row=0, column=1, sticky="w")
         importer = ttk.Button(panel, text="导入旧配置", command=self.import_config)
         importer.grid(row=0, column=2)
         self.controls.append(importer)
@@ -184,11 +200,14 @@ class Desktop:
         self.toggle.configure(text="停止接单")
         for control in self.controls:
             control.configure(state="disabled")
-        Thread(target=serve, args=(self.values(), self.stop, self.updates), daemon=True).start()
+        Thread(target=serve, args=(self.values(), self.stop, self.updates, self.path), daemon=True).start()
 
     def poll(self):
         while not self.updates.empty():
             msg = self.updates.get()
+            if msg == ("restarted",):
+                self.root.destroy()
+                return
             if msg is not None:
                 self.status.set(msg)
                 continue
@@ -242,11 +261,19 @@ def self_test(root):
 if __name__ == "__main__":
     testing = "--self-test" in sys.argv
     try:
+        if not testing and "--resume" not in sys.argv and node_update.redirect():
+            sys.exit(0)
         window = tk.Tk()
         if testing:
             self_test(window)
         else:
-            Desktop(window, Path(os.environ["LOCALAPPDATA"]) / "Print3D" / "node.json")
+            node_update.prune_cache()
+            config_path = node_update.home() / "node.json"
+            if "--resume" in sys.argv and "--config" in sys.argv:
+                config_path = Path(sys.argv[sys.argv.index("--config") + 1])
+            ui = Desktop(window, config_path)
+            if "--resume" in sys.argv:
+                window.after(300, ui.switch)
             window.mainloop()
     except Exception:
         if testing:

@@ -10,7 +10,7 @@ if not exist "prepare.py" goto incomplete
 if not exist "..\server\products.json" goto incomplete
 set "venv=.venv\Scripts\python.exe"
 if not exist "%venv%" goto repair
-"%venv%" -I -c "import sys, importlib.util as u; sys.exit(sys.prefix == sys.base_prefix or any(u.find_spec(m) is None for m in ('trimesh','numpy','shapely','fontTools','manifold3d','mapbox_earcut','scipy')))" >nul 2>&1
+"%venv%" -I -c "import sys, importlib.util as u; sys.exit(sys.prefix == sys.base_prefix or any(u.find_spec(m) is None for m in ('trimesh','numpy','shapely','fontTools','manifold3d','mapbox_earcut','scipy','cryptography')))" >nul 2>&1
 if errorlevel 1 goto repair
 goto start
 

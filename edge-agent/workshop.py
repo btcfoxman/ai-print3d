@@ -18,6 +18,7 @@ from zipfile import ZipFile
 
 import trimesh as tm
 import node_log
+import node_update
 from node_log import record
 from pedestal import measure, accepted_cut, UncertainBase
 from prepare import load_model, prepare, PRODUCTS
@@ -48,6 +49,7 @@ def call(url, secret, body=None, *, timeout=180):
     binary = isinstance(body, bytes)
     headers = {"Content-Type": "application/octet-stream" if binary else "application/json"}
     if url.endswith("/api/v1/node/claim"):
+        headers.update(node_update.identity())
         headers["X-Print3D-Auto-Base"] = "1"
         headers["X-Print3D-External-Input"] = "1"
     if secret:
@@ -614,7 +616,12 @@ if __name__ == "__main__":
                 purge_recovery()
                 try:
                     task = call(settings["site"].rstrip("/") + "/api/v1/node/claim", settings["token"], {})
-                    if task:
+                    if task.get("upgrade"):
+                        from threading import Event
+                        if node_update.activate(task["upgrade"], settings, Event(), print,
+                                                ["--resume", "--config", str(args.config.resolve())]):
+                            break
+                    elif task:
                         execute(settings, task)
                 except Exception as exc:
                     print("Node request failed", type(exc).__name__, flush=True)
