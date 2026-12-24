@@ -141,7 +141,7 @@ func serveNodeDownload(w http.ResponseWriter, r *http.Request, versions []nodeVe
 		if v.Version != r.PathValue("version") {
 			continue
 		}
-		g, err := cloudGrant(env("S3_CENTER_BUCKET"), v.object(".exe"), 900)
+		g, err := cloudGrant(env("S3_CENTER_BUCKET"), v.object(".exe"), storageSettings().seconds)
 		if err != nil || g.ObjectSize != v.Size {
 			fail(w, 503, "S3C 文件暂不可用")
 			return

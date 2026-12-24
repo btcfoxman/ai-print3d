@@ -32,8 +32,11 @@ type grant struct {
 var storageErr = errors.New("private storage unavailable")
 
 func control(method, route, key string, payload M) (g grant, err error) {
+	return controlWith(storageSettings().token, method, route, key, payload)
+}
+func controlWith(credential, method, route, key string, payload M) (g grant, err error) {
 	root := strings.TrimSuffix(env("S3_CENTER_API"), "/")
-	if !strings.HasPrefix(root, "https://") || env("S3_CENTER_TOKEN") == "" {
+	if !strings.HasPrefix(root, "https://") || credential == "" {
 		return g, storageErr
 	}
 	var b []byte
@@ -44,7 +47,7 @@ func control(method, route, key string, payload M) (g grant, err error) {
 	if e != nil {
 		return g, storageErr
 	}
-	r.Header.Set("Authorization", "Bearer "+env("S3_CENTER_TOKEN"))
+	r.Header.Set("Authorization", "Bearer "+credential)
 	r.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		r.Header.Set("Idempotency-Key", key)

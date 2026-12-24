@@ -84,6 +84,14 @@ func main() {
 		log.Fatal("database config")
 	}
 	defer db.Close()
+	if len(os.Args) < 2 || os.Args[1] != "migrate" {
+		s, e := readS3Settings()
+		if e != nil {
+			log.Fatal("S3C settings unavailable")
+		}
+		s3Live.Store(&s)
+		go refreshS3Settings()
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "node-release", "node-import":
@@ -198,6 +206,8 @@ func routes() http.Handler {
 	m.HandleFunc("POST /node/logs", nodeAPI)
 	m.HandleFunc("POST /node/claim", nodeAPI)
 	m.HandleFunc("GET /node/versions/{version}", nodeAPI)
+	m.HandleFunc("GET /admin/s3c", adminS3C)
+	m.HandleFunc("POST /admin/s3c", adminS3C)
 	m.HandleFunc("GET /admin/node/versions", manageVersions)
 	m.HandleFunc("POST /admin/node/versions", manageVersions)
 	m.HandleFunc("GET /admin/node/versions/{version}", manageVersions)

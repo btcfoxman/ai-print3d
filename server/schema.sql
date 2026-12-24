@@ -46,6 +46,10 @@ ALTER TABLE node_tasks ALTER COLUMN cut DROP NOT NULL;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS external_input boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS pinned_version text NOT NULL DEFAULT '';
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS node_version text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS s3_settings(
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), credential bytea,
+ link_seconds int NOT NULL DEFAULT 900 CHECK(link_seconds BETWEEN 60 AND 3600));
+INSERT INTO s3_settings DEFAULT VALUES ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS node_releases(
  build int PRIMARY KEY CHECK(build>0), bucket text NOT NULL, manifest_sha text NOT NULL,
  published timestamptz NOT NULL DEFAULT now());
