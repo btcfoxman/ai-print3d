@@ -114,6 +114,7 @@ class Desktop:
             b = ttk.Button(toolbar, text=label, command=callback)
             b.pack(side="left", padx=(0, 6))
             self.controls.append(b)
+        ttk.Button(toolbar, text="待补传", command=self.open_recovery).pack(side="left", padx=(0, 6))
         self.toggle = ttk.Button(toolbar, text="启动节点", command=self.switch)
         self.toggle.pack(side="right")
         root.after(250, self.poll)
@@ -154,7 +155,17 @@ class Desktop:
         self.status.set("配置已保存到 " + str(self.path))
         return True
 
+    def open_recovery(self):
+        pc.purge_recovery()
+        try:
+            folder = pc.recovery_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(folder)
+        except OSError:
+            self.status.set("无法打开待补传目录，请检查本地目录权限。")
+
     def purge_logs(self):
+        pc.purge_recovery()
         if not getattr(self, "running", False):
             node_log.purge_idle()
         self.root.after(60000, self.purge_logs)

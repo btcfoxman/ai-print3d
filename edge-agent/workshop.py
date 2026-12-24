@@ -5,6 +5,7 @@ from http.client import IncompleteRead
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -338,6 +339,107 @@ def slice_model(cfg, mesh, up, plan, target):
     return "Studio 单盘切片完成，请核对方向、耗材和支撑"
 
 
+def recovery_dir():
+    return node_log.store_path().parent / "PendingUploads"
+
+
+def purge_recovery():
+    try:
+        folder = recovery_dir()
+        if not folder.exists():
+            return
+        for path in folder.iterdir():
+            if not re.fullmatch(r"task-\d+-r\d+-[a-f0-9]{12}\.(?:stl|gcode\.3mf)", path.name):
+                continue
+            if path.stat().st_mtime <= time.time() - node_log.DAY:
+                path.unlink(missing_ok=True)
+    except OSError:
+        record("runtime", "清理待补传目录失败", failed=True)
+
+
+def keep_output(task, target):
+    """Copy only finished output, never the source file or credentials."""
+    folder = recovery_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    ext = "stl" if target.suffix == ".stl" else "gcode.3mf"
+    name = f"task-{int(task['id'])}-r{int(task['revision'])}-{os.urandom(6).hex()}.{ext}"
+    path = folder / name
+    with path.open("xb") as output:
+        try:
+            with target.open("rb") as source:
+                shutil.copyfileobj(source, output)
+            output.flush()
+        except OSError:
+            output.close()
+            path.unlink(missing_ok=True)
+            raise
+    return name
+
+
+def upload_result(route, secret, target, revision, report, summary):
+    """Send a fixed slice again on timeout. Only resize after acknowledgement."""
+    size = target.stat().st_size
+    if not 0 < size <= LIMIT:
+        raise ValueError("invalid output size")
+    label = "精修模型" if target.suffix == ".stl" else "切片文件"
+    query = dict(ext=target.suffix[1:], size=size, revision=revision, offset=0)
+    part = 256 << 10
+    deadline = time.monotonic() + 3600
+    with target.open("rb") as fh:
+        while fh.tell() < size:
+            start = fh.tell()
+            chunk = fh.read(part)
+            if not chunk:
+                raise ValueError("short output")
+            last = fh.tell() == size
+            detail = f"正在上传{label} · {start*100//size}% · {start/(1<<20):.1f}/{size/(1<<20):.1f} MiB"
+            report(detail, force=start == 0)
+            if last:
+                report("PC 已生成 · " + summary)
+            for attempt in range(5):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("upload deadline")
+                started = time.monotonic()
+                try:
+                    response = call(route + "result?" + urlencode(query), secret, chunk, timeout=60)
+                    if not isinstance(response, dict) or response.get("offset") != fh.tell():
+                        raise ValueError("unexpected upload offset")
+                    if last:
+                        if not response.get("key"):
+                            raise ValueError("unconfirmed upload")
+                        return
+                    session = response.get("upload")
+                    if (not isinstance(session, str) or not re.fullmatch("[a-f0-9]{32}", session)
+                            or session != query.get("upload", session)):
+                        raise ValueError("unexpected upload session")
+                    query.update(offset=fh.tell(), upload=session)
+                    elapsed = time.monotonic() - started
+                    if attempt or elapsed > 8:
+                        part = max(MIN_PART, part // 2)
+                    elif elapsed < 3:
+                        part = min(MAX_PART, part * 2)
+                    break
+                except (*NETWORK_ERRORS, ValueError) as exc:
+                    # After commit, the original task cannot accept another POST.
+                    if last and (not isinstance(exc, HTTPError) or exc.code in (*TRANSIENT, 409)):
+                        try:
+                            receipt = call(route + "receipt?" + urlencode({"revision":revision}), secret, timeout=12)
+                            if receipt.get("done") is True:
+                                record("runtime", "服务端已确认完整文件")
+                                return
+                        except (*NETWORK_ERRORS, ValueError):
+                            pass
+                    if isinstance(exc, HTTPError) and exc.code not in TRANSIENT:
+                        raise
+                    if attempt == 4 or (isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError)):
+                        raise
+                    message = f"{detail} · {error_label(exc)} · 第 {attempt+1}/4 次重试"
+                    record("runtime", "重试上传", result=message, failed=True)
+                    if not last:
+                        report(message)
+                    time.sleep(2 ** attempt)
+
+
 def execute(cfg, task, notify=None):
     with node_log.task_scope(task["id"]):
         record("runtime","开始精修" if task["step"]=="refine" else "开始切片",
@@ -418,20 +520,23 @@ def run_task(cfg, task, notify=None):
                 if abs(height - PRODUCTS[task["people"]]["height"]) > 0.5:
                     raise ValueError("height mismatch")
                 status = slice_model(cfg, mesh, up, plan, target)
-            failure = "上传未确认，请核对后台版本和文件大小"
+            failure = "生成的生产文件为空或超过 256 MiB"
             size = target.stat().st_size
             if not 0 < size <= LIMIT:
                 raise ValueError("invalid output size")
-            report(summary + " · " + status)
-            query = dict(ext=target.suffix[1:], size=size, revision=task["revision"], offset=0)
-            with target.open("rb") as fh:
-                while chunk := fh.read(8 << 20):
-                    result = call(route + "result?" + urlencode(query), cfg["token"], chunk)
-                    if result["offset"] != fh.tell():
-                        raise ValueError("unexpected upload offset")
-                    query.update(offset=fh.tell(), upload=result.get("upload", ""))
-                if not result.get("key"):
-                    raise ValueError("unconfirmed upload")
+            failure = "PC 文件已生成，但回传未确认，请检查节点网络与订单状态"
+            try:
+                upload_result(route, cfg["token"], target, task["revision"], report, summary + " · " + status)
+            except Exception as upload_error:
+                # Never suggest reusing a cancelled, unauthorized or rejected result.
+                if not isinstance(upload_error, HTTPError) or upload_error.code in TRANSIENT:
+                    try:
+                        name = keep_output(task, target)
+                        failure = f"上传未确认 · 节点「待补传」保留 24 小时 · {name} · 请先核对订单版本"
+                        record("runtime", "文件已暂存待补传", result=status)
+                    except OSError:
+                        failure += " · 本地暂存失败，请检查磁盘"
+                raise
     except DownloadError as exc:
         report(str(exc), True)
         return False
@@ -502,9 +607,11 @@ if __name__ == "__main__":
     settings = config(args.config)
     print("Local files configured. No printer connection.", flush=True)
     node_log.purge_idle()
+    purge_recovery()
     if not args.check:
         with listening(settings):
             while True:
+                purge_recovery()
                 try:
                     task = call(settings["site"].rstrip("/") + "/api/v1/node/claim", settings["token"], {})
                     if task:
