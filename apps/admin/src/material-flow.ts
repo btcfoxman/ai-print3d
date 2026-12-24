@@ -51,6 +51,8 @@ export interface PrintReport {
   before?: number;
 }
 export interface History {
+  usage?: import("./ai-usage").Usage[];
+  policy?: { rounds: number; tokens: number };
   inspectionReady?: boolean;
   nodeConfigured?: boolean;
   vision?: boolean;
@@ -66,6 +68,10 @@ export interface History {
     cut: number | null;
     refs?: string[];
     continuing?: boolean;
+    rounds?: import("./ai-usage").Round[];
+    bestRound?: number;
+    tokenLimit?: number;
+    roundLimit?: number;
     inspection?: "refine" | "check" | "slice" | "";
     report?: PrintReport;
     source?: string;

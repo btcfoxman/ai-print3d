@@ -11,6 +11,7 @@ import (
 )
 
 type nodeEvent struct {
+	Meter                            callMeter
 	ID, Kind, Title, Request, Result string
 	Task, Ts                         int64
 	Status, Elapsed                  int
@@ -56,6 +57,9 @@ func receiveEvents(w http.ResponseWriter, r *http.Request) {
     SELECT $1,NULLIF($2::bigint,0),$3,$4,$5,$6,$7,$8,$9,$10
     WHERE $2=0 OR EXISTS(SELECT FROM node_tasks WHERE id=$2)
     ON CONFLICT(event_id) DO NOTHING`, e.ID, e.Task, at, e.Kind, clean(e.Title), e.Failed, e.Status, e.Elapsed, clean(e.Request), clean(e.Result))
+		if err == nil && e.Task > 0 {
+			err = storeNodeUsage(tx, e, at)
+		}
 		if err != nil {
 			fail(w, 503, "Unavailable")
 			return

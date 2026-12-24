@@ -1,0 +1,141 @@
+package main
+
+import (
+	"encoding/json"
+	"math"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func refinePolicy(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	var cfg struct {
+		Rounds int  `json:"rounds"`
+		Tokens *int `json:"tokens"`
+	}
+	var err error
+	if r.Method == "POST" {
+		if !input(w, r, &cfg) {
+			return
+		}
+		if cfg.Rounds < 1 || cfg.Rounds > 30 || cfg.Tokens == nil || *cfg.Tokens < 0 || *cfg.Tokens > 100000000 {
+			fail(w, 400, "轮次需为 1–30，Token 限额需为 0–100000000 的整数")
+			return
+		}
+		_, err = db.Exec(r.Context(), "UPDATE refine_policy SET rounds=$1,tokens=$2 WHERE singleton", cfg.Rounds, *cfg.Tokens)
+	} else {
+		err = db.QueryRow(r.Context(), "SELECT rounds,tokens FROM refine_policy WHERE singleton").Scan(&cfg.Rounds, &cfg.Tokens)
+	}
+	if err != nil {
+		fail(w, 503, "无法读取或保存精修策略")
+		return
+	}
+	send(w, cfg)
+}
+
+type strokeSample struct {
+	Crop    int       `json:"crop"`
+	Feature string    `json:"feature"`
+	X       float64   `json:"x"`
+	Y       float64   `json:"y"`
+	Radius  float64   `json:"radius"`
+	Move    []float64 `json:"move"`
+}
+
+func (s strokeSample) valid() bool {
+	switch s.Feature {
+	case "eye", "nose", "mouth", "brow", "cheek", "chin", "jaw":
+	default:
+		return false
+	}
+	if s.Crop < 1 || s.Crop > 6 || s.X < 50 || s.X > 950 || s.Y < 50 || s.Y > 950 || s.Radius < 1 || s.Radius > 9 || len(s.Move) != 3 {
+		return false
+	}
+	for _, d := range s.Move {
+		if math.Abs(d) > .9 {
+			return false
+		}
+	}
+	return true
+}
+
+// The archive deliberately excludes prompts, images, free text, paths and order identifiers.
+func storeNodeUsage(tx pgx.Tx, e nodeEvent, at time.Time) error {
+	if e.Kind == "ai" {
+		m := e.Meter
+		if m.Tokens == nil {
+			m = readMeter([]byte(e.Result))
+		}
+		m.sanitize()
+		_, err := tx.Exec(ctx, `INSERT INTO order_usage(source,oid,step,kind,job,started,host,tokens,amount,currency,basis,round_no,failed)
+ SELECT 'pc:'||$1,oid,step,'text',-id,$3,'pc',$4,$5,$6,CASE WHEN $6='' THEN '' ELSE 'response' END,$7,$8
+ FROM node_tasks WHERE id=$2 ON CONFLICT DO NOTHING`, e.ID, e.Task, at, m.Tokens, m.Amount, m.Currency, m.Round, e.Failed)
+		return err
+	}
+	if e.Kind != "runtime" {
+		return nil
+	}
+	var s struct {
+		Round, Best, Vertices int
+		Decision              string
+		Strokes               []strokeSample
+	}
+	if json.Unmarshal([]byte(e.Result), &s) != nil {
+		return nil
+	}
+	if e.Title == "选定精修轮次" && s.Best > 0 && s.Best <= 30 {
+		_, err := tx.Exec(ctx, "UPDATE node_tasks SET selected_round=$2 WHERE id=$1 AND selected_round IS NULL AND $2<=round_limit", e.Task, s.Best)
+		return err
+	}
+	if e.Title != "精修轮次" || s.Round < 1 || s.Round > 30 || s.Vertices < 0 || s.Vertices > 100000000 || len(s.Strokes) < 1 || len(s.Strokes) > 12 {
+		return nil
+	}
+	switch s.Decision {
+	case "accept", "improve", "keep", "retry", "review", "remodel", "geometry":
+	default:
+		return nil
+	}
+	for _, stroke := range s.Strokes {
+		if !stroke.valid() {
+			return nil
+		}
+	}
+	data, _ := json.Marshal(s.Strokes)
+	_, err := tx.Exec(ctx, `INSERT INTO refine_samples(task,round_no,decision,vertices,strokes)
+ SELECT id,$2,$3,$4,$5 FROM node_tasks WHERE id=$1 AND step='refine' AND $2<=round_limit ON CONFLICT DO NOTHING`, e.Task, s.Round, s.Decision, s.Vertices, data)
+	return err
+}
+
+func sampleExport(w http.ResponseWriter, r *http.Request) {
+	if !admin(r) {
+		fail(w, 403, "Denied")
+		return
+	}
+	rows, err := db.Query(r.Context(), `SELECT jsonb_build_object('session',dense_rank() OVER(ORDER BY n.id),'version',n.node_version,
+ 'round',s.round_no,'decision',s.decision,'vertices',s.vertices,'strokes',s.strokes,'selected',coalesce(n.selected_round=s.round_no,false),
+ 'taskState',n.state,'thinPercent',n.print_report->'percent','blocked',n.print_report->'blocked')
+ FROM refine_samples s JOIN node_tasks n ON n.id=s.task ORDER BY n.id,s.round_no`)
+	if err != nil {
+		fail(w, 503, "导出失败")
+		return
+	}
+	defer rows.Close()
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", `attachment; filename="refinement.jsonl"`)
+	for rows.Next() {
+		var line json.RawMessage
+		if rows.Scan(&line) != nil {
+			return
+		}
+		if _, err = w.Write(append(line, '\n')); err != nil {
+			return
+		}
+	}
+}

@@ -8,6 +8,7 @@ import math
 import numpy as np
 from PIL import Image, ImageOps
 
+import ai_meter
 from node_log import record
 from surface import Camera, Review, sculpt
 
@@ -47,10 +48,15 @@ Use only the DETAIL crop coordinates. Choose "edit" with "strokes", at most 12 c
 crop is one-based. feature is eye,nose,mouth,brow,cheek,chin or jaw. Centre must be inside a visible facial feature.
 radius is millimetres, 1..9, at most 20% of crop width. move is [right,down,toward_camera] in mm, length
 0.05..0.9, at most 0.28*radius. E.g. raise nose relief with positive third component, deepen eye socket with negative.
-Use smooth small shifts. Avoid overlaps. Only edit requested areas. No changes to hair, accessories or body."""
+These crops show the CURRENT best geometry. Follow previous feedback, never repeat a failed stroke.
+After the first round you may choose "keep" if no further improvement is needed. Use smooth small shifts. Avoid overlaps. Only edit requested areas. No changes to hair, accessories or body."""
 VERIFY = """Inspect the paired before and after detail crops against the references and instructions. Check that the
 intended feature, person and direction are correct, no new distortions and no loss of expression.
-Return decision "accept" only for a satisfactory improvement. Use "review" if uncertain, otherwise "remodel" for severe defects."""
+The Before image is the best so far. Compare ALL subjects. Never trade one person's likeness for another.
+Use "accept" for a satisfactory improvement and stop, "improve" only for a definitely better, usable result
+with a specific remaining small correction, "retry" to discard a worse result with a specific new approach,
+"keep" to retain the previous best and stop. Include feedback in reason. Use "review" for uncertainty or
+"remodel" for major distortion. Do not keep adjusting solely to use the remaining rounds."""
 
 
 def reference(data):
@@ -151,7 +157,111 @@ def repair(mesh, task, refs, ask, report):
         )
     report("正在分析面部特写 · " + reason)
     context["analysis"] = reason
-    plan = ask(messages(PLAN, context, refs + before))
+    limit = task.get("roundLimit", 10)
+    if type(limit) is not int or not 1 <= limit <= 30:
+        raise Review("精修轮次配置无效")
+    meter = ai_meter.active.get()
+    original = mesh.vertices.copy()
+    best = None
+    features = []
+    previous = set()
+    for n in range(1, limit + 1):
+        if meter:
+            meter.round = n
+        context.update(round=n, limit=limit)
+        report(f"第 {n}/{limit} 轮 · 分析当前最优版本")
+        baseline = mesh.vertices.copy()
+        try:
+            plan = ask(messages(PLAN, context, refs + before))
+            if n > 1 and isinstance(plan, dict) and plan.get("decision") == "keep":
+                checked(plan, ("keep",))
+                break
+            items, strokes, labels, reason = parse_plan(plan, crops, buffers)
+            fingerprint = json.dumps(items, sort_keys=True)
+            if fingerprint in previous:
+                if best:
+                    break
+                raise Review("AI 重复给出未通过的调整方案")
+            previous.add(fingerprint)
+            report(f"第 {n}/{limit} 轮 · 局部塑形 · " + reason)
+            try:
+                count = sculpt(mesh, strokes)
+                if np.linalg.norm(mesh.vertices - original, axis=1).max() > 1.000001:
+                    raise Review("累计修改超过 1 mm，请缩小范围")
+            except Review as e:
+                mesh.vertices = baseline
+                trace(n, "geometry", items, 0)
+                if n == limit:
+                    if best:
+                        break
+                    raise
+                context.update(feedback=str(e), previous=items)
+                continue
+            report(f"第 {n}/{limit} 轮 · AI 对比修改前后特写")
+            pairs, after, depths = [], [], []
+            for i, cam in enumerate(crops):
+                image, depth = cam.render(mesh)
+                after.append((before[i][0], image))
+                depths.append(depth)
+                pairs.extend(
+                    [
+                        ("Before " + before[i][0], before[i][1]),
+                        ("After " + before[i][0], image),
+                    ]
+                )
+            review = ask(messages(VERIFY, dict(context, changes=items), refs + pairs))
+            decision = review.get("decision") if isinstance(review, dict) else None
+            if decision in ("review", "remodel"):
+                trace(n, decision, items, count)
+            verdict = checked(review, ("accept", "improve", "retry", "keep"))
+            trace(n, decision, items, count)
+            context.update(feedback=verdict, previous=items)
+            if decision in ("retry", "keep"):
+                mesh.vertices = baseline
+                if decision == "keep":
+                    break
+                continue
+            before, buffers = after, depths
+            features.extend(labels)
+            best = (n, verdict)
+            if decision == "accept":
+                break
+        except ai_meter.BudgetStop as exc:
+            mesh.vertices = baseline
+            if not best:
+                raise
+            report(str(exc) + "，采用已复核版本")
+            break
+        except Exception:
+            mesh.vertices = baseline
+            raise
+    if not best:
+        raise Review("没有通过 AI 复核的改进版本，请检查素材或重新建模")
+    changed = int(np.count_nonzero(np.any(mesh.vertices != original, axis=1)))
+    if not changed:
+        raise Review("多轮调整相互抵消，原件保留")
+    record(
+        "runtime",
+        "选定精修轮次",
+        result={"best": best[0], "rounds": n, "vertices": changed},
+    )
+    return (
+        f"共 {n} 轮 · 采用第 {best[0]} 轮 · 已局部调整"
+        + "、".join(dict.fromkeys(features))
+        + f" · {changed} 个顶点 · AI 复核通过 · "
+        + best[1]
+    )
+
+
+def trace(n, decision, items, count):
+    record(
+        "runtime",
+        "精修轮次",
+        result={"round": n, "decision": decision, "vertices": count, "strokes": items},
+    )
+
+
+def parse_plan(plan, crops, buffers):
     reason = checked(plan, ("edit",))
     items = plan.get("strokes")
     if not isinstance(items, list) or not 1 <= len(items) <= 12:
@@ -187,25 +297,4 @@ def repair(mesh, task, refs, ask, report):
         labels.append(FEATURES[item["feature"]])
     if len(set(i["crop"] for i in items)) != len(crops):
         raise Review("未覆盖所有需要修改的人脸，需人工复核")
-    report("正在局部塑形 · " + reason)
-    count = sculpt(mesh, strokes)
-    record("runtime", "局部五官修复", result={"vertices": count, "strokes": items})
-    report("正在复核精修前后特写及网格")
-    pairs = []
-    for i, cam in enumerate(crops):
-        pairs.extend(
-            [
-                ("Before " + before[i][0], before[i][1]),
-                ("After " + before[i][0], cam.render(mesh)[0]),
-            ]
-        )
-    review = ask(messages(VERIFY, dict(context, changes=items), refs + pairs))
-    verdict = checked(review, ("accept",))
-    return (
-        "已局部调整"
-        + "、".join(dict.fromkeys(labels))
-        + f" · {count} 个顶点 · "
-        + reason
-        + " · AI 复核通过 · "
-        + verdict
-    )
+    return items, strokes, labels, reason

@@ -187,3 +187,28 @@ CREATE TABLE IF NOT EXISTS node_events(
 );
 CREATE INDEX IF NOT EXISTS node_events_task ON node_events(task,seq DESC);
 CREATE INDEX IF NOT EXISTS node_events_received ON node_events(received_at);
+
+CREATE TABLE IF NOT EXISTS refine_policy(
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), rounds int NOT NULL DEFAULT 10 CHECK(rounds BETWEEN 1 AND 30),
+ tokens int NOT NULL DEFAULT 0 CHECK(tokens BETWEEN 0 AND 100000000));
+INSERT INTO refine_policy DEFAULT VALUES ON CONFLICT DO NOTHING;
+ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS round_limit integer NOT NULL DEFAULT 10;
+ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS token_limit integer NOT NULL DEFAULT 0;
+ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS selected_round integer;
+CREATE TABLE IF NOT EXISTS refine_samples(
+ task bigint NOT NULL REFERENCES node_tasks ON DELETE CASCADE, round_no int NOT NULL, decision text NOT NULL,
+ vertices int NOT NULL, strokes jsonb NOT NULL, PRIMARY KEY(task,round_no));
+
+-- Durable per-submission ledger, independent of 30-day diagnostics and space deletions.
+CREATE TABLE IF NOT EXISTS order_usage(
+ source text PRIMARY KEY, oid text NOT NULL REFERENCES orders ON DELETE CASCADE,
+ step text NOT NULL, kind text NOT NULL, job bigint NOT NULL, started timestamptz NOT NULL,
+ host text NOT NULL, request_id text NOT NULL DEFAULT '', remote_hash text NOT NULL DEFAULT '',
+ tokens bigint, output_count int NOT NULL DEFAULT 0, seconds int NOT NULL DEFAULT 0,
+ credits int NOT NULL DEFAULT 0, round_no int NOT NULL DEFAULT 0,
+ currency text NOT NULL DEFAULT '', amount numeric(24,10), basis text NOT NULL DEFAULT '',
+ failed boolean NOT NULL DEFAULT false, reconciled_at timestamptz);
+CREATE INDEX IF NOT EXISTS order_usage_history ON order_usage(oid,started);
+CREATE INDEX IF NOT EXISTS order_usage_request ON order_usage(host,request_id);
+CREATE INDEX IF NOT EXISTS order_usage_remote ON order_usage(host,remote_hash);
+CREATE INDEX IF NOT EXISTS order_usage_sync ON order_usage(host,started);

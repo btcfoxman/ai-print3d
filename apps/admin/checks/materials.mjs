@@ -24,6 +24,40 @@ const history = {
   autoBase: true,
   original: "photo.jpg",
   tasks: [],
+  usage: [
+    {
+      id: "api:1",
+      job: 1,
+      kind: "image",
+      step: "preview",
+      output: 1,
+      amount: 0.08,
+      currency: "💎",
+      basis: "ledger",
+      started: created,
+    },
+    {
+      id: "api:2",
+      job: 4,
+      kind: "model",
+      step: "model",
+      output: 1,
+      amount: 6.5,
+      currency: "💎",
+      basis: "ledger",
+      started: created,
+    },
+    {
+      id: "pc:a",
+      job: -92,
+      step: "refine",
+      kind: "text",
+      round: 1,
+      tokens: 1100,
+      amount: null,
+      started: created,
+    },
+  ],
   revision: 0,
   grid: "model_grid.jpg",
   refined: null,
@@ -205,6 +239,12 @@ try {
               state: "done",
               result: key,
               inspection: "refine",
+              rounds: [
+                { round: 1, decision: "accept", count: 3, vertices: 400 },
+              ],
+              bestRound: 1,
+              roundLimit: 10,
+              tokenLimit: 0,
               report: {
                 limit: 1,
                 dimensions: [124, 101, 135],
@@ -263,6 +303,13 @@ try {
           },
         });
       }
+      if (url.endsWith("/admin/node/policy"))
+        return r.fulfill({
+          json:
+            r.request().method() === "POST"
+              ? r.request().postDataJSON()
+              : { rounds: 10, tokens: 0 },
+        });
       if (url.endsWith("/admin/node/versions")) {
         const pin =
           r.request().method() === "POST" ? r.request().postDataJSON().pin : "";
@@ -429,6 +476,13 @@ try {
       await top.getByText("系统配置").click();
       await page.getByRole("heading", { name: "生产 PC 节点" }).waitFor();
       await page.getByText("跟随最新 · v1.0.23").waitFor();
+      assert.equal(
+        await page.getByLabel("每次精修最多轮数").inputValue(),
+        "10",
+      );
+      await page.getByLabel("Token 限额（0 不限）").fill("13000");
+      await page.getByText("保存精修策略").click();
+      await page.getByText("已保存，新派发的精修任务生效").waitFor();
       page.once("dialog", (d) => d.accept());
       await page.getByRole("button", { name: "固定版本" }).last().click();
       await page.getByText("已固定 · v1.0.22").waitFor();
@@ -484,6 +538,14 @@ try {
         }, step);
       };
       await dlg.getByText("定位当前").waitFor();
+      await dlg.getByText("AI 用量", { exact: true }).click();
+      const ledger = page.getByRole("dialog", { name: "订单 AI 用量" });
+      await ledger.getByText("💎 6.58 · 1 笔待核").waitFor();
+      await page.screenshot({ path: dir + "/usage-" + width + ".png" });
+      await ledger.getByLabel("用量工序").selectOption("refine");
+      assert.equal(await ledger.locator("tbody tr").count(), 1);
+      await ledger.getByLabel("关闭用量").click();
+      await ledger.waitFor({ state: "hidden" });
       assert.equal(
         await dlg.locator("nav .current").getAttribute("aria-controls"),
         "mat-model",

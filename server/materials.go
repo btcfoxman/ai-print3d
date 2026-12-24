@@ -30,11 +30,17 @@ const orderFiles = `WITH files AS (
 // global job limit. Resolve links through files even for legacy job payloads.
 const materialQuery = orderFiles + `SELECT jsonb_build_object(
   'stage',o.stage,'revision',o.work_rev,
+ 'policy',(SELECT jsonb_build_object('rounds',rounds,'tokens',tokens) FROM refine_policy WHERE singleton),
+ 'usage',coalesce((SELECT jsonb_agg(jsonb_build_object('id',u.source,'step',u.step,'job',u.job,'kind',u.kind,'tokens',u.tokens,'output',u.output_count,
+    'seconds',u.seconds,'credits',u.credits,'amount',u.amount,'currency',u.currency,'basis',u.basis,'started',u.started,'round',u.round_no,'failed',u.failed) ORDER BY u.started)
+    FROM order_usage u WHERE u.oid=o.id),'[]'),
  'inspectionReady',EXISTS(SELECT FROM workshop WHERE digest<>'' AND inspection),
  'vision',EXISTS(SELECT FROM workshop WHERE digest<>'' AND vision),
  'original',(SELECT key FROM files WHERE kind='photo' AND key=o.snapshot->>'photo' AND o.snapshot->>'preview'=o.preview),
  'externalInput',EXISTS(SELECT FROM workshop WHERE digest<>'' AND external_input),'autoBase',EXISTS(SELECT FROM workshop WHERE digest<>'' AND auto_base),'nodeConfigured',EXISTS(SELECT FROM workshop WHERE digest<>''),
- 'tasks',coalesce((SELECT jsonb_agg(t ORDER BY id DESC) FROM (SELECT id,step,state,message,instruction,cut,updated,result,revision,inspection,print_report AS report,(SELECT key FROM files WHERE key=node_tasks.source) AS source,continue_refine AS continuing,ARRAY(SELECT jsonb_object_keys(vision_refs)) AS refs FROM node_tasks WHERE oid=o.id ORDER BY id DESC LIMIT 30)t),'[]'),
+ 'tasks',coalesce((SELECT jsonb_agg(t ORDER BY id DESC) FROM (SELECT id,step,state,message,instruction,cut,updated,result,revision,inspection,print_report AS report,round_limit AS "roundLimit",token_limit AS "tokenLimit",selected_round AS "bestRound",
+ (SELECT jsonb_agg(jsonb_build_object('round',round_no,'decision',decision,'vertices',vertices,'count',jsonb_array_length(strokes)) ORDER BY round_no)
+  FROM refine_samples WHERE task=node_tasks.id) AS rounds,(SELECT key FROM files WHERE key=node_tasks.source) AS source,continue_refine AS continuing,ARRAY(SELECT jsonb_object_keys(vision_refs)) AS refs FROM node_tasks WHERE oid=o.id ORDER BY id DESC LIMIT 30)t),'[]'),
  'grid',(SELECT key FROM files WHERE kind='model_grid' AND key=o.snapshot->>'grid'),
  'refined',(SELECT key FROM files WHERE kind='refine' AND key=o.snapshot->>'refined'),
  'slice',(SELECT key FROM files WHERE kind='slice' AND key=o.snapshot->>'slice'),

@@ -18,6 +18,8 @@ import (
 // photo URLs or prompts. The operation, endpoint template and options are supplied by
 // the caller, never copied from a URL containing a task ID or query string.
 type aiRecord struct {
+	meter                               callMeter
+	duration                            int
 	jobID                               int64
 	system, prompt                      string // Only used to remove provider echoes.
 	operation, model, endpoint, options string
@@ -115,9 +117,13 @@ func (a aiRecord) save(start time.Time, host, method string, status int, request
 	}
 	c, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	_, e := db.Exec(c, `INSERT INTO ai_calls(job_id,started,operation,model,host,method,endpoint,options,http_status,elapsed_ms,request_id,error_code,failure)
-  VALUES(nullif($1::bigint,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		a.jobID, start, a.operation, ref(a.model, secret), host, method, a.endpoint, a.options, status, time.Since(start).Milliseconds(), requestID, code, failure)
+	var id int64
+	e := db.QueryRow(c, `INSERT INTO ai_calls(job_id,started,operation,model,host,method,endpoint,options,http_status,elapsed_ms,request_id,error_code,failure)
+  VALUES(nullif($1::bigint,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+		a.jobID, start, a.operation, ref(a.model, secret), host, method, a.endpoint, a.options, status, time.Since(start).Milliseconds(), requestID, code, failure).Scan(&id)
+	if e == nil {
+		a.account(c, id, host, method, err == nil)
+	}
 	if e != nil {
 		log.Printf("AI call log unavailable for job %d", a.jobID)
 	}
@@ -170,6 +176,7 @@ func (a aiRecord) run(client *http.Client, req *http.Request, decode func([]byte
 		}
 		return errors.New(a.operation + "响应过大")
 	}
+	a.observe(raw, res, req.URL)
 	if a.operation == reasonOperation {
 		// The task API can include internal details. Do not log arbitrary
 		// failure text, even for errors returned by the gateway itself.

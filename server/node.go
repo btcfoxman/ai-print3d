@@ -121,8 +121,8 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 			}
 			refs[role] = key
 		}
-		tag, e := tx.Exec(ctx, `INSERT INTO node_tasks(oid,revision,step,source,instruction,cut,vision_refs,continue_refine,inspection)
-  SELECT oid,$2,$3,key,$4,NULL,$7,$8,$9 FROM media WHERE oid=$1 AND key=$5 AND kind=$6
+		tag, e := tx.Exec(ctx, `INSERT INTO node_tasks(oid,revision,step,source,instruction,cut,vision_refs,continue_refine,inspection,round_limit,token_limit)
+  SELECT oid,$2,$3,key,$4,NULL,$7,$8,$9,p.rounds,CASE WHEN $3='refine' AND $9<>'check' THEN p.tokens ELSE 0 END FROM media CROSS JOIN refine_policy p WHERE oid=$1 AND key=$5 AND kind=$6
   AND (NOT $8 OR EXISTS(SELECT FROM node_tasks t WHERE t.oid=$1 AND t.result=$5 AND t.step='refine' AND t.state='done'))
   AND EXISTS(SELECT FROM workshop WHERE digest<>'')`, id, *b.Revision+1, step, b.Instruction, source, kind, refs, b.Continuing, b.Inspection)
 		if e != nil || tag.RowsAffected() != 1 {
@@ -171,13 +171,13 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 		var raw json.RawMessage
 		err := db.QueryRow(ctx, `WITH picked AS (
   SELECT n.id,o.people,o.engraving FROM node_tasks n JOIN orders o ON o.id=n.oid AND o.work_rev=n.revision
-  WHERE n.state='queued' AND ($5 OR n.inspection='') AND ($3 OR n.vision_refs='{}') AND EXISTS(SELECT FROM media m WHERE m.key=n.source AND m.oid=n.oid AND m.backend='s3') AND ($1 OR n.step<>'refine' OR n.cut IS NOT NULL) ORDER BY n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
+  WHERE n.state='queued' AND ($6 OR n.token_limit=0 AND (n.vision_refs='{}' OR n.round_limit=10)) AND ($5 OR n.inspection='') AND ($3 OR n.vision_refs='{}') AND EXISTS(SELECT FROM media m WHERE m.key=n.source AND m.oid=n.oid AND m.backend='s3') AND ($1 OR n.step<>'refine' OR n.cut IS NOT NULL) ORDER BY n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
   UPDATE node_tasks n SET state='running',node_version=$2,updated=now(),
   inspection=CASE WHEN $5 AND n.inspection='' THEN n.step ELSE n.inspection END FROM picked p WHERE p.id=n.id
   RETURNING jsonb_build_object('id',n.id,'revision',n.revision,'step',n.step,'source',n.source,
   'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut,
   'refs',ARRAY(SELECT jsonb_object_keys(n.vision_refs)), 'continuing', n.continue_refine,
-  'inspection',n.inspection,'directUpload',$4::boolean)`, auto, r.Header.Get("X-Print3D-Version"), vision, r.Header.Get("X-Print3D-Direct-Output") == "1", inspection).Scan(&raw)
+  'roundLimit',n.round_limit,'tokenLimit',n.token_limit,'inspection',n.inspection,'directUpload',$4::boolean)`, auto, r.Header.Get("X-Print3D-Version"), vision, r.Header.Get("X-Print3D-Direct-Output") == "1", inspection, r.Header.Get("X-Print3D-Rounds") == "1").Scan(&raw)
 		if err == pgx.ErrNoRows {
 			send(w, M{})
 			return

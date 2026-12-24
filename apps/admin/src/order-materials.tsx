@@ -36,6 +36,7 @@ import {
   type Row,
   type Material,
 } from "./material-flow";
+import { OrderUsage, StepUsage, RoundList } from "./ai-usage";
 import { InspectionReport } from "./inspection-report";
 import { Status } from "./workspace";
 import "./materials.css";
@@ -672,7 +673,9 @@ function Timeline({
                 refs.map((r) => referenceNames[r]).join("、") +
                 "和模型渲染图发送给 PC 配置的视觉 AI？" +
                 (refs.includes("photo") ? "请确认已获真人照片使用授权。" : "") +
-                "会产生额外调用费用，成果回传后需重新审核并重做后续步骤。"
+                "最多调整 " +
+                (data.policy?.rounds || 10) +
+                " 轮，每轮可能多次调用 AI，按实际使用计费。成果回传后需重新审核并重做后续步骤。"
               : "确认交给 PC 处理？将调用节点 AI，新文件保存后需重新审核并重做后续步骤。",
         )
       )
@@ -886,6 +889,13 @@ function Timeline({
             {problem} ×
           </button>
         )}
+        <OrderUsage
+          rows={data.usage || []}
+          id={tools.id}
+          api={tools.api}
+          reload={refresh}
+          steps={flow}
+        />
         <button className="link" onClick={() => jump(current.key)}>
           <LocateFixed size={15} />
           定位当前
@@ -946,6 +956,9 @@ function Timeline({
                   {workButtons(s.key)}
                 </div>
               </div>
+              <StepUsage
+                rows={(data.usage || []).filter((r) => r.step === s.key)}
+              />
               {s.key === "refine" && blocked && (
                 <p role="alert">
                   当前模型未通过检测，请重新精修或上传修正文件后再审核。
@@ -1003,7 +1016,13 @@ function Timeline({
                       <small>
                         {s.key === "refine"
                           ? refs.length
-                            ? "定位人脸、局部塑形并复核。严重变形会停止并提示重新建模。"
+                            ? "定位后逐轮微调并复核，最多 " +
+                              (data.policy?.rounds || 10) +
+                              " 轮 · " +
+                              (data.policy?.tokens
+                                ? data.policy.tokens + " Token"
+                                : "Token 不限额") +
+                              "。严重变形建议重新建模。"
                             : "仅修补网格、合并刻字底座和二维码槽，不调整五官。"
                           : "使用已审核的精修模型，切片完成后等待人工审核。"}
                       </small>
@@ -1130,6 +1149,21 @@ function Timeline({
                               ? " · 自动识别底座"
                               : " · 历史指定切除 " + t.cut + "%")}
                       </p>
+                    )}
+                    {t.refs?.length && t.roundLimit ? (
+                      <p>
+                        最多 {t.roundLimit} 轮 ·{" "}
+                        {t.tokenLimit
+                          ? t.tokenLimit + " Token"
+                          : "Token 不限额"}
+                      </p>
+                    ) : null}
+                    {!!t.rounds?.length && (
+                      <RoundList
+                        rounds={t.rounds}
+                        best={t.bestRound}
+                        rows={(data.usage || []).filter((r) => r.job === -t.id)}
+                      />
                     )}
                     {t.report && (
                       <InspectionReport report={t.report} mode={t.inspection} />

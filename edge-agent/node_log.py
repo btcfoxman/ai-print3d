@@ -60,11 +60,13 @@ class Journal:
             self.db.execute("CREATE INDEX IF NOT EXISTS pending ON events(scope,sent,ts)")
             self.db.execute("DELETE FROM events WHERE ts<=?", (time.time() - DAY,))
 
-    def append(self, kind, title, *, task=None, status=0, elapsed=0, request=None, result=None, failed=False):
+    def append(self, kind, title, *, task=None, status=0, elapsed=0, request=None, result=None, failed=False, meter=None):
         item = dict(id=uuid4().hex, ts=int(time.time()), kind=kind,
                     task=_task.get() if task is None else task, title=redact(title, self.secrets)[:160],
                     status=status, elapsed=int(elapsed * 1000), failed=failed,
                     request=redact(request, self.secrets), result=redact(result, self.secrets))
+        if kind=="ai" and meter is not None:
+            item["meter"]=meter
         with self.lock, self.db:
             self.db.execute("INSERT INTO events VALUES(?,?,?,0,?)",
                             (item["id"], self.scope, item["ts"], json.dumps(item, ensure_ascii=False)))

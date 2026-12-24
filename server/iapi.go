@@ -275,6 +275,7 @@ func (c modelConfig) call(label, endpoint, ctype string, body io.Reader, options
 	case "视频":
 		a.model = c.Video
 		p := c.step("video", actionInput{})
+		a.duration = p.Duration
 		a.options = fmt.Sprintf("%s · %d s · %s", p.Resolution, p.Duration, p.Ratio)
 	case "视频进度":
 		a.model = c.Video

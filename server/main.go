@@ -112,6 +112,7 @@ func main() {
 		case "scheduler":
 			go purgeMedia()
 			go syncSpaces()
+			go reconcileUsageLoop()
 			schedule()
 			return
 		}
@@ -209,6 +210,10 @@ func routes() http.Handler {
 	m.HandleFunc("GET /admin/s3c", adminS3C)
 	m.HandleFunc("POST /admin/s3c", adminS3C)
 	m.HandleFunc("GET /admin/node/versions", manageVersions)
+	m.HandleFunc("GET /admin/node/policy", refinePolicy)
+	m.HandleFunc("POST /admin/node/policy", refinePolicy)
+	m.HandleFunc("GET /admin/node/samples", sampleExport)
+	m.HandleFunc("POST /admin/orders/{id}/usage", settleUsage)
 	m.HandleFunc("POST /admin/node/versions", manageVersions)
 	m.HandleFunc("GET /admin/node/versions/{version}", manageVersions)
 	m.HandleFunc("GET /node/tasks/{task}/{op}", nodeAPI)

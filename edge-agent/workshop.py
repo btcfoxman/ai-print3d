@@ -18,6 +18,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from zipfile import ZipFile
 
 import trimesh as tm
+import ai_meter
 import node_log
 import node_update
 import portrait
@@ -55,6 +56,7 @@ def call(url, secret, body=None, *, timeout=180):
         headers.update(node_update.identity())
         headers["X-Print3D-Direct-Output"] = "1"
         headers["X-Print3D-Inspection"] = "1"
+        headers["X-Print3D-Rounds"] = "1"
         headers["X-Print3D-Vision"] = "1"
         headers["X-Print3D-Auto-Base"] = "1"
         headers["X-Print3D-External-Input"] = "1"
@@ -62,6 +64,10 @@ def call(url, secret, body=None, *, timeout=180):
         headers["Authorization"] = "Bearer " + secret
     data = body if binary or body is None else json.dumps(body).encode()
     ai = url.endswith("/chat/completions")
+    budget = ai_meter.active.get() if ai else None
+    meter = {}
+    if budget:
+        body = budget.before(body)
     op = urlsplit(url).path.rsplit("/",1)[-1]
     if "/api/v1/node/versions/" in url:
         op = "versions/" + op
@@ -76,6 +82,8 @@ def call(url, secret, body=None, *, timeout=180):
             if ai:
                 result = raw.decode("utf8", "replace")
             value = json.loads(raw)
+            if ai:
+                meter = ai_meter.usage(value, getattr(reply,"headers",{}))
             if ai and isinstance(value, dict) and value.get("choices"):
                 # Preserve the actual decision even if vendor metadata is very large.
                 try:
@@ -108,7 +116,9 @@ def call(url, secret, body=None, *, timeout=180):
             ]) if isinstance(m.get("content"),list) else m for m in body["messages"]])
             if failed or not isinstance(result,dict) or re.search(r"(?i)data:|[a-z0-9+/]{128}",str(result)):
                 result = "视觉响应已隐藏"
-        record(category, title, task=task_id, request=request, result=result, status=status,
+        if budget:
+            budget.charge(meter)
+        record(category, title, task=task_id, request=request, result=result, status=status,meter=meter,
                elapsed=time.monotonic()-started, failed=failed)
 
 
@@ -379,7 +389,13 @@ def visual_edit(cfg, task, route, report, mesh, reviewers=None):
                 "expressions, details, proportions and base remain intact. Reply with decision accept "
                 "or review and a Chinese reason.", {"instruction":task["instruction"]},images))
             return isinstance(reply,dict) and reply.get("decision")=="accept" and bool(reply.get("reason"))
-        reviewers.append(verify_wall)
+        def guarded_review(before,after):
+            try:
+                return verify_wall(before,after)
+            except ai_meter.BudgetStop:
+                report("Token 预算不足，舍弃未复核的加厚候选")
+                return False
+        reviewers.append(guarded_review)
     return portrait.repair(mesh,task,refs,ask,report)
 
 
@@ -638,7 +654,7 @@ def upload_result(route, secret, target, revision, report, summary):
 
 
 def execute(cfg, task, notify=None):
-    with node_log.task_scope(task["id"]):
+    with node_log.task_scope(task["id"]), ai_meter.scope(task):
         record("runtime","开始精修" if task["step"]=="refine" else "开始切片",
                request={"revision":task.get("revision"),"people":task.get("people")})
         try:

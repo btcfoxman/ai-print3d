@@ -5,6 +5,7 @@ import { Box, Printer } from "lucide-react";
 import "./style.css";
 import { external, saveMaterial } from "./external-media";
 import { S3Config } from "./s3c";
+import { RefinePolicy } from "./ai-usage";
 import { NodeVersions } from "./node-versions";
 import { NodeLogs } from "./node-logs";
 import { OrderMaterials } from "./order-materials";
@@ -878,7 +879,12 @@ function Admin() {
             )}
           </article>
         )}
-        {page === "system" && !sales && !s3c && <NodeVersions api={api} />}
+        {page === "system" && !sales && !s3c && (
+          <>
+            <RefinePolicy api={api} />
+            <NodeVersions api={api} />
+          </>
+        )}
         {page === "settings" && (
           <AIStudio
             api={api}

@@ -1,0 +1,93 @@
+import unittest
+from unittest.mock import patch
+import numpy as np
+import ai_meter
+import portrait
+from test_portrait import model
+from surface import Review
+
+
+def plan(move):
+    return dict(
+        decision="edit",
+        reason="修鼻尖",
+        strokes=[
+            dict(crop=1, feature="nose", x=500, y=500, radius=4, move=[0, 0, move])
+        ],
+    )
+
+
+class TestRounds(unittest.TestCase):
+    def run_rounds(self, replies, limit=10):
+        mesh = model()
+        found = dict(
+            decision="edit",
+            reason="需要微调",
+            faces=[dict(view=0, x=500, y=500, span=800)],
+        )
+        task = dict(instruction="修鼻尖", people=1, step="refine", roundLimit=limit)
+        with patch.object(portrait, "record") as log, ai_meter.scope(task):
+            answers = iter([found] + replies)
+
+            def ask(messages):
+                v = next(answers)
+                if isinstance(v, Exception):
+                    raise v
+                return v
+
+            result = portrait.repair(mesh, task, [], ask, lambda _: None)
+        return mesh, result, log
+
+    def test_reject_then_improve_then_stop(self):
+        mesh, result, log = self.run_rounds(
+            [
+                plan(0.4),
+                dict(decision="retry", reason="过高"),
+                plan(0.2),
+                dict(decision="improve", reason="还可抬高"),
+                plan(0.1),
+                dict(decision="accept", reason="通过"),
+            ]
+        )
+        self.assertAlmostEqual(-mesh.bounds[0, 1], 18.3, delta=0.01)
+        self.assertIn("采用第 3 轮", result)
+        self.assertEqual(log.call_args.kwargs["result"]["best"], 3)
+
+    def test_keeps_verified_best_at_limit_or_before_unverified_update(self):
+        base = [plan(0.25), dict(decision="improve", reason="可继续")]
+        for tail in (
+            [plan(-0.2), dict(decision="retry", reason="变差")],
+            [plan(0.3), ai_meter.BudgetStop("限额")],
+            [plan(0.25)],
+        ):
+            mesh, result, _ = self.run_rounds(base + tail, 2)
+            self.assertAlmostEqual(-mesh.bounds[0, 1], 18.25, delta=0.01)
+            self.assertIn("采用第 1 轮", result)
+        with self.assertRaises(Review):
+            self.run_rounds([plan(0.3), dict(decision="retry", reason="不足")], 1)
+
+    def test_cumulative_geometry_limit(self):
+        mesh, _, _ = self.run_rounds(
+            [plan(0.7), dict(decision="improve", reason="继续"), plan(0.6)], 2
+        )
+        self.assertLessEqual(
+            np.linalg.norm(mesh.vertices - model().vertices, axis=1).max(), 0.71
+        )
+
+    def test_budget_includes_usage_and_fails_closed_when_unknown(self):
+        b = ai_meter.Budget(600)
+        m = ai_meter.usage(
+            {"usage": {"input_tokens": 300, "output_tokens": 125}},
+            {"X-LiteLLM-Response-Cost": "0.018"},
+        )
+        b.charge(m)
+        self.assertEqual(m["amount"], 0.018)
+        self.assertEqual(b.before({})["max_tokens"], 175)
+        b.charge({"tokens": 180})
+        with self.assertRaises(ai_meter.BudgetStop):
+            b.before({})
+        b = ai_meter.Budget(900)
+        b.charge({})
+        with self.assertRaises(ai_meter.BudgetStop):
+            b.before({})
+        self.assertEqual(ai_meter.Budget(0).before({}), {})
