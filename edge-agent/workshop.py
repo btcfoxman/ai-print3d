@@ -261,7 +261,12 @@ def plan_work(cfg, task, mesh, evidence=None):
 
 
 def refine(mesh, up, task, plan, target):
-    mesh.merge_vertices(digits_vertex=plan["weld_digits"])
+    # A valid high-resolution GLB can have distinct vertices closer than
+    # the proposed precision. Only weld when the mesh actually needs repair.
+    if not mesh.is_volume:
+        mesh.merge_vertices(digits_vertex=plan["weld_digits"])
+    else:
+        record("runtime","网格已闭合，保留原始顶点")
     mesh.process(validate=True)
     mesh.fill_holes()
     mesh.fix_normals(multibody=True)
@@ -326,7 +331,7 @@ def slice_model(cfg, mesh, up, plan, target):
 def execute(cfg, task, notify=None):
     with node_log.task_scope(task["id"]):
         record("runtime","开始精修" if task["step"]=="refine" else "开始切片",
-               request={"revision":task["revision"],"people":task["people"]})
+               request={"revision":task.get("revision"),"people":task.get("people")})
         try:
             ok = run_task(cfg, task, notify)
         except Exception as exc:

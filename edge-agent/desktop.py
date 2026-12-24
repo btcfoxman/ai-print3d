@@ -85,11 +85,11 @@ class Desktop:
         importer.grid(row=0, column=2)
         self.controls.append(importer)
         defaults = read_settings(pc.ROOT / "node.example.json")
-        notice = "请先填写或导入配置。点击「启动节点」后才会领取工单。"
+        notice = "请先填写或导入配置。接单期间屏幕保持常亮，脱敏日志自动同步到本站。"
         if path.is_file():
             try:
                 defaults.update(read_settings(path))
-                notice = "已读取本机配置。检查通过后可以启动。"
+                notice = "已读取本机配置。接单期间屏幕保持常亮，脱敏日志自动同步到本站。"
             except ValueError as exc:
                 notice = str(exc)
         names = {"site": "站点地址", "token": "节点令牌", "ai": "AI 地址", "model": "模型名称",
