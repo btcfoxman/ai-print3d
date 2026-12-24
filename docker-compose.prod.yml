@@ -2,10 +2,11 @@ name: ai-print3d
 x-api: &api
   image: ${REGISTRY_IMAGE:?}:ai-print3d-api-${IMAGE_TAG:?}
   env_file: .env
-  environment: &api-env
+  environment:
     DATABASE_URL: postgres://print3d:${POSTGRES_PASSWORD:?}@postgres/print3d?sslmode=disable
     MEDIA_DIR: /media3d
     REQUIRE_S3_CENTER: "1"
+    NODE_RELEASE_CLOUD: "1"
     REVISION: ${IMAGE_TAG}
   volumes: [media:/media3d]
   restart: unless-stopped
@@ -36,10 +37,6 @@ services:
     restart: "no"
   api:
     <<: *api
-    volumes: [media:/media3d, "./runtime/node-versions:/node-versions:ro"]
-    environment:
-      <<: *api-env
-      NODE_RELEASES: /node-versions
     ports: ["127.0.0.1:18301:8080"]
   worker:
     <<: *api

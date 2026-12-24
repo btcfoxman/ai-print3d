@@ -4,15 +4,13 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,45 +36,91 @@ func (v nodeVersion) number() int {
 	n, _ := strconv.Atoi(strings.TrimPrefix(v.Version, "1.0."))
 	return n
 }
-func (v nodeVersion) path() string { return filepath.Join(env("NODE_RELEASES"), v.Version+".exe") }
+
+const releasePrefix = "ai-print3d/node-versions/"
+
+func (v nodeVersion) object(ext string) string { return releasePrefix + v.Version + ext }
+func (v nodeVersion) valid() bool {
+	sig, err := hex.DecodeString(v.Signature)
+	return err == nil && nodeVersionPattern.MatchString(v.Version) && v.Size > 0 && v.Size <= 256<<20 &&
+		ed25519.Verify(nodePublicKey, v.message(), sig)
+}
+
+type releaseIndex struct {
+	build          int
+	bucket, digest string
+	published      int64
+}
+
+func loadManifest(entry releaseIndex) (nodeVersion, error) {
+	var v nodeVersion
+	version := "1.0." + strconv.Itoa(entry.build)
+	g, err := cloudGrant(entry.bucket, releasePrefix+version+".json", 300)
+	if err != nil || g.ObjectSize > 4096 {
+		return v, storageErr
+	}
+	req, err := http.NewRequest("GET", g.Request.URL, nil)
+	if err != nil {
+		return v, storageErr
+	}
+	req.Header = g.Request.Headers.Clone()
+	res, err := slow.Do(req)
+	if err != nil {
+		return v, storageErr
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 4097))
+	if err != nil || res.StatusCode != 200 || int64(len(data)) != g.ObjectSize || hash(string(data)) != entry.digest ||
+		json.Unmarshal(data, &v) != nil || v.Version != version || !v.valid() {
+		return nodeVersion{}, storageErr
+	}
+	v.Published = entry.published
+	return v, nil
+}
+
+// Only signed, immutable metadata is cached in memory. A new index or a
+// process restart causes a fresh S3C fetch. Never persist download tickets.
+var manifestCache = struct {
+	sync.Mutex
+	versions map[string]nodeVersion
+}{}
 
 func nodeCatalog() ([]nodeVersion, error) {
-	versions := []nodeVersion{}
-	dir := env("NODE_RELEASES")
-	if dir == "" {
-		return versions, nil
-	}
-	files, err := os.ReadDir(dir)
+	rows, err := db.Query(ctx, `SELECT build,bucket,manifest_sha,extract(epoch from published)::bigint FROM node_releases ORDER BY build DESC LIMIT 5`)
 	if err != nil {
 		return nil, err
 	}
-	for _, file := range files {
-		if !strings.HasSuffix(file.Name(), ".json") {
-			continue
+	defer rows.Close()
+	var index []releaseIndex
+	for rows.Next() {
+		var e releaseIndex
+		if rows.Scan(&e.build, &e.bucket, &e.digest, &e.published) != nil {
+			return nil, storageErr
 		}
-		raw, e := os.ReadFile(filepath.Join(dir, file.Name()))
-		var v nodeVersion
-		if e != nil || json.Unmarshal(raw, &v) != nil || !nodeVersionPattern.MatchString(v.Version) || file.Name() != v.Version+".json" {
-			continue
+		index = append(index, e)
+	}
+	if rows.Err() != nil || len(index) == 0 && env("NODE_RELEASE_CLOUD") == "1" {
+		return nil, storageErr
+	}
+	manifestCache.Lock()
+	defer manifestCache.Unlock()
+	versions := make([]nodeVersion, 0, len(index))
+	next := make(map[string]nodeVersion)
+	for _, e := range index {
+		v, ok := manifestCache.versions[e.digest]
+		if !ok {
+			v, err = loadManifest(e)
+			if err != nil {
+				return nil, err
+			}
 		}
-		sig, _ := hex.DecodeString(v.Signature)
-		if !ed25519.Verify(nodePublicKey, v.message(), sig) {
-			continue
+		if v.number() != e.build || e.bucket != env("S3_CENTER_BUCKET") {
+			return nil, storageErr
 		}
-		info, e := os.Stat(v.path())
-		if e != nil || !info.Mode().IsRegular() || info.Size() != v.Size {
-			continue
-		}
-		v.Published = info.ModTime().Unix()
+		next[e.digest] = v
 		versions = append(versions, v)
 	}
-	sort.Slice(versions, func(i, j int) bool { return versions[i].number() > versions[j].number() })
-	if len(versions) > 5 {
-		versions = versions[:5]
-	}
-	if len(versions) == 0 {
-		return nil, errors.New("no valid node release")
-	}
+	manifestCache.versions = next
 	return versions, nil
 }
 
@@ -98,16 +142,55 @@ func serveNodeDownload(w http.ResponseWriter, r *http.Request, versions []nodeVe
 		if v.Version != r.PathValue("version") {
 			continue
 		}
-		file, err := os.Open(v.path())
-		if err != nil {
-			break
+		g, err := cloudGrant(env("S3_CENTER_BUCKET"), v.object(".exe"), 900)
+		if err != nil || g.ObjectSize != v.Size {
+			fail(w, 503, "S3C 文件暂不可用")
+			return
 		}
-		defer file.Close()
-		name := "Print3D-" + v.Version + ".exe"
-		w.Header().Set("Content-Disposition", "attachment; filename="+name)
+		if r.URL.Query().Get("external") == "1" {
+			writeGrant(w, g)
+			return
+		}
+		// Older signed clients explicitly reject redirects. Relay the requested
+		// range, without copying the node credential or buffering to disk.
+		req, err := http.NewRequestWithContext(r.Context(), "GET", g.Request.URL, nil)
+		if err != nil {
+			fail(w, 503, "请求失败")
+			return
+		}
+		req.Header = g.Request.Headers.Clone()
+		if req.Header == nil {
+			req.Header = http.Header{}
+		}
+		span := r.Header.Get("Range")
+		if span != "" {
+			if !regexp.MustCompile("^bytes=[0-9]+-[0-9]*$").MatchString(span) {
+				fail(w, 416, "Range")
+				return
+			}
+			req.Header.Set("Range", span)
+		}
+		res, err := slow.Do(req)
+		if err != nil {
+			fail(w, 502, "下载失败")
+			return
+		}
+		defer res.Body.Close()
+		if (span == "" && res.StatusCode != 200) || (span != "" && res.StatusCode != 206) {
+			fail(w, 502, "下载失败")
+			return
+		}
+		for _, k := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
+			if h := res.Header.Get(k); h != "" {
+				w.Header().Set(k, h)
+			}
+		}
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set("Content-Disposition", "attachment; filename=Print3D-"+v.Version+".exe")
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		http.ServeContent(w, r, name, time.Time{}, file)
+		w.WriteHeader(res.StatusCode)
+		_, _ = io.Copy(w, io.LimitReader(res.Body, v.Size))
 		return
 	}
 	fail(w, 404, "版本不存在")

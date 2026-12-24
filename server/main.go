@@ -86,6 +86,11 @@ func main() {
 	defer db.Close()
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "node-release", "node-import":
+			if releaseCommand(os.Args[1:]) != nil {
+				log.Fatal("S3C release operation failed")
+			}
+			return
 		case "migrate":
 			_, err = db.Exec(ctx, schema)
 			if err != nil {

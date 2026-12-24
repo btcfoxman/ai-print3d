@@ -46,6 +46,9 @@ ALTER TABLE node_tasks ALTER COLUMN cut DROP NOT NULL;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS external_input boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS pinned_version text NOT NULL DEFAULT '';
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS node_version text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS node_releases(
+ build int PRIMARY KEY CHECK(build>0), bucket text NOT NULL, manifest_sha text NOT NULL,
+ published timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS node_installs(
  version text NOT NULL, device text NOT NULL, seen timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(version,device));
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS auto_base boolean NOT NULL DEFAULT false;

@@ -215,6 +215,9 @@ func removeBatch() {
 	}
 }
 func erase(key, backend, bucket, name string) error {
+	if backend == "node_release" {
+		return deleteRelease(bucket, name)
+	}
 	if !materialKey.MatchString(key) {
 		return storageErr
 	}

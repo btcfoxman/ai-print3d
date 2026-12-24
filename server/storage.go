@@ -92,11 +92,15 @@ func s3Put(key, bucket, name, idem string) error {
 	if typ == "" {
 		typ = "application/octet-stream"
 	}
-	g, e := control("POST", "/v1/uploads", idem, M{"bucket": bucket, "key": name, "size": info.Size(), "content_type": typ})
+	return s3PutBody(f, info.Size(), typ, bucket, name, idem)
+}
+
+func s3PutBody(f io.Reader, size int64, typ, bucket, name, idem string) error {
+	g, e := control("POST", "/v1/uploads", idem, M{"bucket": bucket, "key": name, "size": size, "content_type": typ})
 	if errors.Is(e, abortedUpload) {
 		return e
 	}
-	if e != nil || g.ID == "" || g.Size != info.Size() {
+	if e != nil || g.ID == "" || g.Size != size {
 		return storageErr
 	}
 	route := "/v1/uploads/" + url.PathEscape(g.ID)
@@ -110,7 +114,7 @@ func s3Put(key, bucket, name, idem string) error {
 		if e != nil {
 			return storageErr
 		}
-		r.ContentLength = info.Size()
+		r.ContentLength = size
 		r.Header = g.Upload.Headers.Clone()
 		// The scheduler leases a transfer for 20 minutes. Large mesh uploads
 		// can take substantially longer than a control API call.
@@ -134,7 +138,7 @@ func s3Put(key, bucket, name, idem string) error {
 			time.Sleep(time.Second)
 		}
 	}
-	if e != nil || g.Status != "committed" || g.Logical != bucket+"/"+name || g.Size != info.Size() {
+	if e != nil || g.Status != "committed" || g.Logical != bucket+"/"+name || g.Size != size {
 		return storageErr
 	}
 	return nil

@@ -5,17 +5,70 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNodePolicyAndDownloads(t *testing.T) {
 	checkoutDatabase(t)
-	dir := t.TempDir()
-	t.Setenv("NODE_RELEASES", dir)
+	t.Setenv("S3_CENTER_API", "https://center.example")
+	t.Setenv("S3_CENTER_BUCKET", "assets")
+	t.Setenv("S3_CENTER_TOKEN", "mock")
+	previous := slow
+	defer func() { slow = previous }()
+	objects := map[string][]byte{}
+	current := ""
+	var length int64
+	slow = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if r.URL.Host == "center.example" {
+			if r.Header.Get("Authorization") != "Bearer mock" {
+				t.Fatal("control token")
+			}
+			if strings.HasSuffix(r.URL.Path, "/complete") {
+				send(w, M{"status": "committed", "logical_key": "assets/" + current, "declared_bytes": length})
+				return w.Result(), nil
+			}
+			b := decodePay(r.Body)
+			current = field(b, "key")
+			if !strings.HasPrefix(current, releasePrefix) {
+				t.Fatal("wrong scope")
+			}
+			signed := func(method string) M {
+				return M{"method": method, "expires_at": time.Now().Add(time.Minute), "url": "https://objects.example/" + current, "headers": http.Header{"X-Pin": {"yes"}}}
+			}
+			switch r.URL.Path {
+			case "/v1/uploads":
+				if r.Header.Get("Idempotency-Key") == "" {
+					t.Fatal("missing idempotency key")
+				}
+				length = int64(b["size"].(float64))
+				send(w, M{"id": "stub", "declared_bytes": length, "upload": signed("PUT")})
+			case "/v1/objects/presign":
+				send(w, M{"bucket": "assets", "key": current, "size_bytes": len(objects[current]), "request": signed("GET")})
+			case "/v1/objects/delete":
+				delete(objects, current)
+				w.WriteHeader(204)
+			default:
+				t.Fatal("control request")
+			}
+		} else {
+			if r.Header.Get("Authorization") != "" || r.Header.Get("X-Pin") != "yes" {
+				t.Fatal("credential isolation")
+			}
+			path := strings.TrimPrefix(r.URL.Path, "/")
+			if r.Method == "PUT" {
+				objects[path], _ = io.ReadAll(r.Body)
+			} else {
+				http.ServeContent(w, r, "test.bin", time.Time{}, bytes.NewReader(objects[path]))
+			}
+		}
+		return w.Result(), nil
+	})}
 	old := nodePublicKey
 	defer func() { nodePublicKey = old }()
 	public, key, _ := ed25519.GenerateKey(nil)
@@ -26,10 +79,20 @@ func TestNodePolicyAndDownloads(t *testing.T) {
 		if i == 13 {
 			v.SHA = hash("other")
 		}
-		raw, _ := json.Marshal(v)
-		if os.WriteFile(filepath.Join(dir, v.Version+".json"), raw, 0600) != nil || os.WriteFile(v.path(), []byte("test"), 0600) != nil {
-			t.Fatal("write fixture")
+		objects[v.object(".exe")] = []byte("test")
+		err := registerRelease(v)
+		if (i == 13) != (err != nil) {
+			t.Fatal(i, err)
 		}
+		if i == 12 {
+			if err = registerRelease(v); err != nil {
+				t.Fatal("not idempotent", err)
+			}
+		}
+	}
+	removeBatch()
+	if objects[releasePrefix+"1.0.7.exe"] != nil || objects[releasePrefix+"1.0.7.json"] != nil {
+		t.Fatal("expired objects retained")
 	}
 	versions, err := nodeCatalog()
 	if err != nil || len(versions) != 5 || versions[0].Version != "1.0.12" || versions[4].Version != "1.0.8" {
@@ -47,7 +110,7 @@ func TestNodePolicyAndDownloads(t *testing.T) {
 		r.Header.Set("X-Print3D-Version", version)
 		r.Header.Set("X-Print3D-Install", strings.Repeat("a", 32))
 		w := httptest.NewRecorder()
-		if strings.HasSuffix(path, "/1.0.12") {
+		if strings.HasSuffix(r.URL.Path, "/1.0.12") {
 			r.SetPathValue("version", "1.0.12")
 			r.Header.Set("Range", "bytes=1-2")
 		}
@@ -72,6 +135,11 @@ func TestNodePolicyAndDownloads(t *testing.T) {
 	}
 	if req("GET", "/node/versions/1.0.12", secret, "", "", 206) != "es" {
 		t.Fatal("range")
+	}
+	var download struct{ URL string }
+	json.Unmarshal([]byte(req("GET", api+"/1.0.12?external=1", adminKey, "", "", 200)), &download)
+	if !strings.HasPrefix(download.URL, "https://objects.example/") {
+		t.Fatal("missing external grant")
 	}
 	req("POST", api, adminKey, "", `{"pin":"1.0.7"}`, 400)
 	if !strings.Contains(req("POST", api, adminKey, "", `{"pin":"1.0.9"}`, 200), `"installs":1`) {

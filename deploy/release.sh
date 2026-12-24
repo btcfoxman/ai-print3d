@@ -8,8 +8,6 @@ trap 'rm -f "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG" || true' EXIT
 exec 9>runtime/deploy.lock
 flock -n 9
 test -s .env
-mkdir -p runtime/node-versions
-chmod 755 runtime/node-versions
 export COMPOSE_FILE="releases/$IMAGE_TAG.yml"
 compose(){ docker compose --project-directory "$PWD" --env-file .env -f "$COMPOSE_FILE" "$@"; }
 compose config --quiet
@@ -48,7 +46,17 @@ health(){
   done
   return 1
 }
-if compose run --rm --no-deps --interactive=false migrate </dev/null && compose up -d --no-build --pull never && health; then
+import_releases(){
+  # One-time cutover. Read only signed metadata from the old deployment.
+  # The binaries must already be verified in S3C before changing the API.
+  if [ -d runtime/node-versions ] && grep -q 'NODE_RELEASE_CLOUD' "$COMPOSE_FILE"; then
+    local metadata=(runtime/node-versions/1.0.*.json)
+    if [ -f "`{metadata[0]}" ]; then
+      cat "`{metadata[@]}" | compose run --rm --no-deps -T migrate node-import || return 1
+    fi
+  fi
+}
+if compose run --rm --no-deps --interactive=false migrate </dev/null && import_releases && compose up -d --no-build --pull never && health; then
   cp "$COMPOSE_FILE" docker-compose.yml
   echo "$IMAGE_TAG" > releases/current
   compose config --images > "releases/$IMAGE_TAG.images"
