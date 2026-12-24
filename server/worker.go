@@ -44,6 +44,7 @@ const retryEligible = `EXISTS (SELECT FROM orders o WHERE o.id=q.oid
 func schedule() {
 	for {
 		_, e := db.Exec(ctx, `DELETE FROM ai_calls WHERE started<now()-interval '30 days';
+ DELETE FROM node_events WHERE received_at<now()-interval '30 days';
  DELETE FROM customer_sessions WHERE expires<=now();
  WITH expired AS (DELETE FROM media WHERE kind='ai_reference' AND created<now()-interval '16 minutes' RETURNING key,backend,bucket,object_key)
  INSERT INTO media_deletions(key,backend,bucket,object_key) SELECT key,backend,bucket,object_key FROM expired ON CONFLICT DO NOTHING;

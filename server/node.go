@@ -120,6 +120,10 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/node/logs" {
+		receiveEvents(w, r)
+		return
+	}
 	if r.URL.Path == "/node/claim" {
 		auto := r.Header.Get("X-Print3D-Auto-Base") == "1"
 		direct := r.Header.Get("X-Print3D-External-Input") == "1"

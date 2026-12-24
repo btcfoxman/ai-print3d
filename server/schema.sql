@@ -158,3 +158,12 @@ CREATE OR REPLACE VIEW manual_job_retries AS
      AND (o.stage='model_failed' OR (o.stage IN ('review','refining','slicing','refine_review','slice_review','queued','quality','packing')
         AND o.stage=j.payload->'build'->>'prior'))
  END;
+
+CREATE TABLE IF NOT EXISTS node_events(
+ seq bigserial PRIMARY KEY, event_id text NOT NULL UNIQUE, task bigint REFERENCES node_tasks(id) ON DELETE CASCADE,
+ logged_at timestamptz NOT NULL, received_at timestamptz NOT NULL DEFAULT now(),
+ kind text NOT NULL, title text NOT NULL, failed boolean NOT NULL, status int NOT NULL, elapsed int NOT NULL,
+ request text NOT NULL,result text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS node_events_task ON node_events(task,seq DESC);
+CREATE INDEX IF NOT EXISTS node_events_received ON node_events(received_at);

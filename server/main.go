@@ -189,6 +189,8 @@ func routes() http.Handler {
 	m.HandleFunc("POST /admin/orders/{id}/production/{step}", workUpload)
 	m.HandleFunc("POST /admin/node/pair", pairNode)
 	m.HandleFunc("POST /admin/orders/{id}/node/{step}", requestWork)
+	m.HandleFunc("GET /admin/node/logs", nodeLogs)
+	m.HandleFunc("POST /node/logs", nodeAPI)
 	m.HandleFunc("POST /node/claim", nodeAPI)
 	m.HandleFunc("GET /node/tasks/{task}/{op}", nodeAPI)
 	m.HandleFunc("POST /node/tasks/{task}/{op}", nodeAPI)
