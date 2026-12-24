@@ -79,7 +79,7 @@ class Journal:
         batch = []
         for row in rows:
             item = json.loads(row[0])
-            if batch and len(json.dumps(batch+[item]).encode()) > 60000:
+            if batch and len(json.dumps(batch+[item], ensure_ascii=False).encode()) > 60000:
                 break
             batch.append(item)
         if send(batch).get("ok") is not True:
@@ -133,14 +133,22 @@ def session(cfg, send, notify=print):
 
     def sync():
         backoff = 5
+        offline = False
         try:
             while True:
                 try:
-                    if journal.flush(send) and not stop.is_set():
+                    sent = journal.flush(send)
+                    if sent and offline:
+                        offline = False
+                        notify("节点日志同步已恢复")
+                    if sent and not stop.is_set():
                         backoff = 5
                         continue
                     backoff = 5
                 except Exception:
+                    if not offline:
+                        offline = True
+                        notify("节点日志暂未同步，24 小时内将自动重试")
                     backoff = min(60, backoff * 2)
                 if stop.wait(backoff):
                     try:

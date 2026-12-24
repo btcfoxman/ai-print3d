@@ -65,6 +65,13 @@ def call(url, secret, body=None, *, timeout=180):
             if ai:
                 result = raw.decode("utf8", "replace")
             value = json.loads(raw)
+            if ai and isinstance(value, dict) and value.get("choices"):
+                # Preserve the actual decision even if vendor metadata is very large.
+                try:
+                    result = {"content": value["choices"][0]["message"]["content"],
+                              "model": value.get("model"), "usage": value.get("usage")}
+                except (KeyError, TypeError, IndexError):
+                    pass
             if op=="claim" and value:
                 task_id = value.get("id")
                 category, result = "request", value.get("step")
@@ -75,7 +82,10 @@ def call(url, secret, body=None, *, timeout=180):
     except Exception as exc:
         status = getattr(exc, "code", status)
         if ai and isinstance(exc,HTTPError):
-            result = exc.read(4096).decode("utf8", "replace")
+            try:
+                result = exc.read(4096).decode("utf8", "replace")
+            except Exception:
+                pass
         result = result or error_label(exc)
         raise
     finally:
@@ -88,7 +98,7 @@ def listening(cfg, notify=print):
     def send(batch):
         # Use a separate transport so log delivery never logs itself.
         request = Request(cfg["site"].rstrip("/") + "/api/v1/node/logs",
-                          json.dumps(batch).encode(), {"Content-Type":"application/json",
+                          json.dumps(batch, ensure_ascii=False).encode(), {"Content-Type":"application/json",
                           "Authorization":"Bearer " + cfg["token"]})
         with build_opener(NoRedirect).open(request, timeout=8) as reply:
             return json.loads(reply.read(4096))

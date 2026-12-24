@@ -211,6 +211,12 @@ def self_test(root):
         cfg.update({k: str(pc.ROOT / "node.example.json") for k in pc.FILES})
         ui.populate(cfg)
         assert ui.check() and ui.save() and pc.config(config) == cfg
+        journal = node_log.Journal(cfg, work / "test.sqlite3")
+        try:
+            journal.append("runtime", "离线自检")
+            assert journal.flush(lambda batch: {"ok": batch[0]["title"] == "离线自检"})
+        finally:
+            journal.db.close()
         source = work / "sample.glb"
         # GLB is Y-up, unlike the usual Z-up print model.
         pc.tm.creation.box([10, 100, 12]).export(source)

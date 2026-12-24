@@ -53,7 +53,8 @@ class LogTests(unittest.TestCase):
                 with log.session(self.cfg,send), log.task_scope(123):
                     with patch.object(pc,"build_opener") as client:
                         reply=client.return_value.open.return_value.__enter__.return_value
-                        reply.read.return_value=b'{"choices":[{"message":{"content":"model output"}}]}'
+                        reply.read.return_value=json.dumps({"metadata":"x"*6000,
+                            "choices":[{"message":{"content":"model output"}}]}).encode()
                         reply.status=200
                         pc.call("https://example.org/chat/completions",self.cfg["ai_key"],{"messages":["prompt text"]})
                     raise TimeoutError()
