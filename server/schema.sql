@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS node_tasks(
  state text NOT NULL DEFAULT 'queued', message text NOT NULL DEFAULT '', result text, updated timestamptz NOT NULL DEFAULT now(), UNIQUE(oid,revision));
 -- NULL means automatic pedestal recognition. Preserve measurements on legacy jobs.
 ALTER TABLE node_tasks ALTER COLUMN cut DROP NOT NULL;
+ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS vision_refs jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS continue_refine boolean NOT NULL DEFAULT false;
+ALTER TABLE workshop ADD COLUMN IF NOT EXISTS vision boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS external_input boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS pinned_version text NOT NULL DEFAULT '';
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS node_version text NOT NULL DEFAULT '';

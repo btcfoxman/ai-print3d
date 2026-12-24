@@ -103,6 +103,9 @@ func TestReplaceProductionOutputs(t *testing.T) {
 		if url == "claim" && b != nil {
 			r.Header.Set("X-Print3D-Auto-Base", "1")
 			r.Header.Set("X-Print3D-External-Input", "1")
+			if string(b) == "vision" {
+				r.Header.Set("X-Print3D-Vision", "1")
+			}
 		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
@@ -179,6 +182,48 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	result += "0"
 	node("POST", result, fixtureGLB(), 409)
 	fine := field(get(), "refined")
+	exec("UPDATE media SET backend='s3',bucket='assets',object_key='ai-print3d/models/'||key WHERE key IN ($1,$2)", fine, white)
+	visual := func(roles []string, code int) {
+		raw, _ := json.Marshal(M{"revision": get()["revision"], "refs": roles, "continuing": true})
+		post(root+"/node/refine", raw, true, code)
+	}
+	visual([]string{"photo"}, 409)
+	visual([]string{model}, 409)
+	visual([]string{"mono", "mono"}, 409)
+	visual([]string{"mono"}, 200)
+	if len(bytes.TrimSpace(node("POST", "claim", []byte("{}"), 200))) != 2 {
+		t.Fatal("old worker claimed visual edit")
+	}
+	var task M
+	json.Unmarshal(node("POST", "claim", []byte("vision"), 200), &task)
+	if task["source"] != fine || task["continuing"] != true || fmt.Sprint(task["refs"]) != "[mono]" {
+		t.Fatal("invalid visual task", task)
+	}
+	route := fmt.Sprintf("tasks/%.0f/", task["id"])
+	node("GET", route+"reference?role=photo", nil, 403)
+	node("GET", route+"reference?role=preview", nil, 403)
+	slow = &http.Client{Transport: checkoutTransport(func(r *http.Request) (*http.Response, error) {
+		body := decodePay(r.Body)
+		if field(body, "key") != "ai-print3d/models/"+white {
+			t.Fatal("wrong reference")
+		}
+		w := httptest.NewRecorder()
+		send(w, M{"bucket": "assets", "key": field(body, "key"), "size_bytes": 100, "request": M{"method": "GET", "url": "https://cdn.example/mono", "expires_at": time.Now().Add(time.Hour)}})
+		return w.Result(), nil
+	})}
+	node("GET", route+"reference?role=mono", nil, 200)
+	node("POST", route+"report", []byte(`{"failed":true,"message":"建议重新建模"}`), 200)
+	node("GET", route+"reference?role=mono", nil, 409)
+	check("refine_review", model, fine)
+	visual([]string{"mono"}, 200)
+	json.Unmarshal(node("POST", "claim", []byte("vision"), 200), &task)
+	prevFine := fine
+	node("POST", fmt.Sprintf("tasks/%.0f/result?ext=glb&size=%d&revision=%.0f&offset=0", task["id"], len(fixtureGLB()), task["revision"]), fixtureGLB(), 200)
+	fine = field(get(), "refined")
+	var parent string
+	if fine == prevFine || db.QueryRow(ctx, "SELECT source_key FROM media WHERE key=$1", fine).Scan(&parent) != nil || parent != prevFine {
+		t.Fatal("lost previous refinement")
+	}
 	post("/admin/node/pair", []byte(`{"revoke":true}`), true, 200)
 	node("POST", "claim", nil, 403)
 	action("approve-slice", 409)

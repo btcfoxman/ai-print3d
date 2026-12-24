@@ -28,7 +28,7 @@ func pairNode(w http.ResponseWriter, r *http.Request) {
 		digest = hash(key)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO workshop(singleton,digest) VALUES(true,$1)
- ON CONFLICT(singleton) DO UPDATE SET digest=excluded.digest,seen=NULL,auto_base=false,external_input=false`, digest); err != nil {
+ ON CONFLICT(singleton) DO UPDATE SET digest=excluded.digest,seen=NULL,auto_base=false,external_input=false,vision=false`, digest); err != nil {
 		fail(w, 503, "无法更新节点")
 		return
 	}
@@ -52,12 +52,14 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Revision    *int64
 		Instruction string
+		Refs        []string
+		Continuing  bool
 	}
 	if !input(w, r, &b) {
 		return
 	}
 	id, step := r.PathValue("id"), r.PathValue("step")
-	if b.Revision == nil || utf8.RuneCountInString(b.Instruction) > 600 || strings.ContainsRune(b.Instruction, 0) {
+	if (step != "refine" && (len(b.Refs) > 0 || b.Continuing)) || b.Revision == nil || utf8.RuneCountInString(b.Instruction) > 600 || strings.ContainsRune(b.Instruction, 0) {
 		fail(w, 400, "请检查版本和提示词")
 		return
 	}
@@ -81,6 +83,13 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		source, kind := model, "model"
+		if b.Continuing {
+			if len(b.Refs) == 0 || snap.Refined == "" {
+				fail(w, 409, "请确认当前精修成果与参考图")
+				return
+			}
+			source, kind = snap.Refined, "refine"
+		}
 		if step == "slice" {
 			source, kind = snap.Refined, "refine"
 		}
@@ -92,9 +101,23 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "请先取消当前 PC 任务")
 			return
 		}
-		tag, e := tx.Exec(ctx, `INSERT INTO node_tasks(oid,revision,step,source,instruction,cut)
-  SELECT oid,$2,$3,key,$4,NULL FROM media WHERE oid=$1 AND key=$5 AND kind=$6
-  AND EXISTS(SELECT FROM workshop WHERE digest<>'')`, id, *b.Revision+1, step, b.Instruction, source, kind)
+		refs := map[string]string{}
+		for _, role := range b.Refs {
+			var key string
+			// Freeze only approved assets from the confirmed snapshot. No client file keys.
+			if refs[role] != "" || tx.QueryRow(ctx, `SELECT m.key FROM orders o JOIN media m ON m.oid=o.id
+ WHERE o.id=$1 AND o.snapshot->>'preview'=o.preview AND o.preview<>'' AND m.backend='s3' AND m.kind=$2
+ AND m.key=CASE $2 WHEN 'preview' THEN o.preview WHEN 'mono' THEN o.snapshot->>'white'
+ WHEN 'model_grid' THEN o.snapshot->>'grid' WHEN 'photo' THEN o.snapshot->>'photo' END`, id, role).Scan(&key) != nil || !materialKey.MatchString(key) {
+				fail(w, 409, "参考图未确认或尚未转存，请刷新后再试")
+				return
+			}
+			refs[role] = key
+		}
+		tag, e := tx.Exec(ctx, `INSERT INTO node_tasks(oid,revision,step,source,instruction,cut,vision_refs,continue_refine)
+  SELECT oid,$2,$3,key,$4,NULL,$7,$8 FROM media WHERE oid=$1 AND key=$5 AND kind=$6
+  AND (NOT $8 OR EXISTS(SELECT FROM node_tasks t WHERE t.oid=$1 AND t.result=$5 AND t.step='refine' AND t.state='done'))
+  AND EXISTS(SELECT FROM workshop WHERE digest<>'')`, id, *b.Revision+1, step, b.Instruction, source, kind, refs, b.Continuing)
 		if e != nil || tag.RowsAffected() != 1 {
 			fail(w, 409, "请先配置 PC 节点，并核对上一步文件")
 			return
@@ -130,8 +153,9 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/node/claim" {
 		auto := r.Header.Get("X-Print3D-Auto-Base") == "1"
+		vision := r.Header.Get("X-Print3D-Vision") == "1"
 		direct := r.Header.Get("X-Print3D-External-Input") == "1"
-		_, _ = db.Exec(ctx, `UPDATE workshop SET seen=now(),auto_base=$2,external_input=$3 WHERE digest=$1 AND (seen IS NULL OR seen<now()-interval '20 seconds' OR auto_base<>$2 OR external_input<>$3)`, digest, auto, direct)
+		_, _ = db.Exec(ctx, `UPDATE workshop SET seen=now(),auto_base=$2,external_input=$3,vision=$4 WHERE digest=$1 AND (seen IS NULL OR seen<now()-interval '20 seconds' OR auto_base<>$2 OR external_input<>$3 OR vision<>$4)`, digest, auto, direct, vision)
 		if !direct || !spaceStorageReady() {
 			send(w, M{})
 			return
@@ -139,10 +163,11 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 		var raw json.RawMessage
 		err := db.QueryRow(ctx, `WITH picked AS (
   SELECT n.id,o.people,o.engraving FROM node_tasks n JOIN orders o ON o.id=n.oid AND o.work_rev=n.revision
-  WHERE n.state='queued' AND EXISTS(SELECT FROM media m WHERE m.key=n.source AND m.oid=n.oid AND m.backend='s3') AND ($1 OR n.step<>'refine' OR n.cut IS NOT NULL) ORDER BY n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
+  WHERE n.state='queued' AND ($3 OR n.vision_refs='{}') AND EXISTS(SELECT FROM media m WHERE m.key=n.source AND m.oid=n.oid AND m.backend='s3') AND ($1 OR n.step<>'refine' OR n.cut IS NOT NULL) ORDER BY n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
   UPDATE node_tasks n SET state='running',node_version=$2,updated=now() FROM picked p WHERE p.id=n.id
   RETURNING jsonb_build_object('id',n.id,'revision',n.revision,'step',n.step,'source',n.source,
-  'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut)`, auto, r.Header.Get("X-Print3D-Version")).Scan(&raw)
+  'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut,
+  'refs',ARRAY(SELECT jsonb_object_keys(n.vision_refs)), 'continuing', n.continue_refine)`, auto, r.Header.Get("X-Print3D-Version"), vision).Scan(&raw)
 		if err == pgx.ErrNoRows {
 			send(w, M{})
 			return
@@ -182,10 +207,17 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 	switch r.PathValue("op") {
 	case "input":
 		fail(w, http.StatusGone, "请更新 PC 节点以使用 S3 外链")
-	case "source":
+	case "source", "reference":
 		if r.Method != "GET" {
 			fail(w, 405, "GET")
 			return
+		}
+		if r.PathValue("op") == "reference" {
+			if step != "refine" || db.QueryRow(r.Context(), `SELECT vision_refs->>($2::text) FROM node_tasks
+ WHERE id=$1 AND state='running' AND revision=$3`, n, r.URL.Query().Get("role"), rev).Scan(&key) != nil || key == "" {
+				fail(w, 403, "未授权的参考图")
+				return
+			}
 		}
 		g, err := externalGrant(id, key, 900)
 		if err != nil {

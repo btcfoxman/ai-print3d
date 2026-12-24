@@ -30,6 +30,8 @@ export interface Job {
 }
 export interface History {
   nodeConfigured?: boolean;
+  vision?: boolean;
+  original?: string | null;
   autoBase?: boolean;
   externalInput?: boolean;
   tasks?: {
@@ -39,6 +41,8 @@ export interface History {
     message: string;
     instruction: string;
     cut: number | null;
+    refs?: string[];
+    continuing?: boolean;
     updated: string;
     result: string;
     revision: number;
@@ -381,7 +385,7 @@ export function materialFlow(d: History) {
   if (approved.length)
     rows.model.push({ input: pick(d.model), output: approved });
   rows.refine.push({
-    input: pick(d.model),
+    input: pick(d.files.find((f) => f.key === d.refined)?.source || d.model),
     output: [...pick(d.refined), ...log("approve-refine")],
   });
   rows.slice.push({

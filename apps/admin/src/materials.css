@@ -580,3 +580,41 @@ dialog.mat-modal {
 .mat-summary {
   flex-wrap: wrap;
 }
+
+.pc-plan .pc-refs {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 0 0;
+  border: 0;
+  border-top: 1px solid #cce3df;
+  font-size: 13px;
+}
+.pc-refs legend {
+  padding: 0 8px 0 0;
+  font-weight: 600;
+  color: #28645e;
+}
+.pc-refs label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 16px 4px 0;
+  cursor: pointer;
+}
+.pc-refs input[type="checkbox"] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #007369;
+}
+.mat-scroll .pc-size,
+.work-history .pc-success {
+  background: #e7f7f3;
+  color: #16685d;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+}

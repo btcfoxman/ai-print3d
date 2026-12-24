@@ -22,6 +22,7 @@ const history = {
   stage: "review",
   nodeConfigured: true,
   autoBase: true,
+  original: "photo.jpg",
   tasks: [],
   revision: 0,
   grid: "model_grid.jpg",
@@ -48,7 +49,7 @@ const history = {
     "audio.wav",
     "html.html",
   ]
-    .map((key) => ({ kind: key.split(".")[0], key, created }))
+    .map((key) => ({ kind: key.split(".")[0], key, created, storage: "s3" }))
     .concat(
       ["front", "back", "left", "right", "top", "bottom"].map((side) => ({
         side,
@@ -158,6 +159,8 @@ try {
           else {
             assert.equal(Object.hasOwn(body, "cut"), false);
             assert.equal(body.instruction, "修补孔洞");
+            assert.deepEqual(body.refs, ["preview", "mono"]);
+            assert.equal(body.continuing, false);
             details.tasks.unshift({
               id: 91,
               state: "queued",
@@ -540,6 +543,8 @@ try {
         await d.accept();
       };
       page.on("dialog", dialogue);
+      assert.equal(await dlg.getByLabel("真人原图").isChecked(), false);
+      assert.equal(await dlg.getByLabel("确认彩图").isChecked(), true);
       await dlg.getByLabel("精修调整要求").fill("修补孔洞");
       await page.screenshot({ path: dir + "/refine-" + width + ".png" });
       await dlg.getByRole("button", { name: "PC 智能精修" }).click();
@@ -557,6 +562,10 @@ try {
       await dlg
         .locator('.node-log-link[href="#node-logs/92"]')
         .waitFor({ state: "attached" });
+      assert.equal(await dlg.locator("#mat-refine .warning").count(), 0);
+      await dlg.locator("#mat-refine .pc-success").first().waitFor();
+      await dlg.getByLabel("继续精修当前成果，保留底座").check();
+      await page.screenshot({ path: dir + "/pc-success-" + width + ".png" });
       await perform("精修审核通过");
       await upload("slice", "print.gcode");
       await perform("切片审核通过");

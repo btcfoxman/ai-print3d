@@ -92,7 +92,7 @@ jobs:
           Set-Content $path -Value $code -NoNewline -Encoding utf8
           New-Item -ItemType Directory -Path dist/edge-agent,dist/server
           Copy-Item -LiteralPath server/products.json,server/fonts -Destination dist/server -Recurse
-          foreach ($file in 'requirements.txt','node.example.json','Install.cmd','Start.cmd','workshop.py','prepare.py','pedestal.py','node_log.py','node_update.py') {
+          foreach ($file in 'requirements.txt','node.example.json','Install.cmd','Start.cmd','workshop.py','portrait.py','surface.py','prepare.py','pedestal.py','node_log.py','node_update.py') {
             Copy-Item -LiteralPath "edge-agent/$file" -Destination dist/edge-agent
           }
           Copy-Item -LiteralPath docs/workstation.md -Destination dist/README.md

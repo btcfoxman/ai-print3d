@@ -255,6 +255,11 @@ def self_test(root):
         pc.refine(mesh, up, dict(engraving="星光 A", people=1),
                   dict(weld_digits=7, smooth_passes=0, pedestal="absent"), target)
         assert target.stat().st_size > 84
+        from surface import Camera
+        from portrait import messages
+        model, _ = pc.load_model(target)
+        img, _ = Camera.overview(model, 0).render(model)
+        assert messages("fixture", {}, [("render", img)])[1]["content"][-1]["type"]=="image_url"
         root.destroy()
 
 

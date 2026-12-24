@@ -125,6 +125,15 @@ func saveProduction(w http.ResponseWriter, r *http.Request, task int64) {
 		return
 	} else if step == "slice" {
 		source, kind, field, next = snap.Refined, "refine", "slice", "slice_review"
+	} else if task != 0 {
+		var continuing bool
+		if tx.QueryRow(ctx, `SELECT continue_refine FROM node_tasks WHERE id=$1 AND oid=$2 AND revision=$3 AND state='running'`, task, id, rev).Scan(&continuing) != nil {
+			fail(w, 409, errWorkChanged.Error())
+			return
+		}
+		if continuing {
+			source, kind = snap.Refined, "refine"
+		}
 	}
 	var exists bool
 	if tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM media WHERE oid=$1 AND key=$2 AND kind=$3)`, id, source, kind).Scan(&exists) != nil || !exists {

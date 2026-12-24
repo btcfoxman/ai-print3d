@@ -528,6 +528,12 @@ const workMessages: Record<WorkAction, string> = {
   finish: "现场打印已完成，准备清床？",
   clear: "已取下成品并完成人工清床？",
 };
+const referenceNames: Record<string, string> = {
+  preview: "确认彩图",
+  mono: "白模图",
+  model_grid: "六视图",
+  photo: "真人原图",
+};
 function Timeline({
   data,
   tools,
@@ -606,7 +612,34 @@ function Timeline({
   const [notes, setNotes] = useState<Record<string, string>>({});
   const note = (step: string) =>
     notes[step] ?? data.tasks?.find((t) => t.step === step)?.instruction ?? "";
+  const [selection, setSelection] = useState<Record<string, boolean>>({});
+  const [resume, setResume] = useState(false);
+  useEffect(() => {
+    setSelection({});
+    setResume(false);
+  }, [tools.id, revision]);
+  const available = Object.entries({
+    preview: data.preview,
+    mono: data.white,
+    model_grid: data.grid,
+    photo: data.original,
+  })
+    .filter(
+      ([, key]) =>
+        data.confirmed &&
+        key &&
+        data.files.some((f) => f.key === key && f.storage === "s3"),
+    )
+    .map(([role]) => role);
+  const refs = available.filter(
+    (role) => selection[role] ?? ["preview", "mono"].includes(role),
+  );
+  const canResume =
+    data.refined &&
+    data.tasks?.some((t) => t.state === "done" && t.result === data.refined);
+  const continuing = !!canResume && resume && refs.length > 0;
   async function dispatch(step: string) {
+    const visual = step === "refine" && refs.length > 0;
     const instruction = step === "cancel" ? "" : note(step).trim();
     if (step === "cancel") {
       if (
@@ -616,7 +649,13 @@ function Timeline({
     } else {
       if (
         !confirm(
-          "确认交给 PC 处理？将调用节点 AI，新文件保存后需重新审核并重做后续步骤。",
+          visual
+            ? "确认将" +
+                refs.map((r) => referenceNames[r]).join("、") +
+                "和模型渲染图发送给 PC 配置的视觉 AI？" +
+                (refs.includes("photo") ? "请确认已获真人照片使用授权。" : "") +
+                "会产生额外调用费用，成果回传后需重新审核并重做后续步骤。"
+            : "确认交给 PC 处理？将调用节点 AI，新文件保存后需重新审核并重做后续步骤。",
         )
       )
         return;
@@ -626,7 +665,7 @@ function Timeline({
     try {
       await tools.api(
         "admin/orders/" + encodeURIComponent(tools.id) + "/node/" + step,
-        { revision, instruction },
+        { revision, instruction, ...(visual ? { refs, continuing } : {}) },
       );
       await refresh();
     } catch (e) {
@@ -884,8 +923,12 @@ function Timeline({
                       t.message?.includes("底座已加大"),
                   )
                   .map((t) => (
-                    <p key={t.id} className="warning" role="status">
-                      {t.message.slice(t.message.indexOf("底座已加大"))}
+                    <p key={t.id} className="pc-size" role="status">
+                      {
+                        t.message
+                          .slice(t.message.indexOf("底座已加大"))
+                          .split(" · ")[0]
+                      }
                     </p>
                   ))}
               {data.nodeConfigured &&
@@ -908,12 +951,16 @@ function Timeline({
                     <div>
                       <strong>
                         {s.key === "refine"
-                          ? "自动识别底座"
+                          ? refs.length
+                            ? "五官局部精修"
+                            : "自动识别底座"
                           : "自动调整切片参数"}
                       </strong>
                       <small>
                         {s.key === "refine"
-                          ? "识别后合并刻字底座和二维码槽，边界不清时保留原件。"
+                          ? refs.length
+                            ? "定位人脸、局部塑形并复核。严重变形会停止并提示重新建模。"
+                            : "仅修补网格、合并刻字底座和二维码槽，不调整五官。"
                           : "使用已审核的精修模型，切片完成后等待人工审核。"}
                       </small>
                     </div>
@@ -923,7 +970,9 @@ function Timeline({
                       aria-label={s.title + "调整要求"}
                       placeholder={
                         s.key === "refine"
-                          ? "选填，例如保留头发细节"
+                          ? refs.length
+                            ? "例如左侧男生鼻尖略抬高，保留其他五官"
+                            : "选填，例如保留头发细节"
                           : "选填，例如改善表面细节"
                       }
                       value={note(s.key)}
@@ -938,6 +987,48 @@ function Timeline({
                     >
                       {s.key === "refine" ? "PC 智能精修" : "PC 自动切片"}
                     </button>
+                    {s.key === "refine" && (
+                      <fieldset className="pc-refs" disabled={!!working}>
+                        <legend>视觉参考</legend>
+                        {available.map((role) => (
+                          <label key={role}>
+                            <input
+                              type="checkbox"
+                              checked={refs.includes(role)}
+                              onChange={(e) =>
+                                setSelection({
+                                  ...selection,
+                                  [role]: e.target.checked,
+                                })
+                              }
+                            />
+                            {referenceNames[role]}
+                          </label>
+                        ))}
+                        {!!canResume && !!refs.length && (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={continuing}
+                              onChange={(e) => setResume(e.target.checked)}
+                            />
+                            继续精修当前成果，保留底座
+                          </label>
+                        )}
+                        <small>
+                          {!available.length
+                            ? "当前没有已转存的确认参考图，仅可基础精修。"
+                            : !refs.length
+                              ? "勾选参考图后开启视觉精修。"
+                              : "所选图片及模型渲染图会发给节点 AI，需支持多图，另计调用费用。全部取消可仅做基础精修。"}
+                        </small>
+                        {data.vision === false && !!refs.length && (
+                          <small>
+                            等待支持视觉精修的节点上线，旧版不会领取此任务。
+                          </small>
+                        )}
+                      </fieldset>
+                    )}
                   </div>
                 )}
               {(s.key === "refine" || s.key === "slice") &&
@@ -985,14 +1076,26 @@ function Timeline({
                     <p>
                       {t.instruction || "自动处理"}
                       {s.key === "refine" &&
-                        (t.cut == null
-                          ? " · 自动识别底座"
-                          : " · 历史指定切除 " + t.cut + "%")}
+                        (t.continuing
+                          ? " · 沿用精修底座"
+                          : t.cut == null
+                            ? " · 自动识别底座"
+                            : " · 历史指定切除 " + t.cut + "%")}
                     </p>
+                    {!!t.refs?.length && (
+                      <p>
+                        视觉参考 ·{" "}
+                        {t.refs.map((r) => referenceNames[r]).join("、")}
+                      </p>
+                    )}
                     {t.message && (
                       <p
                         className={
-                          t.message.includes("底座已加大") ? "warning" : ""
+                          t.state === "failed"
+                            ? "warning"
+                            : t.state === "done"
+                              ? "pc-success"
+                              : ""
                         }
                       >
                         {t.message}

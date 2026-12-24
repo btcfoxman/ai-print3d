@@ -20,6 +20,7 @@ from zipfile import ZipFile
 import trimesh as tm
 import node_log
 import node_update
+import portrait
 from node_log import record
 from pedestal import measure, accepted_cut, UncertainBase
 from prepare import load_model, prepare, PRODUCTS
@@ -51,6 +52,7 @@ def call(url, secret, body=None, *, timeout=180):
     headers = {"Content-Type": "application/octet-stream" if binary else "application/json"}
     if url.endswith("/api/v1/node/claim"):
         headers.update(node_update.identity())
+        headers["X-Print3D-Vision"] = "1"
         headers["X-Print3D-Auto-Base"] = "1"
         headers["X-Print3D-External-Input"] = "1"
     if secret:
@@ -81,7 +83,7 @@ def call(url, secret, body=None, *, timeout=180):
             if op=="claim" and value:
                 task_id = value.get("id")
                 category, result = "request", value.get("step")
-            if op=="source":
+            if op in ("source","reference"):
                 result = {"bytes":value.get("size")}
             failed = False
             return value
@@ -96,6 +98,13 @@ def call(url, secret, body=None, *, timeout=180):
         raise
     finally:
         request = body if ai else ({"bytes":len(body)} if binary else None)
+        if ai and isinstance(body,dict) and any(isinstance(m,dict) and isinstance(m.get("content"),list) for m in body.get("messages",[])):
+            # Do not persist data URIs, image bytes or error responses echoing inputs.
+            request = dict(body, messages=[dict(m,content=[
+                p if p.get("type")=="text" else {"type":"image (omitted)"} for p in m["content"]
+            ]) if isinstance(m.get("content"),list) else m for m in body["messages"]])
+            if failed or not isinstance(result,dict) or re.search(r"(?i)data:|[a-z0-9+/]{128}",str(result)):
+                result = "视觉响应已隐藏"
         record(category, title, task=task_id, request=request, result=result, status=status,
                elapsed=time.monotonic()-started, failed=failed)
 
@@ -314,7 +323,48 @@ def plan_with_retry(cfg, task, mesh, evidence, report):
             report(f"AI 参数请求中断 · {error_label(exc)} · 第 {attempt+1}/2 次重试")
 
 
-def refine(mesh, up, task, plan, target):
+def read_reference(route, token, role):
+    for attempt in range(3):
+        try:
+            url, headers, size, _ = get_source(route+"reference?"+urlencode({"role":role}), token)
+            if size > 24 << 20:
+                raise portrait.Review("参考图片超过 24 MiB")
+            with build_opener(NoRedirect).open(Request(url, headers=headers),timeout=35) as reply:
+                data = reply.read(size+1)
+                if reply.status!=200 or len(data)!=size:
+                    raise IncompleteRead(b"")
+            return portrait.reference(data)
+        except NETWORK_ERRORS as exc:
+            if attempt == 2 or not transient_error(exc):
+                raise portrait.Review("参考图读取失败 · "+error_label(exc)) from exc
+            time.sleep(2**attempt)
+
+
+def visual_edit(cfg, task, route, report, mesh):
+    report("正在读取本次授权的参考图")
+    refs = [(portrait.ROLES[role],read_reference(route,cfg["token"],role)) for role in task["refs"]]
+
+    def ask(messages):
+        payload = {"model":cfg["model"], "messages":messages}
+        for attempt in range(3):
+            try:
+                reply = call(cfg["ai"].rstrip("/")+"/chat/completions",cfg.get("ai_key",""),payload)
+                text = reply["choices"][0]["message"]["content"].strip()
+                if text.startswith("```"):
+                    text = text.removeprefix("```json").removeprefix("```").removesuffix("```")
+                return json.loads(text)
+            except NETWORK_ERRORS as exc:
+                if attempt == 2 or not transient_error(exc):
+                    raise portrait.Review("视觉分析失败 · "+error_label(exc)+"，请检查节点 AI 是否支持多图输入") from exc
+                report("正在重试视觉分析 · "+error_label(exc))
+                time.sleep(2**attempt)
+            except (ValueError,KeyError,IndexError,TypeError,AttributeError) as exc:
+                raise portrait.Review("视觉分析结果无效，请检查节点 AI 的多图与 JSON 能力") from exc
+
+    return portrait.repair(mesh,task,refs,ask,report)
+
+
+def refine(mesh, up, task, plan, target, edit_face=None):
     # A valid high-resolution GLB can have distinct vertices closer than
     # the proposed precision. Only weld when the mesh actually needs repair.
     if not mesh.is_volume:
@@ -339,11 +389,12 @@ def refine(mesh, up, task, plan, target):
                      adaptive=task.get("cut") is None, dimensions=dimensions)
     record("runtime","底座与成品尺寸",result=dict(dimensions,cut_percent=cut,
            finished_mm=result.extents.round(2).tolist(),faces=len(result.faces)))
+    changes = edit_face(result) if edit_face else ""
     result.export(target)
     size = ("底座已加大，请审核" if dimensions["enlarged"] else "标准底座")
     size += f' {dimensions["width"]}×{dimensions["actual_depth"]:g}×12 mm（不含凸字）'
     return " · ".join(["已替换原底座" if cut else "已添加底座", size,
-                       "成品 " + "×".join(map(str, result.extents.round(2))) + " mm", str(len(result.faces)) + " 面", "单体闭合"])
+                       "成品 " + "×".join(map(str, result.extents.round(2))) + " mm", str(len(result.faces)) + " 面", "单体闭合"]) + (" · "+changes if changes else "")
 
 
 def slice_model(cfg, mesh, up, plan, target):
@@ -438,7 +489,7 @@ def upload_result(route, secret, target, revision, report, summary):
             detail = f"正在上传{label} · {start*100//size}% · {start/(1<<20):.1f}/{size/(1<<20):.1f} MiB"
             report(detail, force=start == 0)
             if last:
-                report("PC 已生成 · " + summary)
+                report(("PC 已生成 · " + summary)[:500])
             for attempt in range(5):
                 if time.monotonic() >= deadline:
                     raise TimeoutError("upload deadline")
@@ -527,8 +578,12 @@ def run_task(cfg, task, notify=None):
             failure = "模型已下载，解析失败，请核对 GLB 或 STL 文件"
             report("下载完成，正在解析模型")
             mesh, up = load_model(source)
+            visual = step=="refine" and bool(task.get("refs"))
+            continuing = task.get("continuing",False)
+            def edit_face(model):
+                return visual_edit(cfg,task,route,report,model)
             evidence = None
-            if step == "refine" and task.get("cut") is None:
+            if step == "refine" and not continuing and task.get("cut") is None:
                 failure = "底座识别失败，请检查模型网格"
                 report("正在识别底座与人物接触面")
                 if up == "y":
@@ -544,7 +599,10 @@ def run_task(cfg, task, notify=None):
             failure = "AI 服务或参数校验失败，请检查节点端设置和提示词"
             report("正在生成参数")
             try:
-                plan = plan_with_retry(cfg, task, mesh, evidence, report)
+                plan = {} if continuing else plan_with_retry(cfg, task, mesh, evidence, report)
+                if visual:
+                    # Preserve all vertices outside the brush. No global smoothing.
+                    plan["smooth_passes"] = 0
             except NETWORK_ERRORS as exc:
                 if transient_error(exc):
                     failure = "AI 参数请求中断，重试后仍未收到有效响应，请检查节点到 AI 服务的网络"
@@ -554,7 +612,16 @@ def run_task(cfg, task, notify=None):
             if step == "refine":
                 failure = "精修失败，请核对模型连接、破面或刻字，原文件已保留"
                 target = work / "refined.stl"
-                status = refine(mesh, up, task, plan, target)
+                if continuing:
+                    if (not visual or up!="z" or not mesh.is_volume or mesh.body_count!=1
+                            or abs(mesh.extents[2]-PRODUCTS[task["people"]]["height"])>.02
+                            or abs(mesh.bounds[0,2])>.02):
+                        raise portrait.Review("上次精修成果不满足继续修复条件，请从建模结果开始")
+                    summary = cfg["model"][:80]+" · 沿用上次精修的刻字底座"
+                    status = edit_face(mesh)
+                    mesh.export(target)
+                else:
+                    status = refine(mesh, up, task, plan, target, edit_face if visual else None)
             else:
                 failure = "切片失败，请核对网格、尺寸、Studio 路径和完整预设"
                 target = work / "plate.gcode.3mf"
@@ -579,6 +646,9 @@ def run_task(cfg, task, notify=None):
                     except OSError:
                         failure += " · 本地暂存失败，请检查磁盘"
                 raise
+    except portrait.Review as exc:
+        report(str(exc)+" · 已停止，原件保留",True)
+        return False
     except DownloadError as exc:
         report(str(exc), True)
         return False
