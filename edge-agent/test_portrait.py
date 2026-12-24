@@ -69,6 +69,24 @@ class TestPortrait(unittest.TestCase):
         self.assertTrue(reread.is_volume)
         self.assertLess(reread.bounds[0, 1], -18.52)
 
+    def test_brush_keeps_rim_vertex_connected_by_edge_of_clipped_triangle(self):
+        # Uneven triangulation like a facial detail. A rim vertex shares
+        # an edge with the patch but neither adjacent triangle fits wholly.
+        pts = np.random.default_rng(4).normal(size=(4200, 3))
+        pts /= np.linalg.norm(pts, axis=1)[:, None]
+        mesh = tm.convex.convex_hull(pts * 18 + [0, 0, 80])
+        center = np.array([0, -18, 80])
+        original = mesh.vertices.copy()
+        patch = np.linalg.norm(original - center, axis=1) < 3
+        complete = mesh.faces[patch[mesh.faces].all(axis=1)]
+        rim = np.setdiff1d(np.flatnonzero(patch), complete)
+        self.assertGreater(len(rim), 0)
+        count = sculpt(mesh, [(center, 3, np.array([0, -0.1, 0]))])
+        self.assertEqual(count, patch.sum())
+        self.assertTrue((mesh.vertices[rim, 1] < original[rim, 1]).all())
+        np.testing.assert_array_equal(mesh.vertices[~patch], original[~patch])
+        self.assertTrue(mesh.is_volume)
+
     def test_brush_rejects_other_surface_excess_and_base(self):
         mesh = model()
         for pos, move in [
@@ -79,8 +97,11 @@ class TestPortrait(unittest.TestCase):
             with self.assertRaises(Review):
                 sculpt(mesh, [(pos, 4, move)])
         adjacent = mesh.copy().apply_translation([0, -37, 0])
+        pair = mesh + adjacent
+        prior = pair.vertices.copy()
         with self.assertRaisesRegex(Review, "多个表面"):
-            sculpt(mesh + adjacent, [([0, -18, 80], 4, [0, 0, 0.3])])
+            sculpt(pair, [([0, -18, 80], 4, [0, 0, 0.3])])
+        np.testing.assert_array_equal(pair.vertices, prior)
 
     def test_depth_selects_nearest_surface_even_if_back_mesh_rendered_last(self):
         mesh = model()

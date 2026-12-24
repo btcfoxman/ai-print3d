@@ -139,14 +139,18 @@ def sculpt(mesh, strokes):
         patch = distance < radius
         if patch.sum() < 12 or distance.min() > radius * 0.28:
             raise Review("局部网格过稀，无法可靠塑形，建议重新建模")
-        # Ensure a brush never catches a second disconnected surface within its sphere.
-        faces = mesh.faces[patch[mesh.faces].all(axis=1)]
+        # Keep an edge if both ends are inside the brush. A triangle's third
+        # vertex can lie outside even when that edge connects a rim vertex.
+        # Never bridge nearby surfaces using spatial proximity.
+        inside = patch[mesh.faces]
+        faces = mesh.faces[inside.sum(axis=1) >= 2]
         remaining = set(np.flatnonzero(patch))
         graph = {}
         for a, b, c in faces:
-            graph.setdefault(a, set()).update((b, c))
-            graph.setdefault(b, set()).update((a, c))
-            graph.setdefault(c, set()).update((a, b))
+            for u, v in ((a, b), (b, c), (c, a)):
+                if patch[u] and patch[v]:
+                    graph.setdefault(u, set()).add(v)
+                    graph.setdefault(v, set()).add(u)
         todo = [remaining.pop()]
         while todo:
             adjacent = graph.get(todo.pop(), set()) & remaining
