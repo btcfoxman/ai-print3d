@@ -7,7 +7,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from urllib.request import Request, build_opener, HTTPRedirectHandler
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -15,11 +14,6 @@ import node_log
 
 VERSION = "dev"
 PUBLIC_KEY = bytes.fromhex("14d6740ed9c5e98eae1eca0ffa1d7c8482eb38a47f3afafafbcc4ab2d2e44be7")
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
 
 
 def home():
@@ -77,35 +71,24 @@ def activate(meta, cfg, stop, notify, args):
     target.parent.mkdir(parents=True, exist_ok=True)
     notify(f"正在更新至 v{meta['version']}，暂停领取新任务")
     if not valid(target, meta):
-        url = cfg["site"].rstrip("/") + "/api/v1/node/versions/" + meta["version"]
-        opener = build_opener(NoRedirect)
-        size = meta["size"]
+        # Use the same expiring-link and bounded Range retry logic as model downloads.
+        # Only the grant request carries the node token.
+        from workshop import download_model
+        if stop.is_set():
+            return False
+        url = cfg["site"].rstrip("/") + "/api/v1/node/versions/" + meta["version"] + "?external=1"
+        def progress(text, force):
+            if stop.is_set():
+                raise InterruptedError()
+            notify(f"更新 v{meta['version']} · " + text.replace("下载模型","下载更新包"))
         with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
             partial = Path(tmp) / "node.part"
-            with partial.open("xb") as out:
-                while out.tell() < size:
-                    if stop.is_set():
-                        return False
-                    start = out.tell()
-                    end = min(start + (1 << 20), size) - 1
-                    req = Request(url, headers={"Authorization":"Bearer " + cfg["token"],
-                                  "Range":f"bytes={start}-{end}", "Accept-Encoding":"identity"})
-                    for attempt in range(4):
-                        try:
-                            with opener.open(req, timeout=45) as reply:
-                                if reply.status != 206 or reply.headers.get("Content-Range") != f"bytes {start}-{end}/{size}":
-                                    raise ValueError("invalid range")
-                                chunk = reply.read(end-start+2)
-                                if len(chunk) != end-start+1:
-                                    raise ConnectionError("short response")
-                            break
-                        except OSError:
-                            if attempt == 3:
-                                raise
-                            if stop.wait(2**attempt):
-                                return False
-                    out.write(chunk)
-                    notify(f"更新 v{meta['version']} · 已下载 {out.tell()*100//size}%")
+            try:
+                download_model(url, cfg["token"], partial, progress)
+            except InterruptedError:
+                if stop.is_set():
+                    return False
+                raise
             if not valid(partial, meta):
                 raise ValueError("package hash mismatch")
             partial.replace(target)

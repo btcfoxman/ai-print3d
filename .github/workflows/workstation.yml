@@ -2,7 +2,7 @@ name: Package Windows workshop
 on:
   push:
     branches: [main, verify/order-materials]
-    paths: ['edge-agent/**', 'deploy/publish-workstation.sh', 'server/fonts/**', 'server/products.json', '.github/workflows/workstation.yml', 'docs/workstation.md']
+    paths: ['edge-agent/**', 'deploy/publish-workstation.sh', 'deploy/publish_node.py', 'server/fonts/**', 'server/products.json', '.github/workflows/workstation.yml', 'docs/workstation.md']
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +16,7 @@ jobs:
           persist-credentials: false
       - name: Check deployment scripts and Compose definition
         run: |
+          python3 -m unittest discover -s deploy -p test_publish_node.py
           bash -n deploy/publish-workstation.sh
           bash -n deploy/release.sh
           mkdir -p "$RUNNER_TEMP/compose-check"
@@ -139,7 +140,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: [desktop, windows, verify-publish]
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 45
     environment: production
     concurrency: print3d-workstation-publish
     steps:
@@ -158,5 +159,4 @@ jobs:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         run: bash deploy/publish-workstation.sh

@@ -17,7 +17,9 @@ class UpdateTests(unittest.TestCase):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(update, "home", return_value=self.home))
         self.launch = self.enterContext(patch.object(update, "launch"))
-        self.opener = self.enterContext(patch.object(update, "build_opener")).return_value
+        self.opener = self.enterContext(patch("workshop.build_opener")).return_value
+        self.grant = self.enterContext(patch("workshop.get_source",return_value=(
+            "https://objects.example/test", {"X-Fixture":"signed"},6,9999999999)))
         key = Ed25519PrivateKey.generate()
         self.enterContext(patch.object(update,"PUBLIC_KEY",key.public_key().public_bytes_raw()))
         data = b"MZfile"
@@ -40,6 +42,10 @@ class UpdateTests(unittest.TestCase):
     def test_verified_handoff_and_shortcut(self):
         self.reply(b"MZfile")
         self.assertTrue(self.activate())
+        self.assertIn("?external=1",self.grant.call_args.args[0])
+        req=self.opener.open.call_args.args[0]
+        self.assertNotIn("Authorization",req.headers)
+        self.assertEqual(req.headers["X-fixture"],"signed")
         self.assertEqual(self.launch.call_count,2)
         self.assertEqual(self.launch.call_args_list[0].args[1],["--self-test"])
         self.assertEqual(self.launch.call_args_list[1].args[1],["--resume"])

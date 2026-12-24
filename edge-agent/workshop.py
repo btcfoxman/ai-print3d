@@ -58,6 +58,8 @@ def call(url, secret, body=None, *, timeout=180):
     data = body if binary or body is None else json.dumps(body).encode()
     ai = url.endswith("/chat/completions")
     op = urlsplit(url).path.rsplit("/",1)[-1]
+    if "/api/v1/node/versions/" in url:
+        op = "versions/" + op
     category = "ai" if ai else ("poll" if op=="claim" else "request")
     title = "POST /chat/completions" if ai else ("GET " if data is None else "POST ") + "/node/" + op
     started = time.monotonic()
