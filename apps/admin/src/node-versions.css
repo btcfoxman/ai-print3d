@@ -1,0 +1,115 @@
+.node-versions {
+  padding: 18px 20px;
+  margin-top: 14px;
+  color: #23354d;
+}
+.node-versions h2,
+.release-tools,
+.release-actions,
+.node-versions button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.node-versions h2 {
+  font-size: 16px;
+  margin: 0 auto 0 0;
+  color: var(--teal);
+}
+.release-tools {
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  gap: 10px;
+}
+.release-tools span,
+.release-grid b {
+  color: #006e62;
+  background: #e4f6f1;
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.release-grid b {
+  margin-left: 9px;
+}
+.node-versions button {
+  font-size: 13px;
+  padding: 7px 10px;
+  border: 1px solid #dce4ed;
+  background: white;
+  color: #30435b;
+  border-radius: 6px;
+}
+.node-versions button:hover {
+  border-color: var(--teal);
+  color: var(--teal);
+}
+.release-grid {
+  display: grid;
+  grid-template-columns: minmax(205px, 2fr) repeat(3, 1fr) 186px;
+  padding: 12px;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  border-bottom: 1px solid #e7edf2;
+}
+.release-head {
+  font-size: 12px;
+  color: #5d6e82;
+  background: #f3f6fa;
+  padding-block: 9px;
+}
+.release-head span:last-child {
+  text-align: right;
+}
+.release-grid small,
+.node-versions p {
+  font-size: 12px;
+  color: #65758a;
+  line-height: 1.65;
+  display: block;
+  margin-top: 5px;
+}
+.release-grid span small {
+  display: none;
+}
+.release-actions {
+  justify-content: end;
+}
+.release-actions button:last-child {
+  color: white;
+  background: var(--teal);
+}
+.node-versions p {
+  margin: 12px 0 0;
+}
+.node-versions p[role="alert"] {
+  color: #b42318;
+}
+@media (max-width: 730px) {
+  .node-versions {
+    padding: 14px;
+  }
+  .release-grid {
+    grid-template-columns: repeat(3, 1fr);
+    row-gap: 10px;
+    padding: 12px 0;
+  }
+  .release-grid div {
+    grid-column: 1 / -1;
+  }
+  .release-grid span small {
+    display: inline;
+    margin-left: 4px;
+  }
+  .release-tools h2 {
+    width: 100%;
+  }
+  .release-actions {
+    justify-content: start;
+  }
+  .release-head {
+    display: none;
+  }
+}

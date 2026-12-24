@@ -4,6 +4,7 @@ import { io } from "socket.io-client";
 import { Box, Printer } from "lucide-react";
 import "./style.css";
 import { external, saveMaterial } from "./external-media";
+import { NodeVersions } from "./node-versions";
 import { NodeLogs } from "./node-logs";
 import { OrderMaterials } from "./order-materials";
 import {
@@ -867,6 +868,7 @@ function Admin() {
             )}
           </article>
         )}
+        {page === "system" && !sales && <NodeVersions api={api} />}
         {page === "settings" && (
           <AIStudio
             api={api}

@@ -219,6 +219,25 @@ try {
         details.revision++;
         return r.fulfill({ json: {} });
       }
+      if (url.endsWith("/admin/node/versions")) {
+        const pin =
+          r.request().method() === "POST" ? r.request().postDataJSON().pin : "";
+        return r.fulfill({
+          json: {
+            pin,
+            active: pin || "1.0.23",
+            versions: [23, 22].map((n) => ({
+              version: "1.0." + n,
+              revision: "abcdef12345",
+              published: 1798041600,
+              size: 64000000,
+              installs: 2,
+              online: n === 23 ? 1 : 0,
+              tasks: 6,
+            })),
+          },
+        });
+      }
       if (url.endsWith("/admin/node/logs"))
         return r.fulfill({
           json: [
@@ -365,7 +384,17 @@ try {
       await page.screenshot({ path: dir + "/orders-" + width + ".png" });
       await top.getByText("系统配置").click();
       await page.getByRole("heading", { name: "生产 PC 节点" }).waitFor();
-      await page.screenshot({ path: dir + "/system-" + width + ".png" });
+      await page.getByText("跟随最新 · v1.0.23").waitFor();
+      page.once("dialog", (d) => d.accept());
+      await page.getByRole("button", { name: "固定版本" }).last().click();
+      await page.getByText("已固定 · v1.0.22").waitFor();
+      await page.screenshot({
+        path: dir + "/system-" + width + ".png",
+        fullPage: true,
+      });
+      page.once("dialog", (d) => d.accept());
+      await page.getByRole("button", { name: "恢复自动更新" }).click();
+      await page.getByText("跟随最新 · v1.0.23").waitFor();
       await page.getByRole("link", { name: "开售管理" }).click();
       await page.getByText(/开售登记 ·/).waitFor();
       await top.getByText("AI任务与日志").click();
@@ -492,8 +521,14 @@ try {
       await dlg.getByText(/PC #91.*已取消/).waitFor();
       page.off("dialog", dialogue);
       await upload("refine", "fixture.stl");
-      await dlg.locator("#mat-refine").getByRole("status").filter({ hasText: "124×101×12" }).waitFor();
-      await dlg.locator('.node-log-link[href="#node-logs/92"]').waitFor({ state: "attached" });
+      await dlg
+        .locator("#mat-refine")
+        .getByRole("status")
+        .filter({ hasText: "124×101×12" })
+        .waitFor();
+      await dlg
+        .locator('.node-log-link[href="#node-logs/92"]')
+        .waitFor({ state: "attached" });
       await perform("精修审核通过");
       await upload("slice", "print.gcode");
       await perform("切片审核通过");
