@@ -62,12 +62,12 @@ def call(url, secret, body=None, *, timeout=180):
         headers["X-Print3D-External-Input"] = "1"
     if secret:
         headers["Authorization"] = "Bearer " + secret
-    data = body if binary or body is None else json.dumps(body).encode()
     ai = url.endswith("/chat/completions")
     budget = ai_meter.active.get() if ai else None
     meter = {}
     if budget:
         body = budget.before(body)
+    data = body if binary or body is None else json.dumps(body).encode()
     op = urlsplit(url).path.rsplit("/",1)[-1]
     if "/api/v1/node/versions/" in url:
         op = "versions/" + op
@@ -396,7 +396,11 @@ def visual_edit(cfg, task, route, report, mesh, reviewers=None):
                 report("Token 预算不足，舍弃未复核的加厚候选")
                 return False
         reviewers.append(guarded_review)
-    return portrait.repair(mesh,task,refs,ask,report)
+    try:
+        return portrait.repair(mesh,task,refs,ask,report)
+    finally:
+        if ai_meter.active.get():
+            ai_meter.active.get().round=0
 
 
 def refine(mesh, up, task, plan, target, edit_face=None):

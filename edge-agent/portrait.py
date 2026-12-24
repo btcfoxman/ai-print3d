@@ -175,10 +175,12 @@ def repair(mesh, task, refs, ask, report):
             plan = ask(messages(PLAN, context, refs + before))
             if n > 1 and isinstance(plan, dict) and plan.get("decision") == "keep":
                 checked(plan, ("keep",))
+                trace(n, "keep", [], 0)
                 break
             items, strokes, labels, reason = parse_plan(plan, crops, buffers)
             fingerprint = json.dumps(items, sort_keys=True)
             if fingerprint in previous:
+                trace(n, "duplicate", items, 0)
                 if best:
                     break
                 raise Review("AI 重复给出未通过的调整方案")
@@ -227,6 +229,7 @@ def repair(mesh, task, refs, ask, report):
             if decision == "accept":
                 break
         except ai_meter.BudgetStop as exc:
+            trace(n, "budget", [], 0)
             mesh.vertices = baseline
             if not best:
                 raise

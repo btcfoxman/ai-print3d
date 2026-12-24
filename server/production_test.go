@@ -106,6 +106,10 @@ func TestReplaceProductionOutputs(t *testing.T) {
 			if string(b) == "inspect" {
 				r.Header.Set("X-Print3D-Inspection", "1")
 			}
+			if string(b) == "rounds" {
+				r.Header.Set("X-Print3D-Vision", "1")
+				r.Header.Set("X-Print3D-Rounds", "1")
+			}
 			if string(b) == "vision" {
 				r.Header.Set("X-Print3D-Vision", "1")
 			}
@@ -229,12 +233,20 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	visual([]string{"photo"}, 409)
 	visual([]string{model}, 409)
 	visual([]string{"mono", "mono"}, 409)
+	post("/admin/node/policy", []byte(`{"rounds":3,"tokens":24000}`), true, 200)
 	visual([]string{"mono"}, 200)
+	post("/admin/node/policy", []byte(`{"rounds":10,"tokens":0}`), true, 200)
+	if len(bytes.TrimSpace(node("POST", "claim", []byte("vision"), 200))) != 2 {
+		t.Fatal("old worker claimed budgeted edit")
+	}
 	if len(bytes.TrimSpace(node("POST", "claim", []byte("{}"), 200))) != 2 {
 		t.Fatal("old worker claimed visual edit")
 	}
 	var task M
-	json.Unmarshal(node("POST", "claim", []byte("vision"), 200), &task)
+	json.Unmarshal(node("POST", "claim", []byte("rounds"), 200), &task)
+	if task["tokenLimit"] != float64(24000) || task["roundLimit"] != float64(3) {
+		t.Fatal("lost budget snapshot", task)
+	}
 	if task["source"] != fine || task["continuing"] != true || fmt.Sprint(task["refs"]) != "[mono]" {
 		t.Fatal("invalid visual task", task)
 	}

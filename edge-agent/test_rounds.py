@@ -1,4 +1,6 @@
 import unittest
+import json
+import workshop
 from unittest.mock import patch
 import numpy as np
 import ai_meter
@@ -73,6 +75,28 @@ class TestRounds(unittest.TestCase):
         self.assertLessEqual(
             np.linalg.norm(mesh.vertices - model().vertices, axis=1).max(), 0.71
         )
+
+    def test_limit_is_sent_on_the_wire_and_stops_next_call(self):
+        url = "https://example.org/v1/chat/completions"
+        task = {"step": "refine", "tokenLimit": 300}
+        with (
+            ai_meter.scope(task),
+            patch.object(workshop, "build_opener") as client,
+            patch.object(workshop, "record") as journal,
+        ):
+            request = client.return_value.open
+            reply = request.return_value.__enter__.return_value
+            reply.status = 200
+            reply.headers = {}
+            reply.read.return_value = b'{"usage":{"total_tokens":310}}'
+            workshop.call(url, "fixture", {"messages": []})
+            self.assertEqual(
+                json.loads(request.call_args.args[0].data)["max_tokens"], 300
+            )
+            self.assertEqual(journal.call_args.kwargs["meter"]["tokens"], 310)
+            with self.assertRaises(ai_meter.BudgetStop):
+                workshop.call(url, "fixture", {"messages": []})
+            self.assertEqual(request.call_count, 1)
 
     def test_budget_includes_usage_and_fails_closed_when_unknown(self):
         b = ai_meter.Budget(600)

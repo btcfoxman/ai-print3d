@@ -69,8 +69,14 @@ func (s strokeSample) valid() bool {
 func storeNodeUsage(tx pgx.Tx, e nodeEvent, at time.Time) error {
 	if e.Kind == "ai" {
 		m := e.Meter
-		if m.Tokens == nil {
-			m = readMeter([]byte(e.Result))
+		if m.Tokens == nil || m.Amount == nil {
+			legacy := readMeter([]byte(e.Result))
+			if m.Tokens == nil {
+				m.Tokens = legacy.Tokens
+			}
+			if m.Amount == nil {
+				m.Amount, m.Currency = legacy.Amount, legacy.Currency
+			}
 		}
 		m.sanitize()
 		_, err := tx.Exec(ctx, `INSERT INTO order_usage(source,oid,step,kind,job,started,host,tokens,amount,currency,basis,round_no,failed)
@@ -93,11 +99,11 @@ func storeNodeUsage(tx pgx.Tx, e nodeEvent, at time.Time) error {
 		_, err := tx.Exec(ctx, "UPDATE node_tasks SET selected_round=$2 WHERE id=$1 AND selected_round IS NULL AND $2<=round_limit", e.Task, s.Best)
 		return err
 	}
-	if e.Title != "精修轮次" || s.Round < 1 || s.Round > 30 || s.Vertices < 0 || s.Vertices > 100000000 || len(s.Strokes) < 1 || len(s.Strokes) > 12 {
+	if e.Title != "精修轮次" || s.Round < 1 || s.Round > 30 || s.Vertices < 0 || s.Vertices > 100000000 || s.Strokes == nil || len(s.Strokes) > 12 {
 		return nil
 	}
 	switch s.Decision {
-	case "accept", "improve", "keep", "retry", "review", "remodel", "geometry":
+	case "accept", "improve", "keep", "retry", "review", "remodel", "geometry", "budget", "duplicate":
 	default:
 		return nil
 	}

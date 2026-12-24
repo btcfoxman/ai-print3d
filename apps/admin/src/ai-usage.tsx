@@ -42,6 +42,8 @@ const verdicts: Record<string, string> = {
   review: "待复核",
   remodel: "建议重建",
   geometry: "几何拦截",
+  budget: "预算停止",
+  duplicate: "重复方案停止",
 };
 const num = (v: number) =>
   v.toLocaleString("zh-CN", { maximumFractionDigits: 10 });
@@ -243,6 +245,11 @@ export function OrderUsage({
                     <small>
                       {r.job < 0 ? "PC" : "AI"} #{Math.abs(r.job)}{" "}
                       {r.round ? " · 第 " + r.round + " 轮" : ""}
+                      <span className="usage-mobile">
+                        {" "}
+                        · {names[r.kind]}
+                        {r.failed ? " · 请求失败" : ""}
+                      </span>
                     </small>
                   </td>
                   <td>
