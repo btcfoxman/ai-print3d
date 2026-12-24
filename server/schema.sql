@@ -46,6 +46,9 @@ ALTER TABLE node_tasks ALTER COLUMN cut DROP NOT NULL;
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS vision_refs jsonb NOT NULL DEFAULT '{}';
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS continue_refine boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS vision boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS node_uploads(
+ task bigint PRIMARY KEY REFERENCES node_tasks ON DELETE CASCADE, key text UNIQUE NOT NULL,
+ bucket text NOT NULL, object_key text NOT NULL, size bigint NOT NULL, session text NOT NULL DEFAULT '');
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS external_input boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS pinned_version text NOT NULL DEFAULT '';
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS node_version text NOT NULL DEFAULT '';

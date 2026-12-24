@@ -52,6 +52,7 @@ def call(url, secret, body=None, *, timeout=180):
     headers = {"Content-Type": "application/octet-stream" if binary else "application/json"}
     if url.endswith("/api/v1/node/claim"):
         headers.update(node_update.identity())
+        headers["X-Print3D-Direct-Output"] = "1"
         headers["X-Print3D-Vision"] = "1"
         headers["X-Print3D-Auto-Base"] = "1"
         headers["X-Print3D-External-Input"] = "1"
@@ -184,12 +185,15 @@ def response_span(reply, offset, end, total):
 
 def get_source(url, secret):
     # Only the first-party control request receives the workshop credential.
-    grant = call(url, secret, timeout=20)
+    return signed_request(call(url, secret, timeout=20), "GET")
+
+
+def signed_request(grant, method):
     try:
         parts = urlsplit(grant["url"])
         size = grant["size"]
         expires = datetime.fromisoformat(grant["expires_at"]).timestamp()
-        if (grant["method"] != "GET" or parts.scheme != "https" or not parts.hostname or
+        if (grant["method"] != method or parts.scheme != "https" or not parts.hostname or
                 parts.username is not None or parts.fragment or type(size) is not int or
                 not 0 < size <= LIMIT or expires <= time.time()):
             raise ValueError()
@@ -470,6 +474,63 @@ def keep_output(task, target):
     return name
 
 
+def direct_upload(route, secret, target, revision, report, summary):
+    """Each 8 MiB part travels directly to the signed upstream URL."""
+    size = target.stat().st_size
+    if not 84 <= size <= LIMIT:
+        raise ValueError("invalid file size")
+    tags = []
+    label = "精修模型" if target.suffix == ".stl" else "切片文件"
+    meta = dict(revision=revision, size=size)
+    with target.open("rb") as fh:
+        while fh.tell() < size:
+            start = fh.tell()
+            chunk = fh.read(8 << 20)
+            if not chunk:
+                raise ValueError("short file")
+            part = len(tags)+1
+            progress = f"正在上传{label} · S3C 直传 · {start*100//size}% · {start/(1<<20):.1f}/{size/(1<<20):.1f} MiB"
+            report(progress)
+            for attempt in range(5):
+                try:
+                    grant = call(route+"part", secret, dict(meta,part=part),timeout=45)
+                    url, headers, length, _ = signed_request(grant,"PUT")
+                    if length!=len(chunk):
+                        raise ValueError("part size mismatch")
+                    req = Request(url,data=chunk,method="PUT",headers=headers)
+                    started = time.monotonic()
+                    with build_opener(NoRedirect).open(req,timeout=180) as reply:
+                        etag = reply.headers.get("ETag")
+                        if reply.status//100!=2 or not etag:
+                            raise ValueError("missing ETag")
+                        tags.append(etag)
+                        record("request","PUT S3C 分片",request={"part":part,"bytes":length},
+                               elapsed=time.monotonic()-started,status=reply.status)
+                    break
+                except (*NETWORK_ERRORS, DownloadError, ValueError) as exc:
+                    if attempt==4 or isinstance(exc,HTTPError) and exc.code not in (*TRANSIENT,403):
+                        raise
+                    report(progress+f" · {error_label(exc)} · 第 {attempt+1}/4 次重试")
+                    time.sleep(2**attempt)
+    report(("PC 已生成 · "+summary)[:500])
+    for attempt in range(5):
+        try:
+            result = call(route+"complete",secret,dict(meta,tags=tags),timeout=120)
+            if result.get("key") and result.get("offset")==size:
+                return
+            raise ValueError("missing receipt")
+        except (*NETWORK_ERRORS,ValueError) as exc:
+            try:
+                receipt = call(route+"receipt?"+urlencode({"revision":revision}),secret,timeout=15)
+                if receipt.get("done") is True:
+                    return
+            except (*NETWORK_ERRORS,ValueError):
+                pass
+            if attempt==4 or isinstance(exc,HTTPError) and exc.code not in TRANSIENT:
+                raise
+            time.sleep(2**attempt)
+
+
 def upload_result(route, secret, target, revision, report, summary):
     """Send a fixed slice again on timeout. Only resize after acknowledgement."""
     size = target.stat().st_size
@@ -635,7 +696,8 @@ def run_task(cfg, task, notify=None):
                 raise ValueError("invalid output size")
             failure = "PC 文件已生成，但回传未确认，请检查节点网络与订单状态"
             try:
-                upload_result(route, cfg["token"], target, task["revision"], report, summary + " · " + status)
+                upload = direct_upload if task.get("directUpload") else upload_result
+                upload(route, cfg["token"], target, task["revision"], report, summary + " · " + status)
             except Exception as upload_error:
                 # Never suggest reusing a cancelled, unauthorized or rejected result.
                 if not isinstance(upload_error, HTTPError) or upload_error.code in TRANSIENT:

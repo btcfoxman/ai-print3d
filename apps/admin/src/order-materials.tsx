@@ -341,7 +341,7 @@ function JobRetry({
               : "手动重试"}
         </button>
       )}
-      {message && <span role="status">{message}</span>}
+      {message && <span role={busy ? "status" : "alert"}>{message}</span>}
     </>
   );
 }
@@ -625,10 +625,12 @@ function Timeline({
     photo: data.original,
   })
     .filter(
-      ([, key]) =>
+      ([role, key]) =>
         data.confirmed &&
         key &&
-        data.files.some((f) => f.key === key && f.storage === "s3"),
+        data.files.some(
+          (f) => f.key === key && (role === "photo" || f.storage === "s3"),
+        ),
     )
     .map(([role]) => role);
   const refs = available.filter(
@@ -1036,7 +1038,7 @@ function Timeline({
                 (data.externalInput === false ||
                   (s.key === "refine" && data.autoBase === false)) &&
                 (!task || task.step === s.key) && (
-                  <p className="warning">
+                  <p role="status">
                     请更新并启动支持 S3 外链的 PC
                     节点。连接前，任务将保留在队列中。
                   </p>
@@ -1095,7 +1097,7 @@ function Timeline({
                             ? "warning"
                             : t.state === "done"
                               ? "pc-success"
-                              : ""
+                              : "notice"
                         }
                       >
                         {t.message}

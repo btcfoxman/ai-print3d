@@ -32,6 +32,7 @@ function AISettings({
     base: string;
     models: Record<string, string>;
   }>();
+  const [failed, setFailed] = useState(false);
   const [message, say] = useState(""),
     [busy, lock] = useState(false);
   async function load(provider = "") {
@@ -44,6 +45,7 @@ function AISettings({
         ).json(),
       );
     } catch {
+      setFailed(true);
       say("无法读取模型配置");
     } finally {
       lock(false);
@@ -65,6 +67,7 @@ function AISettings({
     )
       return;
     lock(true);
+    setFailed(false);
     say("正在核对模型权限…");
     try {
       const r = await api("admin/ai?provider=" + data.provider, {
@@ -83,6 +86,7 @@ function AISettings({
           : "三个模型均在可用列表中，未发起生成。",
       );
     } catch (e) {
+      setFailed(true);
       say((e as Error).message);
     } finally {
       lock(false);
@@ -183,7 +187,7 @@ function AISettings({
           </button>
         </form>
       )}
-      {message && <p role="status">{message}</p>}
+      {message && <p role={failed ? "alert" : "status"}>{message}</p>}
     </article>
   );
 }
@@ -217,6 +221,7 @@ function ModelSettings({
   const [directions, choose] = useState<string[]>([]);
   const [busy, lock] = useState(false);
   const [message, say] = useState("");
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     api("admin/model")
       .then((r) => r.json())
@@ -230,6 +235,7 @@ function ModelSettings({
   }, []);
   async function save() {
     lock(true);
+    setFailed(false);
     say("正在检查建模权限…");
     try {
       const r = await api("admin/model", {
@@ -240,6 +246,7 @@ function ModelSettings({
       setSaved(await r.json());
       say("已验证权限并保存，仅对之后确认的造型生效。");
     } catch (e) {
+      setFailed(true);
       say((e as Error).message);
     } finally {
       lock(false);
@@ -395,7 +402,7 @@ function ModelSettings({
             >
               验证权限并保存
             </button>
-            <p role="status">
+            <p role={failed ? "alert" : "status"}>
               {saved.configured ? message : "请在服务器配置独立的 AIID_KEY。"}
             </p>
           </>
@@ -834,9 +841,7 @@ function Admin() {
               新版在接单前自动更新，打印仍由现场人员启动。
             </p>
             {data.nodeConfigured && (
-              <p
-                className={data.externalInput && data.autoBase ? "" : "warning"}
-              >
+              <p role="status">
                 {data.externalInput && data.autoBase
                   ? "支持 S3 外链下载与自动识别底座"
                   : "等待支持 S3 外链的新版节点连接。旧版节点无法领取任务。"}
@@ -969,7 +974,7 @@ function Admin() {
             {data.orders
               .filter((o: any) => o.duplicate)
               .map((o: any) => (
-                <p role="alert" key={o.id} className="warning">
+                <p role="status" key={o.id}>
                   请核对重复收款 · {o.id} 已手动补单，支付宝随后也确认付款。流水{" "}
                   {o.duplicate}。请先核对两笔款项再处理退款。
                 </p>
@@ -1170,7 +1175,7 @@ function Admin() {
               请核实转账已到账，并提醒顾客停止支付宝付款。确认后原订单将标为已付款。
             </p>
             {target?.stage === "expired" && (
-              <p className="warning">
+              <p role="status">
                 原订单已关闭。补单将占用今天一个名额，请通知顾客在原订单重新填写收件地址。
               </p>
             )}

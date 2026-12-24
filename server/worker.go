@@ -58,6 +58,7 @@ func schedule() {
 		expireWorkParts()
 		recoverStaleJobs()
 		recoverFailedNodeReports()
+		cleanNodeUploads()
 		reconcilePending()
 		time.Sleep(time.Minute)
 	}

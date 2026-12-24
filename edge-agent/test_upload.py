@@ -21,6 +21,39 @@ class UploadTests(unittest.TestCase):
         pc.upload_result("https://fixture.example/node/tasks/4/", "node",
                          self.target, 2, self.report, "dimensions")
 
+    def test_signed_multipart_never_relays_bytes_retries_only_failed_part(self):
+        from datetime import datetime, timedelta
+        self.target.write_bytes(b"a"*(8<<20)+b"b"*400)
+        parts=[]
+        def control(url,secret,data=None,*,timeout):
+            self.assertEqual(secret,"node")
+            self.assertNotIsInstance(data,bytes)
+            if "receipt?" in url:
+                return {"done":True}
+            if url.endswith("/complete"):
+                self.assertEqual(data["tags"],['"first"','"second"'])
+                raise TimeoutError()
+            self.assertTrue(url.endswith("/part"))
+            parts.append(data["part"])
+            return {"method":"PUT", "url":"https://storage.example/test",
+                    "headers":{"X-Upload":["tag"]},"size":8<<20 if parts[-1]==1 else 400,
+                    "expires_at":(datetime.now()+timedelta(minutes=10)).isoformat()}
+        def put(request,timeout):
+            self.assertEqual(request.method,"PUT")
+            self.assertNotIn("Authorization",request.headers)
+            self.assertEqual(request.get_header("X-upload"),"tag")
+            self.assertEqual(len(request.data),8<<20 if parts[-1]==1 else 400)
+            if len(parts)==2:
+                raise TimeoutError()
+            result=Mock(status=200,headers={"ETag":'"first"' if parts[-1]==1 else '"second"'})
+            result.__enter__=Mock(return_value=result)
+            result.__exit__=Mock(return_value=None)
+            return result
+        with patch.object(pc,"call",control),patch.object(pc,"build_opener") as opener:
+            opener.return_value.open=put
+            pc.direct_upload("https://fixture.example/node/tasks/4/","node",self.target,2,self.report,"ok")
+        self.assertEqual(parts,[1,2,2])
+
     def test_slow_second_chunk_resumes_without_restarting(self):
         raw = bytes(range(256)) * 10001
         self.target.write_bytes(raw)

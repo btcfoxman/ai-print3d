@@ -709,3 +709,21 @@ dialog::backdrop {
     margin: 0;
   }
 }
+
+/* In-page feedback. Task state and error handling determine severity. */
+main :is(p, span, strong)[role="status"]:not(:empty),
+.work-history .notice {
+  background: #e7f7f3;
+  color: #16685d;
+  border-radius: 5px;
+  padding: 6px 9px;
+  overflow-wrap: anywhere;
+}
+main :is(p, span, button)[role="alert"]:not(:empty),
+main .warning {
+  background: #fff1ee;
+  color: #a53324;
+  border-radius: 5px;
+  padding: 6px 9px;
+  overflow-wrap: anywhere;
+}

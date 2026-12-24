@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -106,7 +107,7 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 			var key string
 			// Freeze only approved assets from the confirmed snapshot. No client file keys.
 			if refs[role] != "" || tx.QueryRow(ctx, `SELECT m.key FROM orders o JOIN media m ON m.oid=o.id
- WHERE o.id=$1 AND o.snapshot->>'preview'=o.preview AND o.preview<>'' AND m.backend='s3' AND m.kind=$2
+ WHERE o.id=$1 AND o.snapshot->>'preview'=o.preview AND o.preview<>'' AND (m.backend='s3' OR m.kind='photo') AND m.kind=$2
  AND m.key=CASE $2 WHEN 'preview' THEN o.preview WHEN 'mono' THEN o.snapshot->>'white'
  WHEN 'model_grid' THEN o.snapshot->>'grid' WHEN 'photo' THEN o.snapshot->>'photo' END`, id, role).Scan(&key) != nil || !materialKey.MatchString(key) {
 				fail(w, 409, "参考图未确认或尚未转存，请刷新后再试")
@@ -167,7 +168,8 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
   UPDATE node_tasks n SET state='running',node_version=$2,updated=now() FROM picked p WHERE p.id=n.id
   RETURNING jsonb_build_object('id',n.id,'revision',n.revision,'step',n.step,'source',n.source,
   'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut,
-  'refs',ARRAY(SELECT jsonb_object_keys(n.vision_refs)), 'continuing', n.continue_refine)`, auto, r.Header.Get("X-Print3D-Version"), vision).Scan(&raw)
+  'refs',ARRAY(SELECT jsonb_object_keys(n.vision_refs)), 'continuing', n.continue_refine,
+  'directUpload',$4::boolean)`, auto, r.Header.Get("X-Print3D-Version"), vision, r.Header.Get("X-Print3D-Direct-Output") == "1").Scan(&raw)
 		if err == pgx.ErrNoRows {
 			send(w, M{})
 			return
@@ -218,6 +220,23 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 				fail(w, 403, "未授权的参考图")
 				return
 			}
+			if r.URL.Query().Get("role") == "photo" {
+				// A domestic original may be in private storage. Only materialize
+				// an expiring reference after explicit per-task selection.
+				photo := key
+				key = token(20) + ".jpg"
+				if err := publishSmall(id, "ai_reference", key, func(out io.Writer) error {
+					b, e := referenceImage([]string{photo})
+					if e != nil {
+						return e
+					}
+					_, e = out.Write(b)
+					return e
+				}); err != nil {
+					unavailable(w, err)
+					return
+				}
+			}
 		}
 		g, err := externalGrant(id, key, 900)
 		if err != nil {
@@ -225,6 +244,8 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeGrant(w, g)
+	case "part", "complete":
+		nodeTransfer(w, r, n, id, step, key, rev)
 	case "result":
 		if r.Method != "POST" || r.URL.Query().Get("revision") != strconv.FormatInt(rev, 10) {
 			fail(w, 409, "Expired")

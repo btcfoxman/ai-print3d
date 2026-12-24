@@ -223,6 +223,7 @@ function Editor({
     initial = config.defaults[kind];
   const [p, set] = useState(original),
     [status, report] = useState(""),
+    [failed, setFailed] = useState(false),
     [busy, lock] = useState(false);
   const [example, display] = useState<Preset>();
   const [people, peopleFor] = useState(1),
@@ -230,6 +231,7 @@ function Editor({
     [individual, separate] = useState(false);
   async function preview() {
     lock(true);
+    setFailed(false);
     report("");
     display(undefined);
     try {
@@ -246,6 +248,7 @@ function Editor({
         ).json(),
       );
     } catch (e) {
+      setFailed(true);
       report((e as Error).message);
     } finally {
       lock(false);
@@ -254,6 +257,7 @@ function Editor({
   const update = (next: Partial<Preset>) => {
     display(undefined);
     set({ ...p, ...next });
+    setFailed(false);
     report("");
   };
   const text = kind === "text" || kind === "front",
@@ -263,6 +267,7 @@ function Editor({
   );
   async function save() {
     lock(true);
+    setFailed(false);
     report("");
     try {
       const next = await (
@@ -272,6 +277,7 @@ function Editor({
       saved(next);
       report("已保存。仅影响之后首次执行的新任务。");
     } catch (e) {
+      setFailed(true);
       report((e as Error).message);
     } finally {
       lock(false);
@@ -484,13 +490,14 @@ function Editor({
           onClick={() => {
             set(initial);
             display(undefined);
+            setFailed(false);
             report("已载入内置值，保存后生效。");
           }}
         >
           <RotateCcw size={14} />
           恢复默认
         </button>
-        <span role="status">{status}</span>
+        <span role={failed ? "alert" : "status"}>{status}</span>
       </div>
     </article>
   );
