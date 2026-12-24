@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -141,13 +140,10 @@ func registerRelease(v nodeVersion) error {
 }
 
 func deleteRelease(bucket, name string) error {
-	v, ext, ok := strings.Cut(strings.TrimPrefix(name, releasePrefix), "1.0.")
-	if !ok || v != "" || !strings.HasPrefix(name, releasePrefix) || bucket != env("S3_CENTER_BUCKET") {
-		return storageErr
-	}
-	var n int
-	var suffix string
-	if _, err := fmt.Sscanf(ext, "%d.%s", &n, &suffix); err != nil || n <= 0 || (suffix != "exe" && suffix != "json") || name != fmt.Sprintf("%s1.0.%d.%s", releasePrefix, n, suffix) {
+	file := strings.TrimPrefix(name, releasePrefix)
+	base := strings.TrimSuffix(strings.TrimSuffix(file, ".exe"), ".json")
+	if bucket != env("S3_CENTER_BUCKET") || !nodeVersionPattern.MatchString(base) ||
+		(name != releasePrefix+base+".exe" && name != releasePrefix+base+".json") {
 		return storageErr
 	}
 	_, err := control("POST", "/v1/objects/delete", "", M{"bucket": bucket, "key": name})

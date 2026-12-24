@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
@@ -46,7 +47,7 @@ func TestNodePolicyAndDownloads(t *testing.T) {
 				if r.Header.Get("Idempotency-Key") == "" {
 					t.Fatal("missing idempotency key")
 				}
-				length = int64(b["size"].(float64))
+				length, _ = b["size"].(json.Number).Int64()
 				send(w, M{"id": "stub", "declared_bytes": length, "upload": signed("PUT")})
 			case "/v1/objects/presign":
 				send(w, M{"bucket": "assets", "key": current, "size_bytes": len(objects[current]), "request": signed("GET")})
