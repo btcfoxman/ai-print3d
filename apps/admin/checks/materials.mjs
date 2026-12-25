@@ -245,6 +245,21 @@ try {
         step !== "retry" &&
         url.includes("/orders/" + id + "/")
       ) {
+        if (step === "bind-qr" || step === "ship") {
+          const body = r.request().postDataJSON();
+          assert.equal(body.revision,details.revision);
+          assert.equal(body.code, "https://fixture.example/v/sample");
+          if(step === "bind-qr") {
+            assert.equal(body.cost, 1300);
+            details.sticker.phase="used";
+            details.stage="packing";
+          } else {
+            assert.equal(body.tracking,"track-fixture");
+            details.stage="shipped";
+          }
+          details.revision++;
+          return r.fulfill({json:{ok:true}});
+        }
         if (step === "print-station") {
           const body = r.request().postDataJSON();
           assert.deepEqual(body, {
@@ -1050,6 +1065,27 @@ try {
       assert.equal(savedPreset.preset.prompt, "Hello {{style}}");
       assert.equal(savedPreset.preset.resolution, "2k");
       assert.equal(savedPreset.kind, "preview");
+      details=structuredClone(history);
+      details.stage="quality";
+      details.sticker={id:15,phase:"making",batch:1,eta:"2027-01-05"};
+      await top.getByText("订单履约").click();
+      await page.getByRole("button",{name:"订单步骤",exact:true}).click();
+      await dlg.getByText(/此码尚未入库/).waitFor();
+      assert.equal(await dlg.getByLabel("实物二维码").count(), 0);
+      details.sticker={id:15,phase:"ready",batch:1,location:"A03"};
+      await dlg.getByRole("button",{name:"刷新订单步骤"}).click();
+      await dlg.getByLabel("实际生产成本（分）").fill("1300");
+      await dlg.getByLabel("实物二维码").fill("https://fixture.example/v/sample");
+      await page.screenshot({path:dir+"/qr-verify-"+width+".png"});
+      await dlg.getByRole("button",{name:"质检通过并核码"}).click();
+      await dlg.getByLabel("物流单号").fill("track-fixture");
+      assert.equal(await dlg.getByLabel("实物二维码").inputValue(),"");
+      await dlg.getByLabel("实物二维码").fill("https://fixture.example/v/sample");
+      await dlg.getByRole("button",{name:"核码发货"}).click();
+      await dlg.getByLabel("实物二维码").waitFor({state:"detached"});
+      assert.equal(details.stage,"shipped");
+      await page.keyboard.press("Escape");
+      await dlg.waitFor({state:"hidden"});
       assert.equal(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= window.innerWidth + 1,

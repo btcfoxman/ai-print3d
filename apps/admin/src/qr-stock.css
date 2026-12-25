@@ -19,6 +19,13 @@
 .qr-actions strong {
   margin-right: auto;
 }
+.qr-stock .qr-warn {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.qr-stock .qr-warn svg {
+  margin-top: 2px;
+}
 .qr-stock h2 svg,
 .qr-check svg {
   color: var(--teal);

@@ -75,7 +75,7 @@ func qrList(w http.ResponseWriter, r *http.Request) {
  OR ($1='available' AND oid IS NULL AND phase='ready') OR ($1='missing' AND oid IS NOT NULL AND phase IN ('new','making')))
  AND ($2='' OR batch::text=$2)
  AND ($3='' OR strpos(lower(coalesce(oid,'')),lower($3))>0 OR strpos(lower(location),lower($3))>0
- OR 'A'||lpad(id::text,greatest(6,length(id::text)),'0')=upper($3) OR id::text=$3 OR code=$3))
+ OR 'A'||lpad(id::text,greatest(6,length(id::text)),'0')=upper($3) OR id::text=$3))
  SELECT jsonb_build_object('total',(SELECT count(*) FROM matches),
  'rows',coalesce((SELECT jsonb_agg(t) FROM (SELECT * FROM matches ORDER BY batch DESC,id LIMIT 50 OFFSET $4)t),'[]'),
  'stats',(SELECT jsonb_build_object('all',count(*),'new',count(*) filter(where phase='new'),

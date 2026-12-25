@@ -970,7 +970,7 @@ function Admin() {
         )}
         {page === "orders" && (
           <>
-            {data.qrReady < 10 && (
+            {(data.qrReady < 10 || data.qrMissing > 0) && (
               <a href="#qr" className="qr-alert">可分配贴片 {data.qrReady} 枚 · 缺片订单 {data.qrMissing} 笔　前往二维码管理 →</a>
             )}
             {notice && (

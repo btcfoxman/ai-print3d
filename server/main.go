@@ -263,7 +263,7 @@ func routes() http.Handler {
 			fail(w, 404, "Unbound")
 			return
 		}
-		data, _ := qrcode.Encode(public()+"/v/"+code, qrcode.High, 600)
+		data, _ := qrcode.Encode(qrLink(code), qrcode.High, 600)
 		w.Header().Set("Content-Type", "image/png")
 		w.Write(data)
 	})
@@ -619,9 +619,7 @@ func change(w http.ResponseWriter, r *http.Request) {
 				fail(w, 409, "请确认贴片已入库并扫描本订单实物二维码")
 				return
 			}
-			if e == nil {
-				_, e = tx.Exec(ctx, "UPDATE orders SET cost_cents=$2 WHERE id=$1", id, b.Cost)
-			}
+			_, e = tx.Exec(ctx, "UPDATE orders SET cost_cents=$2 WHERE id=$1", id, b.Cost)
 		case a == "ship" && stage == "packing" && strings.TrimSpace(b.Tracking) != "":
 			next = "shipped"
 			if !verifyQR(tx, id, b.Code, false) {
