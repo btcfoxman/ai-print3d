@@ -102,6 +102,33 @@ class ModelCacheTests(unittest.TestCase):
             self.cache.store(self.key, self.source)
         self.assertFalse(self.root.exists())
 
+    def test_resumable_blocks_are_scoped_verified_and_evicted_as_a_group(self):
+        self.cache.limit = 12
+        self.assertTrue(self.cache.checkpoint(self.key, 12, self.source, 0))
+        self.source.write_bytes(b"meshmore")
+        self.assertTrue(self.cache.checkpoint(self.key, 12, self.source, 4))
+        self.assertFalse(self.cache.restore(self.key, 12, BytesIO()))
+        self.assertEqual(mc.usage(), 8)
+        self.assertEqual(self.cache.resume(self.other, 12, BytesIO()), 0)
+        rotated = mc.ModelCache(dict(self.cfg, token="changed"))
+        self.assertEqual(rotated.resume(self.key, 12, BytesIO()), 0)
+        next(self.root.glob("*-12-4-*.resume")).write_bytes(b"oops")
+        result = BytesIO()
+        self.assertEqual(self.cache.resume(self.key, 12, result), 4)
+        self.assertEqual(result.getvalue(), b"mesh")
+        self.assertTrue(self.cache.checkpoint(self.key, 12, self.source, 4))
+        self.assertTrue(mc.trim(7))
+        self.assertEqual(mc.usage(), 0)
+
+    def test_oversize_and_changed_size_never_resume(self):
+        self.cache.limit = 8
+        self.assertFalse(self.cache.checkpoint(self.key, 9, self.source, 0))
+        self.assertTrue(self.cache.checkpoint(self.key, 8, self.source, 0))
+        out = BytesIO()
+        self.assertEqual(self.cache.resume(self.key, 7, out), 0)
+        self.assertEqual(out.getvalue(), b"")
+        self.assertEqual(mc.usage(), 0)
+
     def test_partial_write_and_unavailable_cache_never_publish(self):
         with patch.object(mc, "copy_digest", side_effect=OSError("full")):
             self.cache.store(self.key, self.source)

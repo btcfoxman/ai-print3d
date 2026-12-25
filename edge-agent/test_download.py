@@ -54,8 +54,8 @@ class DownloadTest(unittest.TestCase):
                 server.shutdown()
                 worker.join()
         self.assertEqual(self.output.read_bytes(), data)
-        self.assertGreater(len(requests), 4)
-        self.assertEqual(requests[1], (f"bytes=132303-{132303 + pc.MIN_PART - 1}", None))
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests[1], (f"bytes=132303-{len(data)-1}", None))
         self.assertEqual(requests[1], requests[2])
         self.assertIn("100%", self.progress.call_args.args[0])
 
@@ -72,26 +72,80 @@ class DownloadTest(unittest.TestCase):
             opener.return_value.open.side_effect = responses
             pc.download_model(self.url, "fixture", self.output, self.progress)
 
-    def test_slow_stream_shrinks_next_range_before_socket_goes_idle(self):
-        data = bytes(range(256)) * 1100
+    def test_two_hours_of_healthy_progress_no_longer_aborts_or_reconnects(self):
+        # Simulate a slow workstation without sleeping or making external requests.
+        data = bytes(range(256)) * 16384
         clock = [0]
-        first = self.reply(data[:262144], f"bytes 0-262143/{len(data)}")
+        first = self.reply(data, f"bytes 0-{len(data)-1}/{len(data)}")
         read = first.read1
 
         def slow(n):
-            clock[0] += 13
-            return read(n)
+            clock[0] += 4
+            return read(min(2048, n))
 
         first.read1 = slow
         with patch.object(pc.time, "monotonic", side_effect=lambda: clock[0]), \
                 patch.object(pc, "build_opener") as opener:
-            responses = [first, self.reply(data[65536:196608], f"bytes 65536-196607/{len(data)}"),
-                         self.reply(data[196608:], f"bytes 196608-{len(data)-1}/{len(data)}")]
             opened = opener.return_value.open
-            opened.side_effect = responses
+            opened.return_value = first
             pc.download_model(self.url, "fixture", self.output, self.progress)
-            self.assertEqual(opened.call_args_list[1].args[0].get_header("Range"), "bytes=65536-196607")
+            opened.assert_called_once()
+        self.assertGreater(clock[0], 7200)
+        self.assertIn("预计剩余", self.progress.call_args_list[-2].args[0])
+        self.assertIn("100%", self.progress.call_args.args[0])
         self.assertEqual(self.output.read_bytes(), data)
+
+    def test_repeated_full_responses_at_same_offset_are_bounded(self):
+        with self.assertRaisesRegex(pc.DownloadError, "无进展"):
+            self.fetch([self.reply(b"abc", length=8) for _ in range(4)])
+        self.assertEqual(self.output.read_bytes(), b"abc")
+
+    def test_new_task_gets_fresh_grant_and_resumes_verified_partial_model(self):
+        root = self.output.parent / "cache"
+        self.enterContext(patch.object(pc.model_cache, "directory", return_value=root))
+        cfg = dict(site="https://fixture.example", token="node")
+        key = "e" * 40 + ".glb"
+        self.get_source.side_effect = lambda url, secret: ("https://objects.example/" + url, {}, 8, 9999999999)
+        with patch.object(pc, "build_opener") as factory, patch.object(pc.time, "sleep"):
+            opened = factory.return_value.open
+            opened.side_effect = [self.reply(b"abc", "bytes 0-7/8", 8)] + [TimeoutError()] * 3
+            with self.assertRaisesRegex(pc.DownloadError, "已保存"):
+                pc.download_model("task1", "node", self.output, self.progress,
+                                  cache=pc.model_cache.ModelCache(cfg), key=key)
+            self.assertEqual(pc.model_cache.usage(), 3)
+            self.output.unlink()
+            opened.side_effect = [self.reply(b"defgh", "bytes 3-7/8")]
+            cache = pc.model_cache.ModelCache(cfg)
+            self.assertFalse(pc.download_model("task2", "node", self.output, self.progress, cache=cache, key=key))
+            request = opened.call_args.args[0]
+            self.assertEqual(request.full_url, "https://objects.example/task2")
+            self.assertEqual(request.get_header("Range"), "bytes=3-7")
+            self.assertNotIn("Authorization", request.headers)
+            self.assertEqual(self.output.read_bytes(), b"abcdefgh")
+            cache.store(key, self.output)
+            self.assertFalse(list(root.glob("*.resume")))
+            self.assertEqual(pc.model_cache.usage(), 8)
+
+    def test_periodic_checkpoint_survives_restart_without_failure_handler(self):
+        root = self.output.parent / "cache"
+        self.enterContext(patch.object(pc.model_cache, "directory", return_value=root))
+        cfg = dict(site="https://fixture.example", token="node")
+        key = "f" * 40 + ".stl"
+        self.get_source.side_effect = lambda *_: ("https://storage.example", {}, 12, 9999999999)
+        with patch.object(pc, "build_opener") as factory, patch.object(pc, "CHECKPOINT_BYTES", 4):
+            reply = self.reply(b"abcdefghijkl", "bytes 0-11/12")
+            parts = iter((b"abcd", b"efgh", b"ijkl"))
+            def read(_):
+                part = next(parts)
+                if part == b"ijkl":
+                    copy = BytesIO()
+                    self.assertEqual(pc.model_cache.ModelCache(cfg).resume(key, 12, copy), 8)
+                    self.assertEqual(copy.getvalue(), b"abcdefgh")
+                return part
+            reply.read1 = read
+            factory.return_value.open.return_value = reply
+            pc.download_model(self.url, "node", self.output, self.progress, cache=pc.model_cache.ModelCache(cfg), key=key)
+        self.assertEqual(self.output.read_bytes(), b"abcdefghijkl")
 
     def test_timeout_and_proxy_ignoring_range_does_not_duplicate_bytes(self):
         self.fetch([self.reply(b"ab", "bytes 0-3/4", 4), TimeoutError(),

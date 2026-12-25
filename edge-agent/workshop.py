@@ -240,81 +240,115 @@ def signed_request(grant, method):
         raise DownloadError("S3 外链无效或已过期，请检查工作站时间") from exc
 
 
+DOWNLOAD_PART = 8 << 20
+CHECKPOINT_BYTES = 4 << 20
+
+
 def download_model(url, secret, output, progress, *, cache=None, key=None):
-    # Renew the same task's short-lived grant without losing the byte offset.
+    # Authorization is task-specific. Reusable bytes are scoped to the immutable
+    # model key, not the signed URL or the task that originally downloaded them.
     opener = build_opener(NoRedirect)
-    deadline = time.monotonic() + 1800
     total = None
-    expires = 0
-    retries = 0
-    part = 256 << 10
-    fast = 0
+    expires = retries = saved = high_water = 0
+    can_save = False
+    last_progress = last_save = started_at = time.monotonic()
+    initial = 0
+
+    def checkpoint():
+        nonlocal saved, can_save, last_save
+        position = dest.tell()
+        if can_save and saved < position < total:
+            dest.flush()
+            can_save = cache.checkpoint(key, total, output, saved)
+            if can_save:
+                saved = position
+                last_save = time.monotonic()
+
+    def report(now):
+        nonlocal last_progress
+        pos = dest.tell()
+        mib = 1 << 20
+        speed = max(0, pos - initial) / max(0.1, now - started_at)
+        text = f"正在下载模型 · {pos * 100 // total}% · {pos / mib:.1f}/{total / mib:.1f} MiB"
+        if speed and pos < total:
+            left = int((total - pos) / speed)
+            text += f" · {speed / 1024:.0f} KiB/s · 预计剩余 {left // 60}分{left % 60:02d}秒"
+        progress(text, False)
+        last_progress = now
+
     with output.open("xb") as dest:
-        while total is None or dest.tell() < total:
-            if time.monotonic() >= deadline:
-                raise DownloadError("下载模型超过 30 分钟，请检查工作站网络")
-            offset = dest.tell()
-            authorizing = expires <= time.time() + 30
-            try:
-                if authorizing:
-                    target, headers, size, expires = get_source(url, secret)
-                    if total is not None and size is not None and size != total:
-                        raise DownloadError("S3 续传文件大小已变化")
-                    # Authorize this specific task before trusting even a local copy.
-                    if total is None and cache and cache.restore(key, size, dest):
-                        return True
-                    total = size or total
-                    authorizing = False
-                end = min(offset + part, total or LIMIT)
-                request = Request(target, headers={**headers, "Accept-Encoding": "identity",
-                                                   "Range": f"bytes={offset}-{end - 1}"})
-                started = time.monotonic()
-                with opener.open(request, timeout=20) as reply:
-                    start, stop, total = response_span(reply, offset, end, total)
-                    if start != offset:
-                        dest.seek(0)
-                        dest.truncate()
-                    while dest.tell() < stop:
-                        if time.monotonic() >= deadline:
-                            raise DownloadError("下载模型超过 30 分钟，请检查工作站网络")
-                        # read1 preserves bytes from slow sockets without waiting
-                        # for a whole buffer to fill. Only a 206 can resume.
-                        chunk = reply.read1(min(65536, stop - dest.tell()))
-                        if not chunk:
-                            raise ConnectionError("short read")
-                        dest.write(chunk)
-                        if reply.status == 206 and time.monotonic() - started >= 12:
-                            break
-                elapsed = time.monotonic() - started
-                record("request","GET S3",status=reply.status,elapsed=elapsed,
-                       request={"offset":offset,"end":end},result={"received":dest.tell()-start,"size":total})
-                fast = fast + 1 if elapsed < 1.5 else 0
-                if elapsed >= 5:
-                    part = MIN_PART
-                elif fast >= 4:
-                    part = min(part * 2, MAX_PART)
-                    fast = 0
-            except NETWORK_ERRORS as exc:
-                if not authorizing:
-                    record("request","GET S3",status=getattr(exc,"code",0),failed=True,request={"offset":offset},
-                           result=error_label(exc),elapsed=time.monotonic()-started)
-                part, fast = MIN_PART, 0
-                if isinstance(exc, HTTPError):
-                    exc.close()
-                    if not authorizing and exc.code in (401, 403):
-                        expires = 0
-                    elif exc.code not in TRANSIENT:
-                        where = "申请模型外链失败" if authorizing else "S3 下载模型失败"
-                        raise DownloadError(where + " · " + error_label(exc)) from exc
-                detail = f"{error_label(exc)} · 已下载 {dest.tell() / (1 << 20):.1f} MiB"
-                if retries >= 3:
-                    raise DownloadError("下载模型失败 · " + detail + " · 续传 3 次仍失败") from exc
-                retries += 1
-                progress(f"{detail} · 第 {retries}/3 次重试", True)
-                time.sleep(2 ** retries)
-                continue
-            retries = 0
-            progress(f"正在下载模型 · {dest.tell() * 100 // total}% · {total / (1 << 20):.1f} MiB", False)
+        try:
+            while total is None or dest.tell() < total:
+                authorizing = expires <= time.time() + 30
+                try:
+                    if authorizing:
+                        target, headers, size, expires = get_source(url, secret)
+                        if total is not None and size is not None and size != total:
+                            raise DownloadError("S3 续传文件大小已变化")
+                        if total is None and cache:
+                            if cache.restore(key, size, dest):
+                                return True
+                            can_save = bool(cache.identity(key) and size and size <= cache.limit)
+                            if can_save:
+                                initial = high_water = saved = cache.resume(key, size, dest)
+                                if saved:
+                                    progress(f"已校验下载断点 · 从 {saved / (1 << 20):.1f} MiB 继续下载", True)
+                        total = size or total
+                        authorizing = False
+                    offset = dest.tell()
+                    end = min(offset + DOWNLOAD_PART, total or LIMIT)
+                    request = Request(target, headers={**headers, "Accept-Encoding": "identity",
+                                                       "Range": f"bytes={offset}-{end - 1}"})
+                    started = time.monotonic()
+                    with opener.open(request, timeout=20) as reply:
+                        start, stop, total = response_span(reply, offset, end, total)
+                        if start != offset:
+                            # A proxy ignored Range. A full response must replace, never append.
+                            dest.seek(0)
+                            dest.truncate()
+                            initial = 0
+                            started_at = started
+                        while dest.tell() < stop:
+                            # Keep healthy streams open, even on very slow links.
+                            chunk = reply.read1(min(65536, stop - dest.tell()))
+                            if not chunk:
+                                raise ConnectionError("short read")
+                            dest.write(chunk)
+                            now = time.monotonic()
+                            if can_save and (dest.tell() - saved >= CHECKPOINT_BYTES or now - last_save >= 120):
+                                checkpoint()
+                            if now - last_progress >= 3 or dest.tell() == total:
+                                report(now)
+                    record("request", "GET S3", status=reply.status, elapsed=time.monotonic()-started,
+                           request={"offset": offset, "end": end}, result={"received": dest.tell()-start, "size": total})
+                    high_water = dest.tell()
+                    retries = 0
+                except NETWORK_ERRORS as exc:
+                    if not authorizing:
+                        record("request", "GET S3", status=getattr(exc, "code", 0), failed=True,
+                               request={"offset": offset}, result=error_label(exc), elapsed=time.monotonic()-started)
+                    if isinstance(exc, HTTPError):
+                        exc.close()
+                        if not authorizing and exc.code in (401, 403):
+                            expires = 0
+                        elif exc.code not in TRANSIENT:
+                            where = "申请模型外链失败" if authorizing else "S3 下载模型失败"
+                            raise DownloadError(where + " · " + error_label(exc)) from exc
+                    # Only consecutive stalls count. Repeated 200 responses that
+                    # die at the same offset cannot keep this loop alive.
+                    if dest.tell() > high_water:
+                        high_water = dest.tell()
+                        retries = 0
+                    detail = f"{error_label(exc)} · 已下载 {dest.tell() / (1 << 20):.1f} MiB"
+                    if retries >= 3:
+                        checkpoint()
+                        hint = f" · 已保存 {saved / (1 << 20):.1f} MiB 断点" if saved else ""
+                        raise DownloadError("下载模型失败 · " + detail + " · 连续 3 次重试无进展" + hint) from exc
+                    retries += 1
+                    progress(f"{detail} · 第 {retries}/3 次重试", True)
+                    time.sleep(2 ** retries)
+        finally:
+            checkpoint()
     return False
 
 
