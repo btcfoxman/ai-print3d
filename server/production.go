@@ -33,6 +33,9 @@ func invalidateFrom(tx pgx.Tx, id, step string) error {
 	if _, err := tx.Exec(ctx, "DELETE FROM print_jobs WHERE oid=$1", id); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, "UPDATE qr_stock SET phase='ready',updated=now() WHERE oid=$1 AND phase='used' AND batch>=0", id); err != nil {
+		return err
+	}
 	actions := []string{"print", "finish", "clear", "reprint", "bind-qr", "dispatch-print", "claim-print", "return-print", "reject-slice"}
 	keys := []string{}
 	if step != "print" {

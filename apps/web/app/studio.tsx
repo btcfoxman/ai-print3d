@@ -360,6 +360,10 @@ export default function Studio({ path, cn }: { path: string; cn: boolean }) {
               "购买人已永久注销此回忆空间，内容已删除。感谢你的到访。",
             )}
           </p>
+        ) : data.inactive ? (
+          <p>{data.retired
+            ? t("This label is no longer valid. Please use the replacement label.", "此贴片已失效，请使用新贴片。")
+            : t("This memory is not open yet. Please come back later.", "这份回忆尚未开启，请稍后再来。")}</p>
         ) : data.locked ? (
           <>
             <p>

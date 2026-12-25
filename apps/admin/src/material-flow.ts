@@ -51,6 +51,7 @@ export interface PrintReport {
   before?: number;
 }
 export interface History {
+  sticker?: import("./qr-stock").Sticker | null;
   usage?: import("./ai-usage").Usage[];
   policy?: { rounds: number; tokens: number };
   inspectionReady?: boolean;
@@ -153,7 +154,7 @@ const steps = [
   ["refine", "精修"],
   ["slice", "切片"],
   ["print", "打印"],
-  ["quality", "质检与绑码"],
+  ["quality", "质检与核码"],
   ["ship", "打包与发货"],
   ["receive", "收货与完成"],
   ["video", "回忆空间"],
@@ -172,7 +173,7 @@ const events: Record<string, string> = {
   finish: "打印完成",
   clear: "清床",
   reprint: "重打",
-  "bind-qr": "质检通过并绑码",
+  "bind-qr": "质检通过并核码",
   ship: "已发货",
   receive: "已收货",
   complete: "已完成",
@@ -463,11 +464,11 @@ export function materialFlow(d: History) {
     ],
     output: log("dispatch-print", "claim-print", "return-print", "print", "finish", "reprint"),
   });
-  const qr: Item[] = d.qr
+  const qr: Item[] = d.qr && (!d.sticker || d.sticker.batch < 0 || ["shipped","received","completed"].includes(d.stage))
     ? [{ label: "底座二维码", file: { key: "qr", kind: "qr", created: "" } }]
     : [];
   rows.quality.push({
-    input: log("clear"),
+    input: [...log("clear"), ...(d.sticker ? [text("贴片编号", "A" + String(d.sticker.id).padStart(6,"0") + " · " + (d.sticker.location || d.sticker.eta || (d.sticker.batch < 0 ? "历史码" : "待入库")))] : [])],
     output: [...log("bind-qr"), ...qr],
   });
   rows.ship.push({

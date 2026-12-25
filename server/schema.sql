@@ -16,6 +16,20 @@ CREATE INDEX IF NOT EXISTS customer_orders ON orders(owner_hash,created DESC);
 CREATE TABLE IF NOT EXISTS spaces(
  id text primary key references orders, code text unique, manager_hash text not null,
  draft text default '', published text default '', transfer_hash text unique, expires timestamptz);
+CREATE SEQUENCE IF NOT EXISTS qr_batch_seq;
+CREATE TABLE IF NOT EXISTS qr_stock(
+ id bigserial PRIMARY KEY, batch bigint NOT NULL DEFAULT 0, code text UNIQUE NOT NULL,
+ phase text NOT NULL DEFAULT 'new' CHECK(phase IN ('new','making','ready','used','void')),
+ oid text REFERENCES spaces(id), location text NOT NULL DEFAULT '', eta date, note text NOT NULL DEFAULT '',
+ created timestamptz NOT NULL DEFAULT now(), updated timestamptz NOT NULL DEFAULT now(),
+ CHECK(phase<>'used' OR oid IS NOT NULL));
+CREATE UNIQUE INDEX IF NOT EXISTS qr_current ON qr_stock(oid) WHERE phase<>'void';
+CREATE INDEX IF NOT EXISTS qr_available ON qr_stock(phase,id) WHERE oid IS NULL;
+CREATE INDEX IF NOT EXISTS qr_batch ON qr_stock(batch,id);
+-- Preserve printed links from before the inventory rollout. No new labels are issued here.
+INSERT INTO qr_stock(batch,code,phase,oid)
+ SELECT -1,s.code,'used',s.id FROM spaces s WHERE s.code IS NOT NULL
+ AND NOT EXISTS(SELECT FROM qr_stock q WHERE q.code=s.code) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS jobs(
  id bigserial primary key, oid text references orders, kind text not null, payload jsonb not null, state text default 'queued',
  external_id text default '', credits int default 0, created timestamptz default now(), updated timestamptz default now());

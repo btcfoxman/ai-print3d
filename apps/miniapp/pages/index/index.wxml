@@ -55,6 +55,7 @@
 </block>
 <view wx:if="{{support}}" class="sub">客服邮箱 {{support}}</view>
 <view wx:if="{{viewer && deleted}}" class="sub">购买人已永久注销此回忆空间，内容已删除。感谢你的到访。</view>
+<view wx:elif="{{viewer && inactive}}" class="sub">{{retired?'此贴片已失效，请使用新贴片。':'这份回忆尚未开启，请稍后再来。'}}</view>
 <block wx:elif="{{viewer && locked}}"><view class="sub">这段回忆已加密，请输入购买人分享的查看密码。</view><input type="number" password maxlength="6" placeholder="6 位数字查看密码" value="{{pin}}" data-k="pin" bindinput="change"/><t-button block theme="primary" loading="{{unlocking}}" bind:tap="unlock">查看回忆</t-button></block>
 <video wx:elif="{{video}}" src="{{video}}" controls/><view wx:elif="{{viewer}}">回忆尚未发布</view>
 <t-button wx:if="{{draft}}" theme="primary" block bind:tap="publish">{{order.space.locked?'发布并保留密码保护':'发布给所有持码人观看'}}</t-button></view>

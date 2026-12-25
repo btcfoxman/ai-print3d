@@ -88,16 +88,21 @@ func TestIntegration(t *testing.T) {
 		call("POST", fmt.Sprintf("/admin/orders/%s/production/%s?ext=%s&size=%d&offset=0&revision=%d", id, file.step, file.ext, len(file.body), n), env("ADMIN_TOKEN"), file.body, 200)
 		call("POST", p+"/approve-"+file.step, env("ADMIN_TOKEN"), rev(M{}), 200)
 	}
-	for _, a := range []string{"print", "finish", "clear", "bind-qr"} {
+	for _, a := range []string{"print", "finish", "clear"} {
 		call("POST", p+"/"+a, env("ADMIN_TOKEN"), rev(M{}), 200)
 	}
-	call("POST", p+"/ship", env("ADMIN_TOKEN"), rev(M{"tracking": "111", "code": "wrong"}), 409)
-	call("POST", p+"/receive", k, "{}", 409)
 	var deliveryCode string
 	if err := db.QueryRow(ctx, "SELECT code FROM spaces WHERE id=$1", id).Scan(&deliveryCode); err != nil {
 		t.Fatal(err)
 	}
-	call("POST", p+"/ship", env("ADMIN_TOKEN"), rev(M{"tracking": "111", "code": deliveryCode}), 200)
+	call("POST", p+"/bind-qr", env("ADMIN_TOKEN"), rev(M{"code": qrLink(deliveryCode)}), 409)
+	if _, err := db.Exec(ctx, "UPDATE qr_stock SET phase='ready' WHERE oid=$1", id); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", p+"/bind-qr", env("ADMIN_TOKEN"), rev(M{"code": qrLink(deliveryCode)}), 200)
+	call("POST", p+"/ship", env("ADMIN_TOKEN"), rev(M{"tracking": "111", "code": "wrong"}), 409)
+	call("POST", p+"/receive", k, "{}", 409)
+	call("POST", p+"/ship", env("ADMIN_TOKEN"), rev(M{"tracking": "111", "code": qrLink(deliveryCode)}), 200)
 	call("POST", p+"/complete", k, "{}", 409)
 	call("POST", p+"/receive", "bad", "{}", 403)
 	call("POST", p+"/receive", env("ADMIN_TOKEN"), "{}", 409)

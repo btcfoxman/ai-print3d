@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
 import { Box, Printer } from "lucide-react";
 import "./style.css";
+import { QRStock } from "./qr-stock";
 import { external, saveMaterial } from "./external-media";
 import { S3Config } from "./s3c";
 import { RefinePolicy, PriceBook } from "./ai-usage";
@@ -685,6 +686,7 @@ function Admin() {
           (path.endsWith("/manual-payment") ||
             path.endsWith("/retry") ||
             path.includes("/node/") ||
+            path.startsWith("admin/qr") ||
             path.endsWith("/print-station") ||
             path === "admin/s3c" ||
             path.includes("/production/") ||
@@ -729,15 +731,7 @@ function Admin() {
   }, [key]);
   async function execute(id: string, a: string, revision: number) {
     const b: any = { revision };
-    if (a === "ship") {
-      b.code = prompt("扫描底座二维码")?.split("/").pop();
-      b.tracking = prompt("物流单号");
-      if (!b.code || !b.tracking) return;
-    } else if (a === "bind-qr") {
-      const c = prompt("录入实际生产成本（人民币分）");
-      if (!c) return;
-      b.cost = Number(c);
-    } else if (a === "retry") {
+    if (a === "retry") {
       if (
         !confirm(
           "将复用已有补图和可恢复的任务。上游已明确失败或未返回编号时，重新提交可能产生费用。继续吗？",
@@ -821,6 +815,7 @@ function Admin() {
         {["system", "jobs", "logs", "node-logs"].includes(page) && (
           <SectionNav page={page} sales={sales} s3c={s3c} />
         )}
+        {page === "qr" && <QRStock api={api} refresh={refresh} revision={data} />}
         {page === "system" && s3c && <S3Config api={api} />}
         {page === "system" && !sales && !s3c && (
           <article className="node-pair">
@@ -975,6 +970,9 @@ function Admin() {
         )}
         {page === "orders" && (
           <>
+            {data.qrReady < 10 && (
+              <a href="#qr" className="qr-alert">可分配贴片 {data.qrReady} 枚 · 缺片订单 {data.qrMissing} 笔　前往二维码管理 →</a>
+            )}
             {notice && (
               <p className="payment-note" role="status">
                 {notice}
@@ -1088,11 +1086,6 @@ function Admin() {
                             : "重试建模",
                         )
                       );
-                    case "quality":
-                      return (
-                        d.stage === "quality" &&
-                        button("bind-qr", "质检通过并绑码")
-                      );
                     case "ship":
                       return (
                         <>
@@ -1102,7 +1095,6 @@ function Admin() {
                                 .shipping
                             }
                           />
-                          {d.stage === "packing" && button("ship", "核码发货")}
                         </>
                       );
                     case "video":

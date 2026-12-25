@@ -251,13 +251,15 @@ func routes() http.Handler {
 	m.HandleFunc("POST /v/{code}/unlock", view)
 	m.HandleFunc("POST /orders/{id}/space-password", spacePrivacy)
 	m.HandleFunc("POST /orders/{id}/delete-space", spacePrivacy)
+	m.HandleFunc("GET /admin/qr", qrList)
+	m.HandleFunc("POST /admin/qr/{op}", qrAction)
 	m.HandleFunc("GET /qr/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !admin(r) {
 			fail(w, 403, "Denied")
 			return
 		}
 		var code string
-		if db.QueryRow(ctx, "SELECT code FROM spaces WHERE id=$1", r.PathValue("id")).Scan(&code) != nil {
+		if db.QueryRow(ctx, "SELECT s.code FROM spaces s LEFT JOIN qr_stock q ON q.code=s.code WHERE s.id=$1 AND coalesce(q.phase,'used')<>'void'", r.PathValue("id")).Scan(&code) != nil {
 			fail(w, 404, "Unbound")
 			return
 		}
@@ -349,7 +351,7 @@ func dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data json.RawMessage
-	e := db.QueryRow(ctx, `SELECT jsonb_build_object('externalInput',EXISTS(SELECT FROM workshop WHERE digest<>'' AND external_input),'autoBase',EXISTS(SELECT FROM workshop WHERE digest<>'' AND auto_base),'nodeConfigured',EXISTS(SELECT FROM workshop WHERE digest<>''),'nodeSeen',(SELECT seen FROM workshop),'pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.work_rev as revision,
+	e := db.QueryRow(ctx, `SELECT jsonb_build_object('qrReady',(SELECT count(*) FROM qr_stock WHERE phase='ready' AND oid IS NULL),'qrMissing',(SELECT count(*) FROM qr_stock WHERE phase IN ('new','making') AND oid IS NOT NULL),'externalInput',EXISTS(SELECT FROM workshop WHERE digest<>'' AND external_input),'autoBase',EXISTS(SELECT FROM workshop WHERE digest<>'' AND auto_base),'nodeConfigured',EXISTS(SELECT FROM workshop WHERE digest<>''),'nodeSeen',(SELECT seen FROM workshop),'pendingStorage',(select count(*) from media where backend='pending_s3'),'downloads',(select coalesce(sum(downloads),0) from spaces),'customers',(select count(*) from customers),'spaces',(select count(*) from spaces where deleted_at is null),'waiting',(select count(*) from reservations),'orders',coalesce((select jsonb_agg(t) from (select o.id,o.stage,o.work_rev as revision,
     EXISTS(SELECT FROM node_tasks t WHERE t.oid=o.id AND t.revision=o.work_rev AND t.state IN ('queued','running')) as "nodeActive",
     (SELECT CASE WHEN model_ready THEN state END FROM jobs WHERE oid=o.id AND kind='model' ORDER BY jobs.id DESC LIMIT 1) as "modelTransfer",
     o.provider,o.checkout_id,(o.payment_id like 'manual:%' AND o.shipping IS NULL) as needs_address,
@@ -613,18 +615,23 @@ func change(w http.ResponseWriter, r *http.Request) {
 			e = invalidateFrom(tx, id, "print")
 		case a == "bind-qr" && stage == "quality" && b.Cost >= 0:
 			next = "packing"
-			code := token(12)
-			e = tx.QueryRow(ctx, "UPDATE spaces SET code=coalesce(code,$2) WHERE id=$1 RETURNING code", id, code).Scan(&code)
-			result["code"] = code
+			if !verifyQR(tx, id, b.Code, true) {
+				fail(w, 409, "请确认贴片已入库并扫描本订单实物二维码")
+				return
+			}
 			if e == nil {
 				_, e = tx.Exec(ctx, "UPDATE orders SET cost_cents=$2 WHERE id=$1", id, b.Cost)
 			}
 		case a == "ship" && stage == "packing" && strings.TrimSpace(b.Tracking) != "":
 			next = "shipped"
-			var check string
-			e = tx.QueryRow(ctx, "UPDATE orders SET tracking=$2 WHERE id=$1 AND EXISTS(SELECT FROM spaces WHERE id=$1 AND code=$3) RETURNING id", id, b.Tracking, b.Code).Scan(&check)
+			if !verifyQR(tx, id, b.Code, false) {
+				fail(w, 409, "发货核码不符，请重新扫描已贴好的底座二维码")
+				return
+			}
+			_, e = tx.Exec(ctx, "UPDATE orders SET tracking=$2 WHERE id=$1", id, strings.TrimSpace(b.Tracking))
 		case a == "refunded" && stage == "refund_review":
 			next = "refunded"
+			_, e = tx.Exec(ctx, "UPDATE qr_stock SET phase='void',note='订单已退款',updated=now() WHERE oid=$1 AND phase<>'void'", id)
 		default:
 			e = conflict
 		}

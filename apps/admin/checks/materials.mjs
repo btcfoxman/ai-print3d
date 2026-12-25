@@ -447,6 +447,21 @@ try {
             },
           ],
         });
+      if (url.endsWith("/admin/qr"))
+        return r.fulfill({json:{
+          total: 3, stats:{all:3,new:1,making:1,available:1,assigned:1,missing:1,used:0,void:0},
+          rows:[
+            {id:1,batch:1,phase:"new",updated:created},
+            {id:2,batch:1,phase:"making",oid:id,eta:"2027-01-05",updated:created},
+            {id:3,batch:1,phase:"ready",location:"A01 · 02 号盒",updated:created},
+          ],
+        }});
+      if (url.endsWith("/admin/qr/receive")) {
+        const body = r.request().postDataJSON();
+        assert.deepEqual(body.ids,[1]);
+        assert.equal(body.location,"A03");
+        return r.fulfill({json:{ok:true,count:1}});
+      }
       if (url.endsWith("/orders"))
         return r.fulfill({
           json: {
@@ -579,6 +594,16 @@ try {
       assert.equal(await top.getByText(/开售管理|AI 调用日志/).count(), 0);
       assert.equal(await page.locator(".order-table tbody button").count(), 1);
       await page.screenshot({ path: dir + "/orders-" + width + ".png" });
+      await top.getByText("二维码管理").click();
+      await page.getByLabel("选择 A000001").check();
+      await page.screenshot({path: dir + "/qr-stock-" + width + ".png"});
+      await page.getByRole("button",{name:"验收入库",exact:true}).click();
+      const inventory = page.getByRole("dialog",{name:"贴片操作"});
+      await inventory.getByLabel("验收合格，存放库位").fill("A03");
+      await inventory.getByText("确认验收入库").click();
+      await page.getByText("验收入库已完成 · 1 枚").waitFor();
+      await page.getByLabel("选择 A000003").check();
+      assert.ok(await page.getByRole("button",{name:"导出印刷包"}).isDisabled());
       await top.getByText("系统配置").click();
       await page.getByRole("heading", { name: "生产 PC 节点" }).waitFor();
       await page.getByText("跟随最新 · v1.0.23").waitFor();

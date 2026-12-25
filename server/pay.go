@@ -342,7 +342,7 @@ func bookPayment(x receipt, provider, checkoutID, remark string) string {
 		return "conflict"
 	}
 	_, e = tx.Exec(ctx, "INSERT INTO spaces(id,manager_hash) VALUES($1,$2)", x.ID, owner)
-	if e != nil || event(tx, x.ID, "paid") != nil {
+	if e != nil || reserveQR(tx, x.ID) != nil || event(tx, x.ID, "paid") != nil {
 		return "conflict"
 	}
 	if remark != "" && event(tx, x.ID, "manual-payment:"+remark) != nil {

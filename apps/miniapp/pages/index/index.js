@@ -79,6 +79,8 @@ Page({
           video: v.video || "",
           locked: !!v.locked,
           deleted: !!v.deleted,
+          inactive: !!v.inactive,
+          retired: !!v.retired,
         });
         return;
       }

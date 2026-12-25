@@ -48,6 +48,7 @@ import { OrderUsage, StepUsage, RoundList } from "./ai-usage";
 import { InspectionReport } from "./inspection-report";
 import { Status } from "./workspace";
 import "./materials.css";
+import { StickerCheck } from "./qr-stock";
 
 const ModelPreview = lazy(() => import("./model-preview"));
 type Props = {
@@ -1034,6 +1035,10 @@ function Timeline({
                   {workButtons(s.key)}
                 </div>
               </div>
+              {((s.key === "quality" && stage === "quality") || (s.key === "ship" && stage === "packing")) && (
+                <StickerCheck key={stage + "-" + data.sticker?.id} id={tools.id} stage={stage}
+                  revision={revision} item={data.sticker} api={tools.api} refresh={refresh} />
+              )}
               <StepUsage
                 rows={(data.usage || []).filter((r) => r.step === s.key)}
               />

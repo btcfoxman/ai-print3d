@@ -50,7 +50,9 @@ const materialQuery = orderFiles + `SELECT jsonb_build_object(
  'slice',(SELECT key FROM files WHERE kind='slice' AND key=o.snapshot->>'slice'),
  'people',o.people,'created',o.created,'style',o.style,'engraving',o.engraving,
  'paid',o.payment_id IS NOT NULL,'needsAddress',coalesce(o.payment_id LIKE 'manual:%' AND o.shipping IS NULL,false),
- 'tracking',o.tracking,'qr',s.code IS NOT NULL AND s.deleted_at IS NULL,
+ 'tracking',o.tracking,'qr',s.code IS NOT NULL AND s.deleted_at IS NULL AND NOT EXISTS(SELECT FROM qr_stock WHERE code=s.code AND phase='void'),
+ 'sticker',(SELECT jsonb_build_object('id',q.id,'batch',q.batch,'phase',q.phase,'location',q.location,'eta',q.eta)
+ FROM qr_stock q WHERE q.oid=o.id AND q.code=s.code AND q.phase<>'void'),
  'space',CASE WHEN s.deleted_at IS NOT NULL THEN 'deleted' WHEN s.id IS NULL THEN 'missing'
               WHEN s.published<>'' THEN 'published' WHEN s.draft<>'' THEN 'draft' ELSE 'open' END,
  'confirmed',o.snapshot->>'preview'=o.preview AND o.preview<>'',

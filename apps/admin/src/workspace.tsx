@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  QrCode,
   Box,
   HardDrive,
   ClipboardList,
@@ -22,6 +23,7 @@ import {
 
 const pages = [
   ["orders", "订单履约", ClipboardList],
+  ["qr", "二维码管理", QrCode],
   ["users", "注册用户", Users],
   ["jobs", "AI任务与日志", ListChecks],
   ["settings", "AI 设置", SlidersHorizontal],

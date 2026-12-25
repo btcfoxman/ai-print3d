@@ -87,13 +87,20 @@ func view(w http.ResponseWriter, r *http.Request) {
 	code := r.PathValue("code")
 	var key, encoded, version string
 	var deleted bool
-	err := db.QueryRow(ctx, `SELECT published,view_hash,view_version,deleted_at IS NOT NULL FROM spaces WHERE code=$1`, code).Scan(&key, &encoded, &version, &deleted)
+	var phase string
+	err := db.QueryRow(ctx, `SELECT coalesce(s.published,''),coalesce(s.view_hash,''),coalesce(s.view_version,''),s.deleted_at IS NOT NULL,
+ coalesce(q.phase,'used') FROM (SELECT $1::text AS code) k LEFT JOIN spaces s USING(code) LEFT JOIN qr_stock q USING(code)
+ WHERE s.id IS NOT NULL OR q.id IS NOT NULL`, code).Scan(&key, &encoded, &version, &deleted, &phase)
 	if err != nil {
 		fail(w, 404, "Not found")
 		return
 	}
 	if deleted {
 		send(w, M{"deleted": true})
+		return
+	}
+	if phase != "used" {
+		send(w, M{"inactive": true, "retired": phase == "void", "video": ""})
 		return
 	}
 	if encoded != "" {
