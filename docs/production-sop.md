@@ -28,6 +28,10 @@ uv pip install --python .venv/Scripts/python.exe -r edge-agent/requirements.txt
 
 精修和切片可使用[Windows 节点](workstation.md)或手工上传。精修支持 GLB、STL，切片支持含打印指令的 3MF、G-code。每次新文件保存成功都要重新审核该工序，并重做全部后续步骤。失败不会替换旧文件。旧文件仅供追溯，生产使用标记为当前的版本。已发货订单不再接受生产重做。
 
+### 模型预览故障
+
+若提示已取得外链但浏览器无法读取，可先点「直接下载原件」用 Studio 打开。若下载正常，请在 S3 Center 的「设置 → 桶 CORS」检查文件所在的实际存储桶。每个参与分配的桶都需允许 `https://3d.kuaxixing.com` 发起 GET、HEAD，允许 Range 并暴露 Content-Length、Content-Range、Accept-Ranges、ETag。保留既有上传及其他站点的规则。保存后点「重新获取并预览」，无需重新精修。
+
 ## 人工打印
 
 1. 旋转检查三视图及底面。检查手指、首饰、头发、重心、足部连接和刻字。缺失、粘连、错字等异常先修模或重新征求确认。

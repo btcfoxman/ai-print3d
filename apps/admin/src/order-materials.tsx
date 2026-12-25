@@ -3,6 +3,7 @@ import {
   materialLink,
   externalBlob,
   modelBlob,
+  ModelReadError,
   type ModelProgress,
   uploadProduction,
 } from "./external-media";
@@ -105,6 +106,7 @@ function Media({
   const [load, start] = useState(false);
   const [attempt, retry] = useState(0);
   const [failed, fail] = useState(false);
+  const [modelError, setModelError] = useState<ModelReadError>();
   const [progress, setProgress] = useState<ModelProgress>();
   const [downloading, busy] = useState(false);
   const [downloadError, warn] = useState(false);
@@ -136,6 +138,8 @@ function Media({
     fail(false);
     set(undefined);
     setProgress(undefined);
+    setModelError(undefined);
+    warn(false);
     api(external(path), undefined, c.signal)
       .then(async (r) => {
         if (model) {
@@ -164,8 +168,19 @@ function Media({
         url = URL.createObjectURL(blob);
         set({ url });
       })
-      .catch(() => {
-        if (!c.signal.aborted) fail(true);
+      .catch((error) => {
+        if (c.signal.aborted) return;
+        if (model) {
+          const status = error?.status;
+          setModelError(
+            error instanceof ModelReadError
+              ? error
+              : new ModelReadError("获取模型外链失败" +
+                  (typeof status === "number" ? "（HTTP " + status + "）" : "") +
+                  "，请检查访问权限和 S3C 存储配置。"),
+          );
+        }
+        fail(true);
       });
     return () => {
       c.abort();
@@ -196,10 +211,23 @@ function Media({
           <span>
             {key.split(".").pop()?.toUpperCase()} · 下载后在工作站检查
           </span>
+        ) : modelError ? (
+          <div className="model-error">
+            <span role="alert">{modelError.message}</span>
+            <button onClick={() => retry((n) => n + 1)}>重新获取并预览</button>
+            <button
+              disabled={downloading}
+              onClick={() => {
+                if (!modelError.openOriginal?.()) void save();
+              }}
+            >
+              <Download size={15} />直接下载原件
+            </button>
+          </div>
         ) : failed ? (
           <>
             <button onClick={() => retry((n) => n + 1)}>加载失败 · 重试</button>
-            {(model || text) && (
+            {text && (
               <button onClick={save} disabled={downloading}>
                 打开外链或下载
               </button>

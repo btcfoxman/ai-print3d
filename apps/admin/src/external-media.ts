@@ -6,7 +6,7 @@ export function external(path: string) {
 
 async function materialGrant(response: Response) {
   if (!response.ok) throw Error("文件暂不可用");
-  if (!response.headers.has("X-Print3D-Grant")) return { url: "", size: 0 };
+  if (!response.headers.has("X-Print3D-Grant")) return { url: "", size: 0, expires: 0 };
   const g = await response.json();
   if (
     g.method !== "GET" ||
@@ -15,7 +15,7 @@ async function materialGrant(response: Response) {
   ) {
     throw Error("无法直接打开文件外链");
   }
-  return { url: g.url as string, size: Number(g.size) || 0 };
+  return { url: g.url as string, size: Number(g.size) || 0, expires: Date.parse(g.expires_at) };
 }
 
 export async function materialLink(response: Response) {
@@ -30,7 +30,7 @@ async function externalResponse(url: string, signal?: AbortSignal) {
     redirect: "error",
     cache: "no-store",
   });
-  if (!r.ok) throw Error("文件链接已过期，请刷新重试");
+  if (!r.ok) throw Object.assign(Error("文件读取失败"), { status: r.status });
   return r;
 }
 
@@ -40,15 +40,47 @@ export async function externalBlob(url: string, signal?: AbortSignal) {
 
 export type ModelProgress = { received: number; total: number; seconds?: number };
 
+// Keep raw fetch exceptions and signed URLs out of error messages.
+export class ModelReadError extends Error {
+  constructor(message: string, readonly openOriginal?: () => boolean) {
+    super(message);
+  }
+}
+
 export async function modelBlob(
   response: Response,
   signal: AbortSignal,
   update: (progress: ModelProgress) => void,
 ) {
-  const { url, size } = await materialGrant(response);
+  const { url, size, expires } = await materialGrant(response);
   signal.throwIfAborted();
-  const r = url ? await externalResponse(url, signal) : response;
-  if (!r.body) throw Error("模型内容为空");
+  const openOriginal = url ? () => {
+    if (!(expires > Date.now() + 5000)) return false;
+    // Top-level navigation can download even when the bucket blocks fetch.
+    const a = document.createElement("a");
+    a.href = url;
+    a.rel = "noopener noreferrer";
+    a.referrerPolicy = "no-referrer";
+    a.target = "_blank";
+    a.click();
+    return true;
+  } : undefined;
+  if (url) update({ received: 0, total: size });
+  let r = response;
+  if (url) {
+    try {
+      r = await externalResponse(url, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      const status = (error as { status?: number })?.status;
+      if (status) throw new ModelReadError("存储服务读取失败（HTTP " + status + "），请重新获取外链。");
+      throw new ModelReadError(
+        "已获取外链，但浏览器无法读取模型。请检查网络及文件所在桶的 CORS 规则，确认允许本站 GET。",
+        openOriginal,
+      );
+    }
+  }
+  if (!r.body) throw new ModelReadError("模型内容为空，请检查存储文件。");
   const total = size || Number(r.headers.get("Content-Length")) || 0;
   const start = performance.now();
   let received = 0;
@@ -57,7 +89,7 @@ export async function modelBlob(
     transform(chunk: Uint8Array, controller) {
       received += chunk.byteLength;
       if (received > 256 * 1024 * 1024 || (size && received > size))
-        throw Error("模型大小异常");
+        throw new ModelReadError("模型大小异常，请核对原件。");
       const now = performance.now();
       if (now - last >= 200 && !signal.aborted) {
         last = now;
@@ -70,8 +102,13 @@ export async function modelBlob(
       controller.enqueue(chunk);
     },
   }), { signal });
-  const blob = await new Response(stream).blob();
-  if (!blob.size || (size && blob.size !== size)) throw Error("模型下载不完整");
+  const blob = await new Response(stream).blob().catch((error) => {
+    signal.throwIfAborted();
+    if (error instanceof ModelReadError) throw error;
+    throw new ModelReadError("模型下载中断，请重试或直接下载原件。", openOriginal);
+  });
+  if (!blob.size || (size && blob.size !== size))
+    throw new ModelReadError("模型下载不完整，请重试或核对原件。", openOriginal);
   return blob;
 }
 

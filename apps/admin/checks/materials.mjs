@@ -196,6 +196,7 @@ try {
     await page.route("**/ws/**", (r) => r.abort());
     const acceptedParts = new Map();
     let simulatedFailure = false;
+    let refineReads = 0;
     await page.route("https://objects.example/**", (r) => {
       assert.equal(r.request().headers().authorization, undefined);
       assert.equal(r.request().headers().cookie, undefined);
@@ -213,6 +214,13 @@ try {
           "Access-Control-Expose-Headers": "ETag",
           ETag: '"signed-part"',
         }});
+      }
+      if (r.request().url().includes("blocked.stl")) {
+        return r.fulfill({
+          headers: { "Access-Control-Allow-Origin": "https://other.example" },
+          contentType: "application/octet-stream",
+          body: stl,
+        });
       }
       return r.fulfill({
         headers: { "Access-Control-Allow-Origin": "*" },
@@ -531,11 +539,17 @@ try {
           new URL(r.request().url()).searchParams.get("external"),
           "1",
         );
+        const refined = url.endsWith("/" + details.refined);
+        if (refined && ++refineReads === 1)
+          return r.fulfill({ status: 503, json: { error: "private diagnostics" } });
         return r.fulfill({
           headers: { "X-Print3D-Grant": "1" },
           json: {
             method: "GET",
-            url: "https://objects.example/fixture.stl",
+            url: refined && refineReads === 2
+              ? "https://objects.example/blocked.stl?private=fixture"
+              : "https://objects.example/fixture.stl",
+            expires_at: new Date(Date.now() + 300000).toISOString(),
             size: Buffer.byteLength(stl),
             headers: {},
           },
@@ -767,6 +781,25 @@ try {
         .getByText("查看 STL")
         .first()
         .click();
+      const refinedStep = dlg.locator("#mat-refine");
+      const retryRead = refinedStep.getByRole("button", { name: "重新获取并预览" });
+      await refinedStep.getByText(/获取模型外链失败.*503/).waitFor();
+      await retryRead.click();
+      await refinedStep.getByText(/浏览器无法读取模型.*CORS/).waitFor();
+      assert.doesNotMatch(await refinedStep.innerText(), /private|objects\.example/);
+      await page.screenshot({ path: dir + "/cors-" + width + ".png" });
+      await page.evaluate(() => {
+        const click = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          if (this.hostname !== "objects.example") return click.call(this);
+          window.directDownload = [this.pathname, this.referrerPolicy, this.rel];
+          HTMLAnchorElement.prototype.click = click;
+        };
+      });
+      await refinedStep.getByRole("button", { name: "直接下载原件" }).click();
+      assert.deepEqual(await page.evaluate(() => window.directDownload),
+        ["/blocked.stl", "no-referrer", "noopener noreferrer"]);
+      await retryRead.click();
       const toggle = dlg.getByRole("button", { name: /薄壁标记/ }).first();
       await toggle.click();
       assert.equal(await toggle.getAttribute("aria-pressed"), "false");
