@@ -88,7 +88,7 @@ export async function uploadProduction(
       const start = (part - 1) * partSize;
       const chunk = file.slice(start, start + partSize);
       const tag = await retryTransfer(async () => {
-        progress(`S3C 直传 · 第 `{part}/`{total} 片 · `{Math.floor(start * 100 / file.size)}%`);
+        progress("S3C 直传 · 第 " + part + "/" + total + " 片 · " + Math.floor(start * 100 / file.size) + "%");
         const grant = await (await api(path + "/part", { ...request, part })).json();
         const target = new URL(grant.url);
         if (
