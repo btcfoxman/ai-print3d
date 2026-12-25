@@ -19,6 +19,7 @@ from zipfile import ZipFile
 
 import trimesh as tm
 import ai_meter
+import model_cache
 import node_log
 import node_update
 import portrait
@@ -126,6 +127,8 @@ def call(url, secret, body=None, *, timeout=180):
 
 
 def listening(cfg, notify=print):
+    if not model_cache.trim(model_cache.capacity(cfg)):
+        notify("模型缓存清理失败，请检查磁盘权限或是否已启动其他节点")
     def send(batch):
         # Use a separate transport so log delivery never logs itself.
         request = Request(cfg["site"].rstrip("/") + "/api/v1/node/logs",
@@ -229,7 +232,7 @@ def signed_request(grant, method):
         raise DownloadError("S3 外链无效或已过期，请检查工作站时间") from exc
 
 
-def download_model(url, secret, output, progress):
+def download_model(url, secret, output, progress, *, cache=None, key=None):
     # Renew the same task's short-lived grant without losing the byte offset.
     opener = build_opener(NoRedirect)
     deadline = time.monotonic() + 1800
@@ -249,6 +252,9 @@ def download_model(url, secret, output, progress):
                     target, headers, size, expires = get_source(url, secret)
                     if total is not None and size is not None and size != total:
                         raise DownloadError("S3 续传文件大小已变化")
+                    # Authorize this specific task before trusting even a local copy.
+                    if total is None and cache and cache.restore(key, size, dest):
+                        return True
                     total = size or total
                     authorizing = False
                 end = min(offset + part, total or LIMIT)
@@ -301,6 +307,7 @@ def download_model(url, secret, output, progress):
                 continue
             retries = 0
             progress(f"正在下载模型 · {dest.tell() * 100 // total}% · {total / (1 << 20):.1f} MiB", False)
+    return False
 
 
 def check_plan(step, plan, allowed=None):
@@ -587,7 +594,7 @@ def direct_upload(route, secret, target, revision, report, summary):
         try:
             result = call(route+"complete",secret,dict(meta,tags=tags),timeout=120)
             if result.get("key") and result.get("offset")==size:
-                return
+                return result["key"]
             raise ValueError("missing receipt")
         except (*NETWORK_ERRORS,ValueError) as exc:
             try:
@@ -632,7 +639,7 @@ def upload_result(route, secret, target, revision, report, summary):
                     if last:
                         if not response.get("key"):
                             raise ValueError("unconfirmed upload")
-                        return
+                        return response["key"]
                     session = response.get("upload")
                     if (not isinstance(session, str) or not re.fullmatch("[a-f0-9]{32}", session)
                             or session != query.get("upload", session)):
@@ -703,12 +710,16 @@ def run_task(cfg, task, notify=None, preview=None):
             work = Path(folder)
             source = work / ("input" + suffix)
             failure = "模型下载或本地写入失败，请检查网络和可用磁盘空间"
-            report("正在申请 S3 模型外链")
-            download_model(route + "source", cfg["token"], source,
-                           lambda message, force: report(message, force=force))
-            failure = "模型已下载，解析失败，请核对 GLB 或 STL 文件"
-            report("下载完成，正在解析模型")
+            cache = model_cache.ModelCache(cfg)
+            report("正在核对模型版本和本地缓存" if cache.limit else "正在申请 S3 模型外链")
+            hit = download_model(route + "source", cfg["token"], source,
+                                 lambda message, force: report(message, force=force),
+                                 cache=cache, key=task["source"])
+            failure = "模型解析失败，请核对 GLB 或 STL 文件"
+            report("已复用本地模型缓存，正在解析模型" if hit else "下载完成，正在解析模型")
             mesh, up = load_model(source)
+            if not hit:
+                cache.store(task["source"], source)
             visual = step=="refine" and bool(task.get("refs"))
             continuing = task.get("continuing",False)
             reviewers=[]
@@ -802,7 +813,7 @@ def run_task(cfg, task, notify=None, preview=None):
             failure = "PC 文件已生成，但回传未确认，请检查节点网络与订单状态"
             try:
                 upload = direct_upload if task.get("directUpload") else upload_result
-                upload(route, cfg["token"], target, task["revision"], report, summary + " · " + status)
+                result_key = upload(route, cfg["token"], target, task["revision"], report, summary + " · " + status)
             except Exception as upload_error:
                 # Never suggest reusing a cancelled, unauthorized or rejected result.
                 if not isinstance(upload_error, HTTPError) or upload_error.code in TRANSIENT:
@@ -813,6 +824,8 @@ def run_task(cfg, task, notify=None, preview=None):
                     except OSError:
                         failure += " · 本地暂存失败，请检查磁盘"
                 raise
+            if step == "refine":
+                cache.store(result_key, target)
     except InspectionStopped:
         if notify:
             notify("打印适应性未通过，请查看检测报告")
@@ -867,6 +880,10 @@ def issues(cfg):
         errors.append("请在管理端「系统配置 → PC 节点」复制 64 位节点令牌")
     if not isinstance(cfg.get("model"), str) or not cfg["model"].strip():
         errors.append("请填写本机 AI 服务提供的模型名")
+    try:
+        model_cache.capacity(cfg)
+    except ValueError as exc:
+        errors.append(str(exc))
     try:
         print_check.threshold(cfg)
     except (TypeError,ValueError):

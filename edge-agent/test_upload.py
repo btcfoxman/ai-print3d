@@ -54,6 +54,16 @@ class UploadTests(unittest.TestCase):
             pc.direct_upload("https://fixture.example/node/tasks/4/","node",self.target,2,self.report,"ok")
         self.assertEqual(parts,[1,2,2])
 
+    def test_direct_receipt_returns_the_confirmed_cache_key(self):
+        key = "b"*40 + ".stl"
+        self.target.write_bytes(b"x"*128)
+        part = dict(method="PUT", url="https://storage.example/part", size=128, expires_at="2099-01-01T00:00:00Z")
+        with patch.object(pc, "call", side_effect=[part, {"key": key, "offset":128}]), patch.object(pc,"build_opener") as op:
+            response = op.return_value.open.return_value.__enter__.return_value
+            response.status, response.headers = 200, {"ETag": '"tag"'}
+            result = pc.direct_upload("https://fixture.example/node/tasks/4/", "node", self.target, 2, self.report, "ok")
+        self.assertEqual(result, key)
+
     def test_slow_second_chunk_resumes_without_restarting(self):
         raw = bytes(range(256)) * 10001
         self.target.write_bytes(raw)

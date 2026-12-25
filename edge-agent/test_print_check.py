@@ -108,7 +108,7 @@ class PrintCheckTests(unittest.TestCase):
                 solid.update_faces(np.arange(1, len(solid.faces)))
             data = solid.export(file_type="stl")
 
-            def download(url, secret, file, cb):
+            def download(url, secret, file, cb, **kwargs):
                 file.write_bytes(data)
 
             reports = []

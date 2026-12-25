@@ -5,6 +5,7 @@
  "ai_key": "",
  "model": "",
  "wall_mm": "1",
+ "cache_gb": "2",
  "studio": "C:/Program Files/Bambu Studio/bambu-studio.exe",
  "machine": "D:/Print3D/profiles/machine.json",
  "process": "D:/Print3D/profiles/process.json",

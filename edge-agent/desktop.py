@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.error import HTTPError
 
 import workshop as pc
+import model_cache
 import node_log
 import node_update
 
@@ -146,11 +147,21 @@ class Desktop:
         ttk.Label(panel,text="按打印机、喷嘴和耗材预设保存").grid(row=10,column=2,sticky="e")
         for key in ("machine","filament"):
             self.fields[key].trace_add("write", self.switch_profile)
+        ttk.Label(panel, text="模型缓存上限 (GB)").grid(row=11, column=0, sticky="w", pady=5)
+        self.cache_gb = tk.StringVar(value=defaults.get("cache_gb", model_cache.DEFAULT_GB))
+        size = ttk.Entry(panel, textvariable=self.cache_gb, width=10)
+        size.grid(row=11, column=1, sticky="w")
+        self.cache_info = tk.StringVar()
+        ttk.Label(panel, textvariable=self.cache_info).grid(row=11, column=1, sticky="w", padx=(94, 0))
+        clear = ttk.Button(panel, text="清空模型缓存", command=self.clear_cache)
+        clear.grid(row=11, column=2, sticky="e")
+        self.controls.extend((size, clear))
+        self.refresh_cache()
         self.status = tk.StringVar(value=notice)
         ttk.Label(panel, textvariable=self.status, wraplength=565, foreground="#006963").grid(
-            row=11, columnspan=3, sticky="w", pady=(16, 8))
+            row=12, columnspan=3, sticky="w", pady=(10, 8))
         toolbar = ttk.Frame(panel)
-        toolbar.grid(row=12, columnspan=3, sticky="ew")
+        toolbar.grid(row=13, columnspan=3, sticky="ew")
         for label, callback in (("检查配置", self.check), ("保存配置", self.save)):
             b = ttk.Button(toolbar, text=label, command=callback)
             b.pack(side="left", padx=(0, 6))
@@ -205,25 +216,47 @@ class Desktop:
         self.profiles = {k:v for k,v in cfg.items() if k.startswith("wall_profile_")}
         self.profile=self.profile_key()
         self.wall.set(self.profiles.get(self.profile,cfg.get("wall_mm","1")))
+        self.cache_gb.set(cfg.get("cache_gb", model_cache.DEFAULT_GB))
         self.status.set("已导入。请核对站点和 AI 地址，再保存配置。")
 
     def values(self):
         cfg={k: v.get().strip() for k, v in self.fields.items()}
         wall=self.wall.get().strip() or "1"
-        return dict(cfg, **self.profiles, wall_mm=wall) | {self.profile:wall}
+        return dict(cfg, **self.profiles, wall_mm=wall, cache_gb=self.cache_gb.get().strip()) | {self.profile:wall}
 
     def check(self):
         errors = pc.issues(self.values())
         self.status.set("\n".join(errors) if errors else "本地检查通过 · 尚未连接站点或调用 AI")
         return not errors
 
-    def save(self):
+    def refresh_cache(self):
         try:
-            save_settings(self.path, self.values())
+            mib = model_cache.usage() / (1 << 20)
+            self.cache_info.set(f"已用 {mib:.1f} MB · 0 关闭")
+        except OSError:
+            self.cache_info.set("缓存目录不可读")
+
+    def clear_cache(self):
+        if not messagebox.askyesno("清空模型缓存", "删除本机缓存的全部模型？云端原件和待补传文件会保留。"):
+            return
+        ok = model_cache.trim(0)
+        self.refresh_cache()
+        self.status.set("模型缓存已清空" if ok else "清理未完成，请检查缓存目录权限或文件占用")
+
+    def save(self):
+        cfg = self.values()
+        try:
+            limit = model_cache.capacity(cfg)
+            save_settings(self.path, cfg)
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return False
         except OSError:
             self.status.set("无法保存，请确认当前用户可写入本机配置目录。")
             return False
-        self.status.set("配置已保存到 " + str(self.path))
+        trimmed = model_cache.trim(limit)
+        self.refresh_cache()
+        self.status.set("配置已保存到 " + str(self.path) if trimmed else "配置已保存，缓存清理未完成，请检查目录权限或文件占用")
         return True
 
     def open_recovery(self):
@@ -237,6 +270,8 @@ class Desktop:
 
     def purge_logs(self):
         pc.purge_recovery()
+        if hasattr(self, "cache_info"):
+            self.refresh_cache()
         if not getattr(self, "running", False):
             node_log.purge_idle()
         self.root.after(60000, self.purge_logs)
@@ -363,6 +398,7 @@ class Desktop:
                 self.status.set(msg)
                 continue
             self.running = False
+            self.refresh_cache()
             self.clear_preview()
             if self.stop.is_set():
                 self.status.set("已停止接单")
@@ -384,6 +420,8 @@ def self_test(root):
     # Exercise the frozen program, including dynamically imported mesh and font libraries.
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        # Upgrade self-tests run in a separate process. Never trim the operator's cache.
+        os.environ["LOCALAPPDATA"] = tmp
         config = work / "node.json"
         ui = Desktop(root, config)
         root.update()
@@ -391,7 +429,10 @@ def self_test(root):
         cfg = ui.values()
         cfg.update(site="http://127.0.0.1:1", token="a" * 64, model="fixture")
         cfg.update({k: str(pc.ROOT / "node.example.json") for k in pc.FILES})
+        cfg.pop("cache_gb")
         ui.populate(cfg)
+        assert ui.cache_gb.get() == "2"
+        ui.cache_gb.set("0.5")
         ui.wall.set("1.25")
         ui.fields["filament"].set("other.json")
         assert ui.wall.get()=="1"
@@ -408,6 +449,15 @@ def self_test(root):
         source = work / "sample.glb"
         # GLB is Y-up, unlike the usual Z-up print model.
         pc.tm.creation.box([10, 100, 12]).export(source)
+        cache = model_cache.ModelCache(cfg)
+        assert cache.limit == 512 << 20
+        key = "a" * 40 + ".glb"
+        cache.store(key, source)
+        with (work / "reused.glb").open("xb") as out:
+            assert cache.restore(key, source.stat().st_size, out)
+        assert model_cache.usage() == source.stat().st_size
+        ui.cache_gb.set("0")
+        assert ui.save() and model_cache.usage() == 0
         mesh, up = pc.load_model(source)
         target = work / "output.stl"
         pc.refine(mesh, up, dict(engraving="星光 A", people=1),

@@ -1,3 +1,4 @@
+from io import BytesIO
 from pathlib import Path
 import tempfile
 import unittest
@@ -81,12 +82,13 @@ class WorkshopTest(unittest.TestCase):
             cfg = dict(site="https://example.org", token="node", ai="https://example.net/v1",
                        model="fixture", ai_key="local", studio=profile, machine=profile, process=profile, filament=profile)
             source = tm.creation.cylinder(radius=6, height=100).export(file_type="stl")
-            task = dict(id=1, source="mesh.stl", people=1, engraving="ABC", step="refine", revision=2, instruction="", cut=None,inspection="refine")
+            task = dict(id=1, source="a"*40+".stl", people=1, engraving="ABC", step="refine", revision=2, instruction="", cut=None,inspection="refine")
             files = []
-            def fetch(url, key, output, progress):
+            result_key = "b"*40 + ".stl"
+            def grant(url, key):
                 self.assertTrue(url.endswith("/source"))
                 self.assertEqual(key, "node")
-                output.write_bytes(source if not files else files[-1])
+                return "https://storage.example/temporary", {}, len(files[0] if files else source), float("inf")
 
             def api(url, key, body=None, *, timeout=180):
                 if url.endswith("/chat/completions"):
@@ -104,7 +106,7 @@ class WorkshopTest(unittest.TestCase):
                     return {"ok":True}
                 if "result?" in url:
                     files.append(body)
-                    return {"offset":len(body), "key":"ok"}
+                    return {"offset":len(body), "key":result_key}
                 else:
                     self.assertFalse(body["failed"])
             def studio(command, **kwargs):
@@ -113,10 +115,20 @@ class WorkshopTest(unittest.TestCase):
                 self.assertEqual(pc.json.loads(tuned.read_text())["wall_loops"], "2")
                 with ZipFile(command[command.index("--export-3mf")+1], "w") as z:
                     z.writestr("Metadata/plate_1.gcode", "G1 X2 E1")
-            with patch.object(pc, "call", api), patch.object(pc, "download_model", fetch), \
-                    patch.object(pc.subprocess, "run", studio):
+            response = BytesIO(source)
+            response.status = 200
+            response.headers = {"Content-Length": str(len(source))}
+            with patch.object(pc, "call", api), patch.object(pc, "get_source", grant), \
+                    patch.object(pc.model_cache, "directory", return_value=Path(d) / "cache"), \
+                    patch.object(pc, "build_opener") as opener, patch.object(pc.subprocess, "run", studio):
+                opener.return_value.open.side_effect = [response]
                 self.assertTrue(pc.execute(cfg, task))
-                task.update(id=2, step="slice", revision=4,inspection="slice")
+                task.update(id=2, source=result_key, revision=3, inspection="check")
+                messages = []
+                self.assertTrue(pc.execute(cfg, task, messages.append))
+                self.assertTrue(any("复用本地模型缓存" in m for m in messages))
+                task.update(id=3, step="slice", revision=4, inspection="slice")
                 self.assertTrue(pc.execute(cfg, task))
+                opener.return_value.open.assert_called_once()
                 self.assertEqual(len(files), 2)
                 self.assertTrue(files[-1].startswith(b"PK"))
