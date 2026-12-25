@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A single workshop PC polls outbound. Only an explicit operator request can
+// Workshop PCs poll outbound. Only an explicit operator request can
 // make a source file available to it. It never receives a dashboard token.
 func pairNode(w http.ResponseWriter, r *http.Request) {
 	if !admin(r) {
@@ -108,6 +108,10 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, errWorkChanged.Error())
 			return
 		}
+		if printClaimed(tx, id) {
+			fail(w, 409, "请先由现场退回打印任务")
+			return
+		}
 		if alreadyWorking(tx, id) {
 			fail(w, 409, "请先取消当前 PC 任务")
 			return
@@ -155,6 +159,10 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/node/prints" || strings.HasPrefix(r.URL.Path, "/node/prints/") {
+		stationAPI(w, r)
+		return
+	}
 	if r.URL.Path == "/node/logs" {
 		receiveEvents(w, r)
 		return
@@ -172,16 +180,24 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 			send(w, M{})
 			return
 		}
+		station := ""
+		if r.Header.Get("X-Print3D-Studio") == "1" {
+			station = stationID(r)
+			if station == "" {
+				fail(w, 400, "节点标识缺失")
+				return
+			}
+		}
 		var raw json.RawMessage
 		err := db.QueryRow(ctx, `WITH picked AS (
   SELECT n.id,o.people,o.engraving FROM node_tasks n JOIN orders o ON o.id=n.oid AND o.work_rev=n.revision
   WHERE n.state='queued' AND ($6 OR n.token_limit=0 AND (n.vision_refs='{}' OR n.round_limit=10)) AND ($5 OR n.inspection='') AND ($3 OR n.vision_refs='{}') AND EXISTS(SELECT FROM media m WHERE m.key=n.source AND m.oid=n.oid AND m.backend='s3') AND ($1 OR n.step<>'refine' OR n.cut IS NOT NULL) ORDER BY n.id LIMIT 1 FOR UPDATE OF n SKIP LOCKED)
-  UPDATE node_tasks n SET state='running',node_version=$2,updated=now(),
+  UPDATE node_tasks n SET state='running',node_version=$2,updated=now(),station=CASE WHEN n.step='slice' THEN $7::text ELSE '' END,
   inspection=CASE WHEN $5 AND n.inspection='' THEN n.step ELSE n.inspection END FROM picked p WHERE p.id=n.id
   RETURNING jsonb_build_object('id',n.id,'revision',n.revision,'step',n.step,'source',n.source,
   'people',p.people,'engraving',p.engraving,'instruction',n.instruction,'cut',n.cut,
   'refs',ARRAY(SELECT jsonb_object_keys(n.vision_refs)), 'continuing', n.continue_refine,
-  'roundLimit',n.round_limit,'tokenLimit',n.token_limit,'inspection',n.inspection,'directUpload',$4::boolean)`, auto, r.Header.Get("X-Print3D-Version"), vision, r.Header.Get("X-Print3D-Direct-Output") == "1", inspection, r.Header.Get("X-Print3D-Rounds") == "1").Scan(&raw)
+  'roundLimit',n.round_limit,'tokenLimit',n.token_limit,'inspection',n.inspection,'directUpload',$4::boolean)`, auto, r.Header.Get("X-Print3D-Version"), vision, r.Header.Get("X-Print3D-Direct-Output") == "1", inspection, r.Header.Get("X-Print3D-Rounds") == "1", station).Scan(&raw)
 		if err == pgx.ErrNoRows {
 			send(w, M{})
 			return
@@ -219,7 +235,7 @@ func nodeAPI(w http.ResponseWriter, r *http.Request) {
 	var canUpload bool
 	var rev int64
 	if err != nil || db.QueryRow(ctx, `SELECT oid,step,source,revision,inspection='' OR (inspection<>'check' AND coalesce(print_report->>'blocked','true')='false') FROM node_tasks n JOIN orders o ON o.id=n.oid AND o.work_rev=n.revision
- WHERE n.id=$1 AND n.state='running'`, n).Scan(&id, &step, &key, &rev, &canUpload) != nil {
+ WHERE n.id=$1 AND n.state='running' AND (n.station='' OR n.station=$2)`, n, stationID(r)).Scan(&id, &step, &key, &rev, &canUpload) != nil {
 		fail(w, 409, "Expired")
 		return
 	}

@@ -685,6 +685,7 @@ function Admin() {
           (path.endsWith("/manual-payment") ||
             path.endsWith("/retry") ||
             path.includes("/node/") ||
+            path.endsWith("/print-station") ||
             path === "admin/s3c" ||
             path.includes("/production/") ||
             path.includes("/redo/") ||

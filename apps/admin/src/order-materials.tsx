@@ -622,7 +622,30 @@ function Timeline({
   const [visible, show] = useState<string>(current.key);
   const [working, setWorking] = useState("");
   const [problem, setProblem] = useState("");
-  const { stage, revision } = data;
+  const { stage, revision, printJob } = data;
+  const [station, setStation] = useState("");
+  useEffect(() => setStation(""), [tools.id, revision]);
+  const stations = (data.stations || []).filter(
+    (name) => name !== printJob?.station || printJob?.state === "returned",
+  );
+  async function assignStation() {
+    if (!station || working || !confirm(
+      "确认现场尚未开打、原节点已停止操作？将当前切片派给 PC-" +
+        station + "，原节点不能再操作此任务。"
+    )) return;
+    setWorking("正在派单…");
+    setProblem("");
+    try {
+      await tools.api("admin/orders/" + encodeURIComponent(tools.id) + "/print-station", {
+        revision, key: data.slice, station, confirmed: true,
+      });
+      await refresh();
+    } catch (error) {
+      setProblem(error instanceof Error ? error.message : "派单失败");
+    } finally {
+      setWorking("");
+    }
+  }
   async function run(action: WorkAction, file?: File) {
     const message =
       file && action === "model"
@@ -802,6 +825,7 @@ function Timeline({
     );
   }
   function workButtons(step: string) {
+    if (printJob?.state === "claimed" && stage === "queued") return null;
     if (task)
       return task.step === step ? (
         <button disabled={!!working} onClick={() => dispatch("cancel")}>
@@ -824,7 +848,7 @@ function Timeline({
     );
     const activeBed = stage === "printing" || stage === "clear_bed";
     if (step === "print") {
-      if (stage === "queued") return button("print", "登记开打", true);
+      if (stage === "queued") return printJob ? null : button("print", "登记开打", true);
       if (activeBed || ["quality", "packing"].includes(stage))
         return (
           <>
@@ -879,7 +903,7 @@ function Timeline({
         {refine &&
           stage === "refine_review" &&
           button("approve-refine", "精修审核通过", true)}
-        {!refine &&
+        {!refine && !printJob &&
           stage === "slice_review" &&
           button("approve-slice", "切片审核通过", true)}
         {refine && existing && data.nodeConfigured && (
@@ -1013,6 +1037,48 @@ function Timeline({
               <StepUsage
                 rows={(data.usage || []).filter((r) => r.step === s.key)}
               />
+              {!task && data.slice &&
+                ((s.key === "slice" && stage === "slice_review") ||
+                  (s.key === "print" && stage === "queued")) &&
+                (printJob || stations.length > 0) && (
+                  <div className="station-plan">
+                    <div>
+                      <strong>
+                        {printJob ? "PC-" + printJob.station + " · " + ({
+                          review: "待现场审核",
+                          rejected: "切片驳回，请重新切片",
+                          assigned: "已指派，待现场核对领取",
+                          claimed: "已领取，等待现场开打",
+                          returned: "已退回，等待重新分派",
+                          printing: "打印中",
+                        })[printJob.state] : "可指定现场节点"}
+                      </strong>
+                      <small>
+                        {printJob && (printJob.online ? "在线" : "离线") + " · " + time(printJob.updated)}
+                        {printJob?.note && " · 原因：" + printJob.note}
+                        {!printJob && "指定后由该节点在拓竹 Studio 打开当前切片并核对。"}
+                        {printJob?.state === "claimed" && " · 需换机时请先在现场退回任务。"}
+                      </small>
+                    </div>
+                    {printJob?.state !== "rejected" &&
+                      !(printJob?.state === "claimed" && printJob.online) &&
+                      (stations.length ? (
+                        <>
+                          <select aria-label="现场节点" disabled={!!working}
+                            value={station} onChange={(e) => setStation(e.target.value)}>
+                            <option value="">选择在线节点</option>
+                            {stations.map((id) => <option key={id} value={id}>PC-{id}</option>)}
+                          </select>
+                          <button disabled={!!working || blocked || !stations.includes(station)}
+                            onClick={assignStation}>
+                            {printJob ? "重新分派" : stage === "slice_review" ? "派给节点审核" : "分派打印"}
+                          </button>
+                        </>
+                      ) : printJob?.state === "returned" || !printJob?.online ? (
+                        <small>暂无可用节点，请启动桌面节点并刷新。</small>
+                      ) : null)}
+                  </div>
+                )}
               {s.key === "refine" && blocked && (
                 <p role="alert">
                   当前模型未通过检测，请重新精修或上传修正文件后再审核。
@@ -1043,6 +1109,7 @@ function Timeline({
                     </p>
                   ))}
               {data.nodeConfigured &&
+                printJob?.state !== "claimed" &&
                 !task &&
                 data.model &&
                 [
@@ -1115,7 +1182,7 @@ function Timeline({
                                 : "Token 不限额") +
                               "。PC「精修预览」可查看过程，无需手动选区。严重变形建议重新建模。"
                             : "仅修补网格、合并刻字底座和二维码槽，不调整五官。"
-                          : "使用已审核的精修模型，切片完成后等待人工审核。"}
+                          : "切片回传后，桌面节点将打开拓竹 Studio，等待现场审核并领取打印任务。"}
                       </small>
                     </div>
                     <input

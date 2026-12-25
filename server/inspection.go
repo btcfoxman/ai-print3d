@@ -100,9 +100,9 @@ func receiveInspection(w http.ResponseWriter, r *http.Request, n int64) {
  state=CASE WHEN $4 THEN 'failed' WHEN t.inspection='check' THEN 'done' ELSE 'running' END,
  message=CASE WHEN $4 THEN '打印适应性检查未通过，已停止并保留原件' WHEN t.inspection='check' THEN '检测完成，模型及后续工序保持不变' ELSE '检测已完成，等待回传' END,
  updated=now() FROM orders o WHERE t.id=$1 AND t.revision=$2 AND o.id=t.oid AND o.work_rev=t.revision
- AND t.inspection IN ('refine','slice','check') AND (t.inspection='refine' OR $5::int=0)
+ AND (t.station='' OR t.station=$6) AND t.inspection IN ('refine','slice','check') AND (t.inspection='refine' OR $5::int=0)
  AND ((t.state='running' AND t.print_report IS NULL) OR (t.print_report=$3::jsonb AND (t.state='running' OR t.state='done' AND t.inspection='check' OR t.state='failed' AND $4)))
- RETURNING t.oid`, n, body.Revision, data, p.Blocked, p.Changed).Scan(&id)
+ RETURNING t.oid`, n, body.Revision, data, p.Blocked, p.Changed, stationID(r)).Scan(&id)
 	if err != nil {
 		fail(w, 409, "检测任务已变更")
 		return

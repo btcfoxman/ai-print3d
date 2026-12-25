@@ -30,7 +30,10 @@ var errWorkChanged = errors.New("生产进度或版本已变化，请刷新物�
 // Remove only the live pointers. Historical jobs, materials and events remain
 // available for audit. Never detach the customer's memory space or rotate its QR.
 func invalidateFrom(tx pgx.Tx, id, step string) error {
-	actions := []string{"print", "finish", "clear", "reprint", "bind-qr"}
+	if _, err := tx.Exec(ctx, "DELETE FROM print_jobs WHERE oid=$1", id); err != nil {
+		return err
+	}
+	actions := []string{"print", "finish", "clear", "reprint", "bind-qr", "dispatch-print", "claim-print", "return-print", "reject-slice"}
 	keys := []string{}
 	if step != "print" {
 		actions = append(actions, "slice", "approve-slice")
@@ -75,7 +78,7 @@ func redoStep(w http.ResponseWriter, r *http.Request) {
 	var people int
 	var snap workSnapshot
 	err = tx.QueryRow(ctx, `SELECT stage,preview,work_rev,people,coalesce(snapshot,'{}') FROM orders WHERE id=$1 AND preview<>'' AND snapshot->>'preview'=preview FOR UPDATE`, id).Scan(&stage, &preview, &rev, &people, &snap)
-	if err != nil || *body.Revision != rev || !slices.Contains(workStages, stage) || alreadyWorking(tx, id) {
+	if err != nil || *body.Revision != rev || !slices.Contains(workStages, stage) || alreadyWorking(tx, id) || printClaimed(tx, id) {
 		fail(w, 409, errWorkChanged.Error())
 		return
 	}

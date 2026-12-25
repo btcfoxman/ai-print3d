@@ -62,6 +62,14 @@ CREATE TABLE IF NOT EXISTS node_uploads(
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS external_input boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS pinned_version text NOT NULL DEFAULT '';
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS node_version text NOT NULL DEFAULT '';
+ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS station text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS print_stations(
+ device text PRIMARY KEY, seen timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS print_jobs(
+ oid text PRIMARY KEY REFERENCES orders ON DELETE CASCADE, slice_key text NOT NULL, device text NOT NULL,
+ state text NOT NULL CHECK(state IN ('review','rejected','claimed','returned','assigned','printing')),
+ note text NOT NULL DEFAULT '', updated timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS print_station_jobs ON print_jobs(device,state);
 CREATE TABLE IF NOT EXISTS s3_settings(
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton), credential bytea,
  link_seconds int NOT NULL DEFAULT 900 CHECK(link_seconds BETWEEN 60 AND 3600));

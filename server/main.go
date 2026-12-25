@@ -207,6 +207,10 @@ func routes() http.Handler {
 	m.HandleFunc("GET /admin/node/logs", nodeLogs)
 	m.HandleFunc("POST /node/logs", nodeAPI)
 	m.HandleFunc("POST /node/claim", nodeAPI)
+	m.HandleFunc("GET /node/prints", nodeAPI)
+	m.HandleFunc("GET /node/prints/{id}/file", nodeAPI)
+	m.HandleFunc("POST /node/prints/{id}/{action}", nodeAPI)
+	m.HandleFunc("POST /admin/orders/{id}/print-station", assignPrint)
 	m.HandleFunc("GET /node/versions/{version}", nodeAPI)
 	m.HandleFunc("GET /admin/s3c", adminS3C)
 	m.HandleFunc("POST /admin/s3c", adminS3C)
@@ -590,6 +594,9 @@ func change(w http.ResponseWriter, r *http.Request) {
 			}
 		case a == "approve-refine" && stage == "refine_review":
 			next = "slicing"
+		case (a == "approve-slice" || a == "print") && hasPrintJob(tx, id):
+			fail(w, 409, "切片已进入现场审核或派单流程，请在对应节点操作")
+			return
 		case a == "approve-slice" && stage == "slice_review":
 			next = "queued"
 		case a == "print" && stage == "queued":

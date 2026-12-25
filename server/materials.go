@@ -30,6 +30,11 @@ const orderFiles = `WITH files AS (
 // global job limit. Resolve links through files even for legacy job payloads.
 const materialQuery = orderFiles + `SELECT jsonb_build_object(
   'stage',o.stage,'revision',o.work_rev,
+ 'printJob',(SELECT jsonb_build_object('station',left(device,10),'state',state,'note',note,'updated',updated,
+ 'online',EXISTS(SELECT FROM print_stations s WHERE s.device=p.device AND s.seen>now()-interval '90 seconds'))
+ FROM print_jobs p WHERE p.oid=o.id AND p.slice_key=o.snapshot->>'slice'),
+ 'stations',coalesce((SELECT jsonb_agg(left(device,10) ORDER BY device) FROM print_stations
+ WHERE seen>now()-interval '90 seconds' AND o.stage IN ('slice_review','queued')),'[]'),
  'policy',(SELECT jsonb_build_object('rounds',rounds,'tokens',tokens) FROM refine_policy WHERE singleton),
  'usage',coalesce((` + usageRows + `),'[]'),
  'inspectionReady',EXISTS(SELECT FROM workshop WHERE digest<>'' AND inspection),
@@ -80,7 +85,7 @@ const materialQuery = orderFiles + `SELECT jsonb_build_object(
  ) ORDER BY j.id) FROM jobs j WHERE j.oid=o.id AND
  (j.kind IN ('preview','mono','model_grid','model') OR (j.kind='video' AND s.id IS NOT NULL AND s.deleted_at IS NULL))),'[]'),
  'events',coalesce((SELECT jsonb_agg(jsonb_build_object('action',action,'created',created) ORDER BY id)
- FROM events WHERE oid=o.id AND NOT obsolete AND action IN ('confirm','approve','refine','slice','approve-refine','approve-slice','print','finish','clear','reprint','bind-qr','ship','receive','complete')),'[]')
+ FROM events WHERE oid=o.id AND NOT obsolete AND action IN ('confirm','approve','refine','slice','approve-refine','approve-slice','dispatch-print','claim-print','return-print','reject-slice','print','finish','clear','reprint','bind-qr','ship','receive','complete')),'[]')
 ) FROM orders o LEFT JOIN spaces s ON s.id=o.id WHERE o.id=$1`
 
 func orderMaterials(w http.ResponseWriter, r *http.Request) {

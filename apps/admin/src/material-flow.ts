@@ -55,6 +55,14 @@ export interface History {
   policy?: { rounds: number; tokens: number };
   inspectionReady?: boolean;
   nodeConfigured?: boolean;
+  stations?: string[];
+  printJob?: {
+    station: string;
+    online: boolean;
+    state: "review" | "rejected" | "assigned" | "claimed" | "returned" | "printing";
+    note: string;
+    updated: string;
+  };
   vision?: boolean;
   original?: string | null;
   autoBase?: boolean;
@@ -156,6 +164,10 @@ const events: Record<string, string> = {
   approve: "审核通过",
   "approve-refine": "精修通过",
   "approve-slice": "切片通过",
+  "reject-slice": "切片驳回",
+  "dispatch-print": "节点派单",
+  "return-print": "退回待分派",
+  "claim-print": "现场已领取",
   print: "开打",
   finish: "打印完成",
   clear: "清床",
@@ -432,7 +444,7 @@ export function materialFlow(d: History) {
   });
   rows.slice.push({
     input: pick(d.refined),
-    output: [...pick(d.slice), ...log("approve-slice")],
+    output: [...pick(d.slice), ...log("approve-slice", "reject-slice")],
   });
   for (const f of byKind("refine", "slice")) {
     if (f.key === d.refined || f.key === d.slice) continue;
@@ -449,7 +461,7 @@ export function materialFlow(d: History) {
         ? [text("打印规格", spec), text("底座刻字", d.engraving || "无")]
         : []),
     ],
-    output: log("print", "finish", "reprint"),
+    output: log("dispatch-print", "claim-print", "return-print", "print", "finish", "reprint"),
   });
   const qr: Item[] = d.qr
     ? [{ label: "底座二维码", file: { key: "qr", kind: "qr", created: "" } }]

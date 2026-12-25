@@ -75,7 +75,7 @@ func workSource(tx pgx.Tx, id, step string, rev, task int64) (string, error) {
 	var stage, model, preview string
 	var snap workSnapshot
 	if tx.QueryRow(ctx, `SELECT stage,model,coalesce(snapshot,'{}'),CASE WHEN snapshot->>'preview'=preview THEN preview ELSE '' END FROM orders WHERE id=$1 AND work_rev=$2 FOR UPDATE`, id, rev).Scan(&stage, &model, &snap, &preview) != nil ||
-		(task == 0 && alreadyWorking(tx, id)) {
+		(task == 0 && (alreadyWorking(tx, id) || printClaimed(tx, id))) {
 		return "", errWorkChanged
 	}
 	source, kind := model, "model"
@@ -132,6 +132,10 @@ func publishWork(tx pgx.Tx, id, step, source, key, backend, bucket, name string,
 		if e != nil || tag.RowsAffected() != 1 {
 			err = errWorkChanged
 		}
+	}
+	if err == nil && step == "slice" && task != 0 {
+		_, err = tx.Exec(ctx, `INSERT INTO print_jobs(oid,slice_key,device,state)
+ SELECT oid,result,station,'review' FROM node_tasks WHERE id=$1 AND oid=$2 AND station<>''`, task, id)
 	}
 	action := step
 	if step == "model" {

@@ -9,11 +9,12 @@ import sys
 import tempfile
 from threading import Event, Thread
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from urllib.error import HTTPError
 
 import workshop as pc
 import model_cache
+from print_station import Station, ACTIONS, STATES
 import node_log
 import node_update
 
@@ -43,18 +44,21 @@ def save_settings(path, cfg):
 
 def serve(cfg, stop, updates, config):
     try:
-        with pc.listening(cfg, updates.put):
-            handoff = poll_tasks(cfg, stop, updates, config)
+        with pc.listening(cfg, updates.put), Station(cfg, updates) as station:
+            updates.put(("station-queue", station.commands))
+            handoff = poll_tasks(cfg, stop, updates, config, station)
         if handoff:
             updates.put(("restarted",))
     finally:
         updates.put(None)
 
 
-def poll_tasks(cfg, stop, updates, config):
+def poll_tasks(cfg, stop, updates, config, station):
     while not stop.is_set():
         try:
-            task = pc.call(cfg["site"].rstrip("/") + "/api/v1/node/claim", cfg["token"], {})
+            if not station.ready.wait(2) or stop.is_set():
+                continue
+            task = pc.call(cfg["site"].rstrip("/") + "/api/v1/node/claim", cfg["token"], {"studio": True})
             if task.get("upgrade"):
                 try:
                     return node_update.activate(task["upgrade"], cfg, stop, updates.put,
@@ -75,7 +79,7 @@ def poll_tasks(cfg, stop, updates, config):
                     updates.put(("begin", task["id"]))
                 ok = False
                 try:
-                    ok = pc.execute(cfg, task, updates.put, preview if refine else None)
+                    ok = pc.execute(cfg, task, updates.put, preview if refine else None, station.saved)
                 finally:
                     if refine:
                         updates.put(("end", ok))
@@ -172,6 +176,14 @@ class Desktop:
         self.preview_timer = None
         self.preview_button = ttk.Button(toolbar, text="精修预览", command=self.open_preview, state="disabled")
         self.preview_button.pack(side="left", padx=(0, 6))
+        self.print_window = None
+        self.print_queue = None
+        self.print_jobs = []
+        self.print_opened = []
+        self.station_title = tk.StringVar()
+        self.print_notice = tk.StringVar(value="启动节点后同步现场任务")
+        self.print_button = ttk.Button(toolbar, text="打印任务", command=self.open_prints, state="disabled")
+        self.print_button.pack(side="left", padx=(0, 6))
         self.toggle = ttk.Button(toolbar, text="启动节点", command=self.switch)
         self.toggle.pack(side="right")
         root.after(250, self.poll)
@@ -382,6 +394,116 @@ class Desktop:
                                          self.gallery["final"][1])
             self.update_picker()
 
+    def open_prints(self):
+        if not self.print_window or not self.print_window.winfo_exists():
+            window = self.print_window = tk.Toplevel(self.root)
+            window.protocol("WM_DELETE_WINDOW", window.withdraw)
+            panel = ttk.Frame(window, padding=18)
+            panel.pack(fill="both", expand=True)
+            ttk.Label(panel, textvariable=self.station_title,
+                      font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w")
+            self.print_picker = ttk.Combobox(panel, state="readonly", width=66)
+            self.print_picker.pack(fill="x", pady=12)
+            self.print_picker.bind("<<ComboboxSelected>>", lambda _: self.select_job())
+            ttk.Label(panel, wraplength=540, text="请在拓竹 Studio 核对订单号、切片编号、机型、耗材、首层和支撑。"
+                      "领取后由现场人员手动开打。退回或重做后请关闭旧预览。").pack(anchor="w")
+            buttons = ttk.Frame(panel)
+            buttons.pack(fill="x", pady=12)
+            self.print_actions = []
+            for index, label in enumerate(("打开 Studio 预览", "审核通过并领取", "退回待分派")):
+                button = ttk.Button(buttons, text=label, command=lambda i=index: self.print_command(i))
+                button.pack(side="left", padx=(0, 8))
+                self.print_actions.append(button)
+            ttk.Label(panel, textvariable=self.print_notice, wraplength=540, foreground="#006963").pack(anchor="w")
+        self.print_window.deiconify()
+        self.print_window.lift()
+        self.render_jobs()
+
+    def render_jobs(self, focus=None):
+        self.print_button.configure(text=f"打印任务 ({len(self.print_jobs)})")
+        if not self.print_window or not self.print_window.winfo_exists():
+            return
+        self.station_title.set(self.station_label + "  ·  现场审核与打印")
+        self.print_window.title(self.station_title.get())
+        labels = [f"{STATES[j['state']]}  ·  {j['people']} 人  ·  {j['id']}  ·  {j['key'][:10]}"
+                  for j in self.print_jobs]
+        before = self.print_picker.get()
+        self.print_picker.configure(values=labels)
+        if labels:
+            index = next((i for i, j in enumerate(self.print_jobs) if j["key"] == focus),
+                         labels.index(before) if before in labels else 0)
+            self.print_picker.current(index)
+        else:
+            self.print_picker.set("暂无现场任务")
+        self.print_controls()
+
+    def selected_print(self):
+        i = self.print_picker.current()
+        if self.print_queue and not self.stop.is_set() and 0 <= i < len(self.print_jobs):
+            return self.print_jobs[i]
+
+    def select_job(self):
+        self.print_notice.set("请核对当前订单和切片编号。")
+        self.print_controls()
+
+    def print_controls(self):
+        job = self.selected_print()
+        for button in self.print_actions:
+            button.configure(state="normal" if job else "disabled")
+        if job:
+            _, yes, _, no = ACTIONS[job["state"]]
+            self.print_actions[1].configure(text=yes, state="normal" if job["key"] in self.print_opened else "disabled")
+            self.print_actions[2].configure(text=no)
+
+    def print_command(self, index):
+        job = self.selected_print()
+        if not job:
+            return
+        accept, yes, decline, no = ACTIONS[job["state"]]
+        action = ("open", accept, decline)[index]
+        title = "订单 " + job["id"] + " · 切片 " + job["key"][:10]
+        note = ""
+        if index == 1:
+            prompt = ("已在 Studio 手动开打这份切片？只登记已发生的开打，不会发送打印指令。"
+                      if action == "print" else "已在 Studio 逐层核对当前切片，并确认适合本机打印？领取后仍需手动开打。")
+            if not messagebox.askyesno(yes, title + "\n" + prompt, parent=self.print_window):
+                return
+        if index == 2:
+            note = simpledialog.askstring(no, title + "\n确认尚未开打，请填写原因（1–200 字）", parent=self.print_window)
+            if note is None:
+                return
+            note = note.strip()
+            if not 1 <= len(note) <= 200:
+                self.print_notice.set("请填写 1–200 字原因")
+                return
+        # Modal dialogs can process an incoming assignment while open.
+        if self.selected_print() != job:
+            self.print_notice.set("任务已变化，请重新核对。")
+            return
+        self.print_notice.set("正在处理…")
+        for button in self.print_actions:
+            button.configure(state="disabled")
+        self.print_queue.put((action, job, note))
+
+    def station_event(self, msg):
+        if msg[0] == "station-queue":
+            self.print_queue = msg[1]
+            self.station_label = "正在连接"
+            self.print_notice.set("正在同步现场任务…")
+            self.print_button.configure(state="normal")
+            return
+        _, name, self.print_jobs, self.print_opened, message, focus = msg
+        self.station_label = "PC-" + name if name else "正在连接"
+        if message:
+            self.print_notice.set(message)
+        elif focus:
+            self.print_notice.set("请打开当前切片，完成现场核对。")
+        else:
+            self.print_notice.set("请核对当前订单和切片编号。" if self.print_jobs else "暂无现场任务")
+        if focus:
+            self.open_prints()
+        self.render_jobs(focus)
+
     def poll(self):
         while not self.updates.empty():
             msg = self.updates.get()
@@ -390,7 +512,10 @@ class Desktop:
                 return
             if isinstance(msg, tuple):
                 try:
-                    self.preview_event(msg)
+                    if msg[0] in ("station-queue", "station"):
+                        self.station_event(msg)
+                    else:
+                        self.preview_event(msg)
                 except (tk.TclError, ValueError, OSError):
                     self.status.set("本机预览不可用，任务继续执行")
                 continue
@@ -398,6 +523,12 @@ class Desktop:
                 self.status.set(msg)
                 continue
             self.running = False
+            self.print_queue = None
+            self.print_jobs = []
+            self.print_opened = []
+            self.print_button.configure(state="disabled", text="打印任务")
+            if self.print_window and self.print_window.winfo_exists():
+                self.print_window.destroy()
             self.refresh_cache()
             self.clear_preview()
             if self.stop.is_set():
@@ -426,6 +557,16 @@ def self_test(root):
         ui = Desktop(root, config)
         root.update()
         assert not ui.check() and not config.exists()
+        ticket = dict(id="a"*28, key="b"*40+".3mf", state="review", people=2, revision=1)
+        ui.station_event(("station-queue", SimpleQueue()))
+        ui.station_event(("station", "fixture", [ticket], [], "", ticket["key"]))
+        root.update()
+        assert ui.print_actions[1].instate(["disabled"])
+        ui.station_event(("station", "fixture", [ticket], [ticket["key"]], "", None))
+        assert ui.print_actions[1].instate(["!disabled"])
+        ui.station_event(("station", "fixture", [dict(ticket, state="claimed")], [], "", None))
+        assert ui.print_actions[1].cget("text") == "登记已开打"
+        ui.print_window.destroy()
         cfg = ui.values()
         cfg.update(site="http://127.0.0.1:1", token="a" * 64, model="fixture")
         cfg.update({k: str(pc.ROOT / "node.example.json") for k in pc.FILES})

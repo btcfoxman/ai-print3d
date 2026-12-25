@@ -106,7 +106,7 @@ class WorkshopTest(unittest.TestCase):
                     return {"ok":True}
                 if "result?" in url:
                     files.append(body)
-                    return {"offset":len(body), "key":result_key}
+                    return {"offset":len(body), "key":result_key if task["step"] == "refine" else "e"*40+".3mf"}
                 else:
                     self.assertFalse(body["failed"])
             def studio(command, **kwargs):
@@ -128,7 +128,11 @@ class WorkshopTest(unittest.TestCase):
                 self.assertTrue(pc.execute(cfg, task, messages.append))
                 self.assertTrue(any("复用本地模型缓存" in m for m in messages))
                 task.update(id=3, step="slice", revision=4, inspection="slice")
-                self.assertTrue(pc.execute(cfg, task))
+                saved = []
+                def ready(key, path, task_id):
+                    saved.append((key, path.read_bytes(), task_id))
+                self.assertTrue(pc.execute(cfg, task, slice_ready=ready))
+                self.assertEqual(saved, [("e"*40+".3mf", files[-1], 3)])
                 opener.return_value.open.assert_called_once()
                 self.assertEqual(len(files), 2)
                 self.assertTrue(files[-1].startswith(b"PK"))

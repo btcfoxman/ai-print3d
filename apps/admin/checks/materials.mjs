@@ -245,6 +245,15 @@ try {
         step !== "retry" &&
         url.includes("/orders/" + id + "/")
       ) {
+        if (step === "print-station") {
+          const body = r.request().postDataJSON();
+          assert.deepEqual(body, {
+            station: "bbbbbbbbbb", revision: details.revision, key: details.slice, confirmed: true,
+          });
+          details.printJob = { state: "assigned", station: body.station, online: true, updated: created };
+          details.revision++;
+          return r.fulfill({ json: {} });
+        }
         if (url.includes("/node/")) {
           const body = r.request().postDataJSON();
           assert.equal(body.revision, details.revision);
@@ -812,6 +821,20 @@ try {
       await perform("登记开打");
       await perform("重新打印");
       await dlg.getByText("登记开打", { exact: true }).waitFor();
+      details.stations = ["aaaaaaaaaa", "bbbbbbbbbb"];
+      details.printJob = {
+        state: "returned", station: "aaaaaaaaaa", online: true, note: "设备维护", updated: created,
+      };
+      details.revision++;
+      await dlg.getByRole("button", { name: "刷新订单步骤" }).click();
+      await dlg.getByText(/设备维护/).waitFor();
+      assert.equal(await dlg.getByText("登记开打", { exact: true }).count(), 0);
+      await dlg.getByLabel("现场节点").selectOption("bbbbbbbbbb");
+      await perform("重新分派");
+      await dlg.getByText(/PC-bbbbbbbbbb.*待现场核对领取/).waitFor();
+      await page.screenshot({ path: dir + "/station-" + width + ".png" });
+      delete details.printJob;
+      delete details.stations;
       await jump("refine");
       await upload("refine", "second.glb");
       const manual = dlg.getByLabel("当前精修成果（手动上传 · GLB）");

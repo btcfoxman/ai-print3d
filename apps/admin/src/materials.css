@@ -578,6 +578,30 @@ dialog.mat-modal {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+.station-plan {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 10px 0;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #edf8f4;
+  border-left: 3px solid #45a99c;
+  font-size: 13px;
+  color: #15574e;
+}
+.station-plan > div {
+  flex: 1 1 230px;
+  overflow-wrap: anywhere;
+}
+.station-plan small {
+  display: block;
+  margin-top: 4px;
+}
+.station-plan select {
+  min-width: 0;
+  max-width: 100%;
+}
 .pc-plan {
   display: flex;
   flex-wrap: wrap;

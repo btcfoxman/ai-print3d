@@ -1,5 +1,7 @@
 """Outbound-only Print3D workstation. No printer access or machine commands."""
 import argparse
+from contextlib import contextmanager
+from threading import Lock
 from datetime import datetime
 from http.client import IncompleteRead
 import json
@@ -53,8 +55,14 @@ class NoRedirect(HTTPRedirectHandler):
 def call(url, secret, body=None, *, timeout=180):
     binary = isinstance(body, bytes)
     headers = {"Content-Type": "application/octet-stream" if binary else "application/json"}
+    path = urlsplit(url).path
+    if (path.endswith("/api/v1/node/prints") or "/api/v1/node/prints/" in path or
+            "/api/v1/node/tasks/" in path) and not path.endswith("/chat/completions"):
+        headers.update(node_update.identity())
     if url.endswith("/api/v1/node/claim"):
         headers.update(node_update.identity())
+        if body and body.get("studio"):
+            headers["X-Print3D-Studio"] = "1"
         headers["X-Print3D-Direct-Output"] = "1"
         headers["X-Print3D-Inspection"] = "1"
         headers["X-Print3D-Rounds"] = "1"
@@ -72,7 +80,7 @@ def call(url, secret, body=None, *, timeout=180):
     op = urlsplit(url).path.rsplit("/",1)[-1]
     if "/api/v1/node/versions/" in url:
         op = "versions/" + op
-    category = "ai" if ai else ("poll" if op=="claim" else "request")
+    category = "ai" if ai else ("poll" if op in ("claim", "prints") else "request")
     title = "POST /chat/completions" if ai else ("GET " if data is None else "POST ") + "/node/" + op
     started = time.monotonic()
     status, result, failed, task_id = 0, None, True, None
@@ -97,7 +105,7 @@ def call(url, secret, body=None, *, timeout=180):
             if op=="claim" and value:
                 task_id = value.get("id")
                 category, result = "request", value.get("step")
-            if op in ("source","reference"):
+            if op in ("source","reference","file"):
                 result = {"bytes":value.get("size")}
             failed = False
             return value
@@ -477,6 +485,24 @@ def print_review(path, cfg, task, route, report, reviewers):
     return f"薄壁 {stats['percent']:g}%（<{stats['limit']:g} mm）"
 
 
+_studio_lock = Lock()
+
+
+@contextmanager
+def studio_environment():
+    # Changing the DLL directory is process-wide, serialize both Studio launches.
+    with _studio_lock:
+        bundled = sys.platform == "win32" and getattr(sys, "frozen", False)
+        if bundled:
+            import ctypes
+            ctypes.windll.kernel32.SetDllDirectoryW(None)
+        try:
+            yield
+        finally:
+            if bundled:
+                ctypes.windll.kernel32.SetDllDirectoryW(sys._MEIPASS)
+
+
 def slice_model(cfg, mesh, up, plan, target, checked=False):
     if up == "y":
         mesh.apply_transform(tm.transformations.rotation_matrix(1.5707963267948966, [1, 0, 0]))
@@ -496,17 +522,9 @@ def slice_model(cfg, mesh, up, plan, target, checked=False):
     cmd = [str(Path(cfg["studio"]).resolve(strict=True)), "--arrange", "1",
            "--load-settings", str(machine) + ";" + str(tuned), "--load-filaments", str(filament),
            "--slice", "0", "--export-3mf", str(target), str(model)]
-    # The external slicer needs its own DLLs, not the desktop bundle's copies.
-    bundled = sys.platform == "win32" and getattr(sys, "frozen", False)
-    if bundled:
-        import ctypes
-        ctypes.windll.kernel32.SetDllDirectoryW(None)
-    try:
+    with studio_environment():
         subprocess.run(cmd, cwd=work, check=True, timeout=1800, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    finally:
-        if bundled:
-            ctypes.windll.kernel32.SetDllDirectoryW(sys._MEIPASS)
     with ZipFile(target) as archive:
         plates = [f for f in archive.infolist() if f.filename.lower().endswith(".gcode") and f.file_size]
         if len(plates) != 1:
@@ -672,12 +690,12 @@ def upload_result(route, secret, target, revision, report, summary):
                     time.sleep(2 ** attempt)
 
 
-def execute(cfg, task, notify=None, preview=None):
+def execute(cfg, task, notify=None, preview=None, slice_ready=None):
     with node_log.task_scope(task["id"]), ai_meter.scope(task):
         record("runtime","开始精修" if task["step"]=="refine" else "开始切片",
                request={"revision":task.get("revision"),"people":task.get("people")})
         try:
-            ok = run_task(cfg, task, notify, preview)
+            ok = run_task(cfg, task, notify, preview, slice_ready)
         except Exception as exc:
             record("runtime","任务通信异常",result=error_label(exc),failed=True)
             raise
@@ -685,7 +703,7 @@ def execute(cfg, task, notify=None, preview=None):
         return ok
 
 
-def run_task(cfg, task, notify=None, preview=None):
+def run_task(cfg, task, notify=None, preview=None, slice_ready=None):
     route = cfg["site"].rstrip("/") + "/api/v1/node/tasks/" + str(int(task["id"])) + "/"
 
     last_report = None
@@ -826,6 +844,12 @@ def run_task(cfg, task, notify=None, preview=None):
                 raise
             if step == "refine":
                 cache.store(result_key, target)
+            elif slice_ready:
+                # A viewer failure must never turn an already committed result into a failed task.
+                try:
+                    slice_ready(result_key, target, task["id"])
+                except Exception as exc:
+                    record("runtime", "切片预览暂存失败，请在打印任务中重新打开", result=error_label(exc), failed=True)
     except InspectionStopped:
         if notify:
             notify("打印适应性未通过，请查看检测报告")
