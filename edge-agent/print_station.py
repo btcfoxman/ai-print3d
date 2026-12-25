@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from threading import Event, Thread
 from urllib.error import HTTPError
 from uuid import uuid4
@@ -44,6 +45,7 @@ class Station:
         self.commands = Queue()
         self.done = Event()
         self.ready = Event()
+        self.denied = Event()
         self.files = {}
         self.opened = {}
         self.jobs = []
@@ -104,8 +106,14 @@ class Station:
         elif cached and cached[0].is_file() and digest(cached[0]) == cached[1]:
             path = cached[0]
         else:
+            last_sync = time.monotonic()
+
             def progress(text, force):
-                if self.done.is_set():
+                nonlocal last_sync
+                if time.monotonic() - last_sync >= 30:
+                    self.sync()
+                    last_sync = time.monotonic()
+                if self.done.is_set() or job not in self.jobs:
                     raise InterruptedError()
                 self.send(text.replace("模型", "切片"))
             suffix = ".gcode.3mf" if key.endswith(".3mf") else ".gcode"
@@ -176,21 +184,32 @@ class Station:
             claimed = next((j for j in self.jobs if j["key"] == key and j["state"] == "claimed"), None)
             if claimed:
                 self.opened[key] = claimed["revision"]
-                self.send("本机已领取。请在 Studio 手动开打，再登记已开打。", key)
+                self.send("本机已领取。请先确认设备空闲、已清床，再在 Studio 手动开打并登记。", key)
                 return
         self.send("现场操作已登记。")
 
     def run(self):
         command = None
+        reconnecting = False
         while not self.done.is_set():
             synced = False
             try:
                 self.sync()
                 synced = True
+                if reconnecting:
+                    self.send("已重新连接，请核对任务状态。")
+                    reconnecting = False
                 if command:
                     self.handle(command)
             except Exception as exc:
                 node_log.record("runtime", "现场打印操作未确认", failed=True, result=pc.error_label(exc))
+                if not synced:
+                    reconnecting = True
+                    self.opened.clear()
+                    if isinstance(exc, HTTPError) and exc.code == 403:
+                        self.denied.set()
+                    if not self.ready.is_set():
+                        self.updates.put("正在等待现场打印服务连接 · " + pc.error_label(exc))
                 if not synced and command and command[0] == "saved":
                     self.send("切片已回传，正在等待连接恢复后打开预览。")
                     self.done.wait(10)

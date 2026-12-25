@@ -49,7 +49,7 @@ class StationTest(unittest.TestCase):
         self.saved(self.job["key"])
         self.launch.assert_called_once()
         exe, path = self.launch.call_args.args[0]
-        self.assertEqual(Path(exe), station.cfg["studio"])
+        self.assertTrue(Path(exe).samefile(station.cfg["studio"]))
         self.assertTrue(path.endswith(".gcode.3mf"))
         self.assertEqual(Path(path).read_bytes(), self.slice.read_bytes())
         self.assertFalse(self.posts)

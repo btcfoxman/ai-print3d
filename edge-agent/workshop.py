@@ -523,8 +523,17 @@ def slice_model(cfg, mesh, up, plan, target, checked=False):
            "--load-settings", str(machine) + ";" + str(tuned), "--load-filaments", str(filament),
            "--slice", "0", "--export-3mf", str(target), str(model)]
     with studio_environment():
-        subprocess.run(cmd, cwd=work, check=True, timeout=1800, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(cmd, cwd=work, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Keep the preview worker responsive while Studio processes another order.
+    with process:
+        try:
+            process.communicate(timeout=1800)
+        except BaseException:
+            process.kill()
+            raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, cmd)
     with ZipFile(target) as archive:
         plates = [f for f in archive.infolist() if f.filename.lower().endswith(".gcode") and f.file_size]
         if len(plates) != 1:

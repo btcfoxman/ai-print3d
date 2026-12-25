@@ -115,12 +115,14 @@ class WorkshopTest(unittest.TestCase):
                 self.assertEqual(pc.json.loads(tuned.read_text())["wall_loops"], "2")
                 with ZipFile(command[command.index("--export-3mf")+1], "w") as z:
                     z.writestr("Metadata/plate_1.gcode", "G1 X2 E1")
+                from unittest.mock import MagicMock
+                return MagicMock(returncode=0)
             response = BytesIO(source)
             response.status = 200
             response.headers = {"Content-Length": str(len(source))}
             with patch.object(pc, "call", api), patch.object(pc, "get_source", grant), \
                     patch.object(pc.model_cache, "directory", return_value=Path(d) / "cache"), \
-                    patch.object(pc, "build_opener") as opener, patch.object(pc.subprocess, "run", studio):
+                    patch.object(pc, "build_opener") as opener, patch.object(pc.subprocess, "Popen", studio):
                 opener.return_value.open.side_effect = [response]
                 self.assertTrue(pc.execute(cfg, task))
                 task.update(id=2, source=result_key, revision=3, inspection="check")

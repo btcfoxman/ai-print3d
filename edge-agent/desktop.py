@@ -56,6 +56,9 @@ def serve(cfg, stop, updates, config):
 def poll_tasks(cfg, stop, updates, config, station):
     while not stop.is_set():
         try:
+            if station.denied.is_set():
+                updates.put("节点令牌被拒绝，请核对站点、令牌和节点启用状态。")
+                break
             if not station.ready.wait(2) or stop.is_set():
                 continue
             task = pc.call(cfg["site"].rstrip("/") + "/api/v1/node/claim", cfg["token"], {"studio": True})
@@ -465,7 +468,7 @@ class Desktop:
         note = ""
         if index == 1:
             prompt = ("已在 Studio 手动开打这份切片？只登记已发生的开打，不会发送打印指令。"
-                      if action == "print" else "已在 Studio 逐层核对当前切片，并确认适合本机打印？领取后仍需手动开打。")
+                      if action == "print" else "已在 Studio 逐层核对当前切片并确认通过？将由本机领取，不适合本机时可退回。")
             if not messagebox.askyesno(yes, title + "\n" + prompt, parent=self.print_window):
                 return
         if index == 2:
