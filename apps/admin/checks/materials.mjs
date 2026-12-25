@@ -174,9 +174,26 @@ try {
       sessionStorage.setItem("adminKey", "fixture"),
     );
     await page.route("**/ws/**", (r) => r.abort());
+    const acceptedParts = new Map();
+    let simulatedFailure = false;
     await page.route("https://objects.example/**", (r) => {
       assert.equal(r.request().headers().authorization, undefined);
       assert.equal(r.request().headers().cookie, undefined);
+      if (r.request().method() === "PUT") {
+        const key = new URL(r.request().url()).pathname;
+        assert.equal(r.request().headers().referer, undefined);
+        assert.equal(r.request().headers()["content-type"], "application/octet-stream");
+        if (!simulatedFailure) {
+          simulatedFailure = true;
+          return r.fulfill({status: 503, headers: {"Access-Control-Allow-Origin":"*"}});
+        }
+        acceptedParts.set(key, r.request().postDataBuffer().length);
+        return r.fulfill({ headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Expose-Headers": "ETag",
+          ETag: '"signed-part"',
+        }});
+      }
       return r.fulfill({
         headers: { "Access-Control-Allow-Origin": "*" },
         contentType: "model/stl",
@@ -185,7 +202,7 @@ try {
     });
     await page.route("**/api/v1/**", (r) => {
       const url = new URL(r.request().url()).pathname;
-      const step = url.split("/").at(-1);
+      const step = url.split("/").at(url.includes("/production/") ? -2 : -1);
       const actions = {
         approve: "refining",
         "approve-refine": "slicing",
@@ -224,13 +241,28 @@ try {
           return r.fulfill({ json: {} });
         }
         if (url.includes("/production/")) {
-          const q = new URL(r.request().url()).searchParams;
-          assert.equal(q.get("revision"), String(details.revision));
-          assert.equal(
-            q.get("size"),
-            String(r.request().postDataBuffer().length),
-          );
-          const key = step + details.revision + "." + q.get("ext");
+          const body = r.request().postDataJSON();
+          assert.match(body.upload, /^[0-9a-f]{32}$/);
+          assert.equal(body.revision, details.revision);
+          assert.equal(r.request().headers().authorization, "Bearer fixture");
+          assert.ok(r.request().postDataBuffer().length < 1024);
+          if (url.endsWith("/part")) {
+            return r.fulfill({json:{
+              url:"https://objects.example/" + body.upload + "/" + body.part,
+              method:"PUT",
+              size: Math.min(8<<20, body.size - (body.part-1)*(8<<20)),
+              headers:{"Content-Type":["application/octet-stream"]},
+            }});
+          }
+          assert.ok(url.endsWith("/complete"));
+          assert.equal(body.tags.length, Math.ceil(body.size / (8<<20)));
+          let total = 0;
+          body.tags.forEach((tag, index) => {
+            assert.equal(tag, '"signed-part"');
+            total += acceptedParts.get("/" + body.upload + "/" + (index + 1));
+          });
+          assert.equal(total, body.size);
+          const key = step + details.revision + "." + body.ext;
           details.files.push({
             kind: step,
             key,
@@ -291,7 +323,7 @@ try {
             details.stage = "slice_review";
           }
           details.revision++;
-          return r.fulfill({ json: { key, offset: Number(q.get("size")) } });
+          return r.fulfill({ json: { key, offset: body.size, storage: "s3" } });
         }
         assert.equal(r.request().postDataJSON().revision, details.revision);
         if (step === "reprint")
@@ -661,7 +693,7 @@ try {
         await dlg.locator("#work-" + step).setInputFiles({
           name,
           mimeType: "application/octet-stream",
-          buffer: Buffer.from("sample"),
+          buffer: step === "refine" ? Buffer.alloc((8<<20)+37, 5) : Buffer.from("sample"),
         });
       };
       await perform("审核通过");

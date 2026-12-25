@@ -681,7 +681,7 @@ function Admin() {
       });
       if (!r.ok) {
         const info = await r.json().catch(() => ({}));
-        throw Error(
+        const error = Error(
           (path.endsWith("/manual-payment") ||
             path.endsWith("/retry") ||
             path.includes("/node/") ||
@@ -695,6 +695,7 @@ function Admin() {
             ? info.error
             : "权限不足、数据不匹配或状态已变化",
         );
+        throw Object.assign(error, { status: r.status });
       }
       return r;
     },

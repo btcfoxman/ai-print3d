@@ -48,3 +48,88 @@ export async function saveMaterial(response: Response, name: string) {
   }
   a.click();
 }
+
+const partSize = 8 * 1024 * 1024;
+
+async function retryTransfer<T>(operation: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await operation();
+    } catch (e) {
+      const status = (e as { status?: number })?.status;
+      if (attempt >= 2 || !(e instanceof TypeError || status === 429 || (status && status >= 500))) {
+        if (e instanceof TypeError)
+          throw Error("S3C 直传未能确认，请检查网络及存储桶 PUT 跨域配置");
+        throw e;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+    }
+  }
+}
+
+export async function uploadProduction(
+  api: (path: string, body?: unknown) => Promise<Response>,
+  path: string,
+  revision: number,
+  file: File,
+  progress: (text: string) => void,
+) {
+  if (!file.size || file.size > 256 * 1024 * 1024)
+    throw Error("请选择非空文件，最大 256 MiB");
+  const upload = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  const request = { upload, ext, revision, size: file.size };
+  const tags: string[] = [];
+  const total = Math.ceil(file.size / partSize);
+  try {
+    for (let part = 1; part <= total; part++) {
+      const start = (part - 1) * partSize;
+      const chunk = file.slice(start, start + partSize);
+      const tag = await retryTransfer(async () => {
+        progress(`S3C 直传 · 第 `{part}/`{total} 片 · `{Math.floor(start * 100 / file.size)}%`);
+        const grant = await (await api(path + "/part", { ...request, part })).json();
+        const target = new URL(grant.url);
+        if (
+          grant.method !== "PUT" || grant.size !== chunk.size ||
+          target.protocol !== "https:" || target.username || target.password
+        ) throw Error("S3C 上传凭据异常");
+        const headers = new Headers();
+        for (const [name, values] of Object.entries(grant.headers || {})) {
+          if (!Array.isArray(values) || !/^(content-type|x-amz-meta-upload-id)$/i.test(name))
+            throw Error("S3C 上传请求头异常");
+          for (const value of values) headers.append(name, value);
+        }
+        // The site API adds the admin token. Never use it for the signed URL.
+        const response = await fetch(target, {
+          method: "PUT",
+          headers,
+          body: chunk,
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          redirect: "error",
+          signal: AbortSignal.timeout(600_000),
+        }).catch(() => { throw new TypeError("S3C 上传中断"); });
+        if (!response.ok) {
+          throw Object.assign(Error("S3C 直传失败 · HTTP " + response.status), {
+            status: response.status === 403 ? 503 : response.status,
+          });
+        }
+        const etag = response.headers.get("ETag");
+        if (!etag) throw Error("未收到 S3C 分片回执，请检查跨域规则是否暴露 ETag");
+        return etag;
+      });
+      tags.push(tag);
+    }
+    progress("S3C 已收齐分片，正在校验文件并登记…");
+    const result = await retryTransfer(async () =>
+      (await api(path + "/complete", { ...request, tags })).json(),
+    );
+    if (result.offset !== file.size || !result.key || result.storage !== "s3")
+      throw Error("未能确认 S3C 上传结果，请刷新订单步骤查看");
+  } catch (e) {
+    await api(path + "/abort", request).catch(() => {});
+    throw e;
+  }
+}

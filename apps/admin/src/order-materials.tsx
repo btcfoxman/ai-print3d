@@ -1,4 +1,4 @@
-import { external, materialLink, externalBlob } from "./external-media";
+import { external, materialLink, externalBlob, uploadProduction } from "./external-media";
 import {
   type ReactNode,
   lazy,
@@ -228,7 +228,7 @@ function Media({
       <div className="mat-caption">
         <div>
           {item.label}
-          {item.file.storage === "pending_s3" && <small>正在转存 S3</small>}
+          {item.file.storage === "pending_s3" && <small>正在转存 S3C</small>}
           {created && <small>{time(created)}</small>}
         </div>
         <button
@@ -568,35 +568,13 @@ function Timeline({
     setWorking("正在提交…");
     try {
       if (file) {
-        const ext = file.name.split(".").pop()?.toLowerCase() || "";
-        if (!file.size || file.size > 256 * 1024 * 1024)
-          throw Error("请选择非空文件，最大 256 MiB");
-        const query = new URLSearchParams({
-          revision: String(revision),
-          ext,
-          size: String(file.size),
-        });
-        let offset = 0;
-        while (offset < file.size) {
-          query.set("offset", String(offset));
-          const part = file.slice(offset, offset + 1024 * 1024);
-          const result = await (
-            await tools.api(
-              "admin/" + path + "production/" + action + "?" + query,
-              part,
-            )
-          ).json();
-          offset += part.size;
-          if (
-            result.offset !== offset ||
-            !(offset === file.size ? result.key : result.upload)
-          )
-            throw Error("未能确认上传结果，请刷新订单步骤查看");
-          query.set("upload", result.upload);
-          setWorking(
-            "文件上传 " + Math.floor((offset * 100) / file.size) + "%",
-          );
-        }
+        await uploadProduction(
+          tools.api,
+          "admin/" + path + "production/" + action,
+          revision,
+          file,
+          setWorking,
+        );
       } else if (action === "model_grid" || action === "model") {
         await tools.api("admin/" + path + "redo/" + action, { revision });
       } else {

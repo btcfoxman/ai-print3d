@@ -19,6 +19,44 @@ type nodeUpload struct {
 	size                       int64
 }
 
+func (u nodeUpload) reserve() (string, error) {
+	g, err := control("POST", "/v1/multipart", hash(u.bucket+"/"+u.name), M{"bucket": u.bucket, "key": u.name, "size": u.size, "content_type": "application/octet-stream"})
+	if err != nil || g.ID == "" || g.Size != u.size || g.Logical != u.bucket+"/"+u.name {
+		return "", storageErr
+	}
+	return g.ID, nil
+}
+
+func (u nodeUpload) partGrant(part int) (M, error) {
+	route := "/v1/multipart/" + url.PathEscape(u.session)
+	g, err := control("POST", route+"/parts/presign", "", M{"part_number": part})
+	if err != nil || !validGrant(g.Request, "PUT") {
+		return nil, storageErr
+	}
+	return M{"url": g.Request.URL, "headers": g.Request.Headers, "method": "PUT", "expires_at": g.Request.Expires,
+		"size": min(int64(nodePartSize), u.size-int64(part-1)*nodePartSize)}, nil
+}
+
+func (u nodeUpload) complete(parts []M) error {
+	route := "/v1/multipart/" + url.PathEscape(u.session)
+	g, err := control("POST", route+"/complete", "", M{"parts": parts})
+	if err != nil || g.Status != "committed" || g.ID != u.session || g.Size != u.size || g.Logical != u.bucket+"/"+u.name {
+		return storageErr
+	}
+	return nil
+}
+
+func orderedParts(tags []string) []M {
+	parts := []M{}
+	for i, tag := range tags {
+		if len(tag) < 1 || len(tag) > 256 || strings.ContainsAny(tag, "\r\n") {
+			return nil
+		}
+		parts = append(parts, M{"part_number": i + 1, "etag": tag})
+	}
+	return parts
+}
+
 // The node supplies sizes and ordered ETags, never object names or session IDs.
 // Persist the destination before reserving quota so retries share one session.
 func nodeTransfer(w http.ResponseWriter, r *http.Request, n int64, id, step, source string, rev int64) {
@@ -40,13 +78,10 @@ func nodeTransfer(w http.ResponseWriter, r *http.Request, n int64, id, step, sou
 		fail(w, 400, "分片信息无效")
 		return
 	}
-	parts := []M{}
-	for i, tag := range b.Tags {
-		if len(tag) < 1 || len(tag) > 256 || strings.ContainsAny(tag, "\r\n") {
-			fail(w, 400, "无效 ETag")
-			return
-		}
-		parts = append(parts, M{"part_number": i + 1, "etag": tag})
+	parts := orderedParts(b.Tags)
+	if parts == nil {
+		fail(w, 400, "无效 ETag")
+		return
 	}
 	if part && b.Part == 1 {
 		ext := ".stl"
@@ -67,33 +102,31 @@ func nodeTransfer(w http.ResponseWriter, r *http.Request, n int64, id, step, sou
 		return
 	}
 	if u.session == "" {
-		g, err := control("POST", "/v1/multipart", hash(u.bucket+"/"+u.name), M{"bucket": u.bucket, "key": u.name, "size": u.size, "content_type": "application/octet-stream"})
-		if err != nil || g.ID == "" || g.Size != u.size || g.Logical != u.bucket+"/"+u.name {
-			unavailable(w, storageErr)
+		var err error
+		u.session, err = u.reserve()
+		if err != nil {
+			unavailable(w, err)
 			return
 		}
-		u.session = g.ID
 		if _, err = db.Exec(ctx, "UPDATE node_uploads SET session=$2 WHERE task=$1", n, u.session); err != nil {
 			unavailable(w, err)
 			return
 		}
 	}
-	route := "/v1/multipart/" + url.PathEscape(u.session)
 	if part {
-		g, err := control("POST", route+"/parts/presign", "", M{"part_number": b.Part})
-		if err != nil || !validGrant(g.Request, "PUT") {
-			unavailable(w, storageErr)
+		grant, err := u.partGrant(b.Part)
+		if err != nil {
+			unavailable(w, err)
 			return
 		}
-		send(w, M{"url": g.Request.URL, "headers": g.Request.Headers, "method": "PUT", "expires_at": g.Request.Expires, "size": min(int64(nodePartSize), u.size-int64(b.Part-1)*nodePartSize)})
+		send(w, grant)
 		return
 	}
-	g, err := control("POST", route+"/complete", "", M{"parts": parts})
-	if err != nil || g.Status != "committed" || g.ID != u.session || g.Size != u.size || g.Logical != u.bucket+"/"+u.name {
-		unavailable(w, storageErr)
+	if err := u.complete(parts); err != nil {
+		unavailable(w, err)
 		return
 	}
-	if err = checkNodeObject(u, step); err != nil {
+	if err := checkNodeObject(u, step); err != nil {
 		if err == storageErr {
 			unavailable(w, err)
 		} else {

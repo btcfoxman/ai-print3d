@@ -49,6 +49,13 @@ ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS print_report jsonb;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS inspection boolean NOT NULL DEFAULT false;
 ALTER TABLE node_tasks ADD COLUMN IF NOT EXISTS continue_refine boolean NOT NULL DEFAULT false;
 ALTER TABLE workshop ADD COLUMN IF NOT EXISTS vision boolean NOT NULL DEFAULT false;
+-- Browser receipts are tied to one immutable source and order revision.
+CREATE TABLE IF NOT EXISTS work_uploads(
+ id text PRIMARY KEY,oid text NOT NULL, step text NOT NULL, revision bigint NOT NULL,
+ source text NOT NULL, key text NOT NULL UNIQUE, bucket text NOT NULL, object_key text NOT NULL, size bigint NOT NULL,
+ session text NOT NULL DEFAULT '',committed boolean NOT NULL DEFAULT false,state text NOT NULL DEFAULT 'pending',
+ updated timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS work_uploads_expiry ON work_uploads(updated);
 CREATE TABLE IF NOT EXISTS node_uploads(
  task bigint PRIMARY KEY REFERENCES node_tasks ON DELETE CASCADE, key text UNIQUE NOT NULL,
  bucket text NOT NULL, object_key text NOT NULL, size bigint NOT NULL, session text NOT NULL DEFAULT '');
