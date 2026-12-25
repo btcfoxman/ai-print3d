@@ -220,33 +220,12 @@ func registerNodeOutput(u nodeUpload, n int64, id, step, source string, rev int6
 		return false
 	}
 	defer tx.Rollback(ctx)
-	var stage, model string
-	var snap workSnapshot
-	if tx.QueryRow(ctx, `SELECT stage,model,snapshot FROM orders WHERE id=$1 AND work_rev=$2 FOR UPDATE`, id, rev).Scan(&stage, &model, &snap) != nil || !allowWork(step, stage, snap) {
-		return false
-	}
-	var continuing bool
-	if tx.QueryRow(ctx, `UPDATE node_tasks SET state='done',result=$2,updated=now() WHERE id=$1 AND state='running' AND revision=$3 AND source=$4 RETURNING continue_refine`, n, u.key, rev, source).Scan(&continuing) != nil {
-		return false
-	}
-	field, next := "refined", "refine_review"
-	if step == "slice" {
-		field, next = "slice", "slice_review"
-	}
-	if step == "slice" || continuing {
-		model = snap.Refined
-	}
-	if source != model || source == "" {
-		return false
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO media(oid,key,kind,source_key,backend,bucket,object_key,evicted) VALUES($1,$2,$3,$4,'s3',$5,$6,true)`, id, u.key, step, source, u.bucket, u.name); err != nil || invalidateFrom(tx, id, step) != nil {
-		return false
-	}
-	if _, err = tx.Exec(ctx, `UPDATE orders SET snapshot=coalesce(snapshot,'{}')||jsonb_build_object($2::text,$3::text),stage=$4,work_rev=work_rev+1,updated=now() WHERE id=$1`, id, field, u.key, next); err != nil {
+	pinned, err := workSource(tx, id, step, rev, n)
+	if err != nil || pinned != source || publishWork(tx, id, step, source, u.key, "s3", u.bucket, u.name, rev, n) != nil {
 		return false
 	}
 	_, err = tx.Exec(ctx, "DELETE FROM node_uploads WHERE task=$1", n)
-	return err == nil && event(tx, id, step) == nil && tx.Commit(ctx) == nil
+	return err == nil && tx.Commit(ctx) == nil
 }
 
 // Cancelled or failed sessions may have completed remotely while the acknowledgement was lost.

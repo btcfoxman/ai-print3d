@@ -40,6 +40,7 @@ const materialQuery = orderFiles + `SELECT jsonb_build_object(
  (SELECT jsonb_agg(jsonb_build_object('round',round_no,'decision',decision,'vertices',vertices,'count',jsonb_array_length(strokes)) ORDER BY round_no)
   FROM refine_samples WHERE task=node_tasks.id) AS rounds,(SELECT key FROM files WHERE key=node_tasks.source) AS source,continue_refine AS continuing,ARRAY(SELECT jsonb_object_keys(vision_refs)) AS refs FROM node_tasks WHERE oid=o.id ORDER BY id DESC LIMIT 30)t),'[]'),
  'grid',(SELECT key FROM files WHERE kind='model_grid' AND key=o.snapshot->>'grid'),
+ 'refinedByNode',EXISTS(SELECT FROM node_tasks WHERE oid=o.id AND step='refine' AND state='done' AND result=o.snapshot->>'refined'),
  'refined',(SELECT key FROM files WHERE kind='refine' AND key=o.snapshot->>'refined'),
  'slice',(SELECT key FROM files WHERE kind='slice' AND key=o.snapshot->>'slice'),
  'people',o.people,'created',o.created,'style',o.style,'engraving',o.engraving,

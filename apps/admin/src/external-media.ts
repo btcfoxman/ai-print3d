@@ -4,9 +4,9 @@ export function external(path: string) {
   return path + (path.includes("?") ? "&" : "?") + "external=1";
 }
 
-export async function materialLink(response: Response) {
+async function materialGrant(response: Response) {
   if (!response.ok) throw Error("文件暂不可用");
-  if (!response.headers.has("X-Print3D-Grant")) return "";
+  if (!response.headers.has("X-Print3D-Grant")) return { url: "", size: 0 };
   const g = await response.json();
   if (
     g.method !== "GET" ||
@@ -15,10 +15,14 @@ export async function materialLink(response: Response) {
   ) {
     throw Error("无法直接打开文件外链");
   }
-  return g.url as string;
+  return { url: g.url as string, size: Number(g.size) || 0 };
 }
 
-export async function externalBlob(url: string, signal?: AbortSignal) {
+export async function materialLink(response: Response) {
+  return (await materialGrant(response)).url;
+}
+
+async function externalResponse(url: string, signal?: AbortSignal) {
   const r = await fetch(url, {
     signal,
     credentials: "omit",
@@ -27,7 +31,48 @@ export async function externalBlob(url: string, signal?: AbortSignal) {
     cache: "no-store",
   });
   if (!r.ok) throw Error("文件链接已过期，请刷新重试");
-  return r.blob();
+  return r;
+}
+
+export async function externalBlob(url: string, signal?: AbortSignal) {
+  return (await externalResponse(url, signal)).blob();
+}
+
+export type ModelProgress = { received: number; total: number; seconds?: number };
+
+export async function modelBlob(
+  response: Response,
+  signal: AbortSignal,
+  update: (progress: ModelProgress) => void,
+) {
+  const { url, size } = await materialGrant(response);
+  signal.throwIfAborted();
+  const r = url ? await externalResponse(url, signal) : response;
+  if (!r.body) throw Error("模型内容为空");
+  const total = size || Number(r.headers.get("Content-Length")) || 0;
+  const start = performance.now();
+  let received = 0;
+  let last = -Infinity;
+  const stream = r.body.pipeThrough(new TransformStream({
+    transform(chunk: Uint8Array, controller) {
+      received += chunk.byteLength;
+      if (received > 256 * 1024 * 1024 || (size && received > size))
+        throw Error("模型大小异常");
+      const now = performance.now();
+      if (now - last >= 200 && !signal.aborted) {
+        last = now;
+        const elapsed = (now - start) / 1000;
+        const seconds = elapsed >= 0.5 && total > received && received > 0
+          ? Math.ceil(elapsed * (total - received) / received)
+          : undefined;
+        update({ received, total, seconds });
+      }
+      controller.enqueue(chunk);
+    },
+  }), { signal });
+  const blob = await new Response(stream).blob();
+  if (!blob.size || (size && blob.size !== size)) throw Error("模型下载不完整");
+  return blob;
 }
 
 export async function saveMaterial(response: Response, name: string) {

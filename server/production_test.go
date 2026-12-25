@@ -132,6 +132,12 @@ func TestReplaceProductionOutputs(t *testing.T) {
 		}
 		return fmt.Sprintf("tasks/%.0f/", ticket["id"])
 	}
+	requestInput := func(input string, status int) {
+		raw, _ := json.Marshal(M{"revision": get()["revision"], "input": input})
+		post(root+"/node/refine", raw, true, status)
+	}
+	requestInput("refined", 409)
+	requestInput(model, 400)
 	dispatch("refine")
 	if len(bytes.TrimSpace(node("POST", "claim", nil, 200))) != 2 {
 		t.Fatal("legacy worker claimed automatic refinement")
@@ -274,6 +280,30 @@ func TestReplaceProductionOutputs(t *testing.T) {
 	var parent string
 	if fine == prevFine || db.QueryRow(ctx, "SELECT source_key FROM media WHERE key=$1", fine).Scan(&parent) != nil || parent != prevFine {
 		t.Fatal("lost previous refinement")
+	}
+	// Reuse a manual GLB without assuming it has a PC-generated base.
+	manualInput := upload("refine", "glb", fixtureGLB(), 200)
+	exec("UPDATE media SET backend='s3',bucket='assets',object_key='ai-print3d/models/'||key WHERE key=$1", manualInput)
+	if get()["refinedByNode"] != false {
+		t.Fatal("manual upload misidentified as PC output")
+	}
+	visual([]string{"mono"}, 409)
+	requestInput("refined", 200)
+	var manualTask M
+	json.Unmarshal(node("POST", "claim", []byte("{}"), 200), &manualTask)
+	if manualTask["source"] != manualInput || manualTask["continuing"] != false {
+		t.Fatal("manual input not pinned", manualTask)
+	}
+	check("refine_review", model, manualInput)
+	taskID, taskRev := int64(manualTask["id"].(float64)), int64(manualTask["revision"].(float64))
+	fine = token(20) + ".stl"
+	u := nodeUpload{key: fine, bucket: "assets", name: "ai-print3d/models/" + fine}
+	if registerNodeOutput(u, taskID, id, "refine", model, taskRev) || !registerNodeOutput(u, taskID, id, "refine", manualInput, taskRev) {
+		t.Fatal("unexpected direct upload source")
+	}
+	check("refine_review", model, fine)
+	if get()["refinedByNode"] != true || db.QueryRow(ctx, "SELECT source_key FROM media WHERE key=$1", fine).Scan(&parent) != nil || parent != manualInput {
+		t.Fatal("missing manual input history")
 	}
 	post("/admin/node/pair", []byte(`{"revoke":true}`), true, 200)
 	node("POST", "claim", nil, 403)

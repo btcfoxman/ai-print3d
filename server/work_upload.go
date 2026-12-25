@@ -96,12 +96,14 @@ func workSource(tx pgx.Tx, id, step string, rev, task int64) (string, error) {
 	} else if step == "slice" {
 		source, kind = snap.Refined, "refine"
 	} else if task != 0 {
-		var continuing bool
-		if tx.QueryRow(ctx, `SELECT continue_refine FROM node_tasks WHERE id=$1 AND oid=$2 AND revision=$3 AND state='running'`, task, id, rev).Scan(&continuing) != nil {
+		var pinned string
+		if tx.QueryRow(ctx, `SELECT source FROM node_tasks WHERE id=$1 AND oid=$2 AND revision=$3 AND state='running' AND step='refine'`, task, id, rev).Scan(&pinned) != nil || pinned == "" {
 			return "", errWorkChanged
 		}
-		if continuing {
+		if pinned == snap.Refined {
 			source, kind = snap.Refined, "refine"
+		} else if pinned != model {
+			return "", errWorkChanged
 		}
 	}
 	var exists bool

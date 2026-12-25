@@ -54,6 +54,7 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 		Revision    *int64
 		Instruction string
 		Refs        []string
+		Input       string
 		Continuing  bool
 		Inspection  string
 	}
@@ -62,6 +63,10 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 	}
 	id, step := r.PathValue("id"), r.PathValue("step")
 	checkOnly := b.Inspection == "check"
+	if b.Input != "" && (step != "refine" || checkOnly || (b.Input != "model" && b.Input != "refined") || (b.Input == "model" && b.Continuing)) {
+		fail(w, 400, "无效精修输入")
+		return
+	}
 	if checkOnly && (step != "refine" || len(b.Refs) > 0 || b.Continuing) || !checkOnly && b.Inspection != "" && (b.Inspection != step || step == "cancel") {
 		fail(w, 400, "无效检测模式")
 		return
@@ -90,14 +95,13 @@ func requestWork(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		source, kind := model, "model"
-		if b.Continuing {
-			if len(b.Refs) == 0 || snap.Refined == "" {
-				fail(w, 409, "请确认当前精修成果与参考图")
-				return
-			}
-			source, kind = snap.Refined, "refine"
+		// Choosing an uploaded result does not imply the PC built its base.
+		// Older clients send only Continuing for a base-preserving edit.
+		if b.Continuing && (len(b.Refs) == 0 || snap.Refined == "") {
+			fail(w, 409, "请确认当前精修成果与参考图")
+			return
 		}
-		if step == "slice" || checkOnly {
+		if step == "slice" || checkOnly || b.Continuing || b.Input == "refined" {
 			source, kind = snap.Refined, "refine"
 		}
 		if !allowWork(step, stage, snap) || source == "" {

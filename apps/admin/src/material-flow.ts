@@ -82,6 +82,7 @@ export interface History {
   revision: number;
   grid: string | null;
   refined: string | null;
+  refinedByNode?: boolean;
   slice: string | null;
   stage: string;
   people: number;

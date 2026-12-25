@@ -1,4 +1,11 @@
-import { external, materialLink, externalBlob, uploadProduction } from "./external-media";
+import {
+  external,
+  materialLink,
+  externalBlob,
+  modelBlob,
+  type ModelProgress,
+  uploadProduction,
+} from "./external-media";
 import {
   type ReactNode,
   lazy,
@@ -59,6 +66,31 @@ type Props = {
 type Tools = Pick<Props, "id" | "api" | "asset">;
 const base = (id: string) =>
   "admin/orders/" + encodeURIComponent(id) + "/materials";
+function ModelDownload({ progress }: { progress?: ModelProgress }) {
+  const { received = 0, total = 0, seconds } = progress || {};
+  const percent = total ? Math.min(99, Math.floor(100 * received / total)) : undefined;
+  const mib = (bytes: number) => (bytes / 1048576).toFixed(1);
+  const eta = seconds
+    ? (seconds >= 60 ? Math.floor(seconds / 60) + " 分 " : "") +
+      (seconds % 60 ? seconds % 60 + " 秒" : "")
+    : "";
+  return (
+    <div className="model-download">
+      <div>
+        <strong>{progress ? "正在下载模型" : "正在获取模型链接…"}</strong>
+        {percent !== undefined && <strong>{percent}%</strong>}
+      </div>
+      <progress aria-label="模型下载进度" max={100} value={percent} />
+      <div>
+        <small>
+          {progress && (mib(received) + (total ? " / " + mib(total) : "") + " MiB")}
+        </small>
+        <small>{eta ? "预计剩余 " + eta : total ? "正在估算剩余时间…" : ""}</small>
+      </div>
+    </div>
+  );
+}
+
 function Media({
   item,
   tools,
@@ -73,6 +105,7 @@ function Media({
   const [load, start] = useState(false);
   const [attempt, retry] = useState(0);
   const [failed, fail] = useState(false);
+  const [progress, setProgress] = useState<ModelProgress>();
   const [downloading, busy] = useState(false);
   const [downloadError, warn] = useState(false);
   const [data, set] = useState<{ url?: string; text?: string; model?: Blob }>();
@@ -102,11 +135,17 @@ function Media({
     let url = "";
     fail(false);
     set(undefined);
+    setProgress(undefined);
     api(external(path), undefined, c.signal)
       .then(async (r) => {
+        if (model) {
+          const blob = await modelBlob(r, c.signal, setProgress);
+          if (!c.signal.aborted) set({ model: blob });
+          return;
+        }
         const link = await materialLink(r);
         if (c.signal.aborted) return;
-        if (link && !model && !text) {
+        if (link && !text) {
           set({ url: link });
           return;
         }
@@ -122,11 +161,8 @@ function Media({
                 });
             });
         if (c.signal.aborted) return;
-        if (model) set({ model: blob });
-        else {
-          url = URL.createObjectURL(blob);
-          set({ url });
-        }
+        url = URL.createObjectURL(blob);
+        set({ url });
       })
       .catch(() => {
         if (!c.signal.aborted) fail(true);
@@ -186,6 +222,8 @@ function Media({
                   ? "播放音频"
                   : "播放视频"}
           </button>
+        ) : !data && model ? (
+          <ModelDownload progress={progress} />
         ) : !data ? (
           <small>加载中…</small>
         ) : data.model ? (
@@ -597,10 +635,12 @@ function Timeline({
   const note = (step: string) =>
     notes[step] ?? data.tasks?.find((t) => t.step === step)?.instruction ?? "";
   const [selection, setSelection] = useState<Record<string, boolean>>({});
-  const [resume, setResume] = useState(false);
+  const [input, chooseInput] = useState<"model" | "refined">();
+  const [keepBase, setKeepBase] = useState(true);
   useEffect(() => {
     setSelection({});
-    setResume(false);
+    chooseInput(undefined);
+    setKeepBase(true);
   }, [tools.id, revision]);
   const available = Object.entries({
     preview: data.preview,
@@ -620,10 +660,14 @@ function Timeline({
   const refs = available.filter(
     (role) => selection[role] ?? ["preview", "mono"].includes(role),
   );
-  const canResume =
-    data.refined &&
-    data.tasks?.some((t) => t.state === "done" && t.result === data.refined);
-  const continuing = !!canResume && resume && refs.length > 0;
+  const fromPC = data.refinedByNode ?? data.tasks?.some(
+    (t) => t.step === "refine" && t.state === "done" && t.result === data.refined,
+  );
+  const refinedLabel = "当前精修成果（" + (fromPC ? "PC 回传" : "手动上传") +
+    " · " + data.refined?.split(".").pop()?.toUpperCase() + "）";
+  const useRefined = !!data.refined && (input ? input === "refined" : !fromPC);
+  const canKeepBase = useRefined && !!fromPC && refs.length > 0;
+  const continuing = canKeepBase && keepBase;
   const blocked =
     !!data.refined &&
     !!data.tasks?.find(
@@ -634,7 +678,12 @@ function Timeline({
           : t.source === data.refined),
     )?.report?.blocked;
   async function dispatch(step: string, checkOnly = false) {
-    const visual = !checkOnly && step === "refine" && refs.length > 0;
+    const refine = !checkOnly && step === "refine";
+    const visual = refine && refs.length > 0;
+    const sourceNotice = refine
+      ? "精修输入为" + (useRefined ? refinedLabel : "建模结果") +
+        (continuing ? "，保留当前底座。" : "，将自动识别并重做底座。") + "\n"
+      : "";
     const instruction = step === "cancel" || checkOnly ? "" : note(step).trim();
     if (step === "cancel") {
       if (
@@ -644,7 +693,7 @@ function Timeline({
     } else {
       if (
         !confirm(
-          checkOnly
+          sourceNotice + (checkOnly
             ? "由 PC 复查当前精修件的壁厚、水密性、非流形边和底面接触等？只生成检测报告，不调用 AI，不改动模型或重置后续工序。若发现阻断问题，需处理后才能通过审核或开打。"
             : visual
               ? "确认将" +
@@ -654,7 +703,7 @@ function Timeline({
                 "最多调整 " +
                 (data.policy?.rounds || 10) +
                 " 轮，每轮可能多次调用 AI，按实际使用计费。成果回传后需重新审核并重做后续步骤。"
-              : "确认交给 PC 处理？将调用节点 AI，新文件保存后需重新审核并重做后续步骤。",
+              : "确认交给 PC 处理？将调用节点 AI，新文件保存后需重新审核并重做后续步骤。"),
         )
       )
         return;
@@ -668,6 +717,7 @@ function Timeline({
           revision,
           instruction,
           inspection: checkOnly ? "check" : step === "cancel" ? "" : step,
+          ...(refine ? { input: useRefined ? "refined" : "model" } : {}),
           ...(visual ? { refs, continuing } : {}),
         },
       );
@@ -981,6 +1031,43 @@ function Timeline({
                     data.refined &&
                     stage !== "refine_review")) && (
                   <div className="pc-plan">
+                    {s.key === "refine" && data.refined && (
+                      <fieldset className="pc-refs" disabled={!!working}>
+                        <legend>精修输入</legend>
+                        <label>
+                          <input
+                            type="radio"
+                            name="refine-input"
+                            checked={!useRefined}
+                            onChange={() => chooseInput("model")}
+                          />
+                          建模结果
+                        </label>
+                        <label>
+                          <input
+                            type="radio"
+                            name="refine-input"
+                            checked={useRefined}
+                            onChange={() => chooseInput("refined")}
+                          />
+                          {refinedLabel}
+                        </label>
+                        {canKeepBase && (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={keepBase}
+                              onChange={(e) => setKeepBase(e.target.checked)}
+                            />
+                            保留当前底座
+                          </label>
+                        )}
+                        <small>
+                          {continuing ? "仅调整人物，保留底座。" : "自动识别并重做底座、刻字及二维码槽。"}
+                          新成果回传后，原文件保留在历史版本中。
+                        </small>
+                      </fieldset>
+                    )}
                     <div>
                       <strong>
                         {s.key === "refine"
@@ -1044,16 +1131,6 @@ function Timeline({
                             {referenceNames[role]}
                           </label>
                         ))}
-                        {!!canResume && !!refs.length && (
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={continuing}
-                              onChange={(e) => setResume(e.target.checked)}
-                            />
-                            继续精修当前成果，保留底座
-                          </label>
-                        )}
                         <small>
                           {!available.length
                             ? "当前没有已转存的确认参考图，仅可基础精修。"
@@ -1117,6 +1194,10 @@ function Timeline({
                     </summary>
                     {t.inspection !== "check" && (
                       <p>
+                        {s.key === "refine" && t.source &&
+                          (data.files.some((f) => f.key === t.source && f.kind === "refine")
+                            ? "基于精修成果 · "
+                            : "基于建模结果 · ")}
                         {t.instruction || "自动处理"}
                         {s.key === "refine" &&
                           (t.continuing

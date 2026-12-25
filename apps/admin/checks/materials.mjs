@@ -170,9 +170,29 @@ try {
       console.log(err.message);
     });
     page.setDefaultTimeout(8000);
-    await page.addInitScript(() =>
-      sessionStorage.setItem("adminKey", "fixture"),
-    );
+    await page.addInitScript(() => {
+      sessionStorage.setItem("adminKey", "fixture");
+      // Hold the first model halfway through a real cross-origin GET.
+      const original = window.fetch;
+      let held = false;
+      window.fetch = async (...args) => {
+        const r = await original(...args);
+        if (held || !r.url.endsWith("/fixture.stl")) return r;
+        held = true;
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        const half = Math.ceil(bytes.length / 2);
+        return new Response(new ReadableStream({
+          async start(controller) {
+            controller.enqueue(bytes.slice(0, 100));
+            await new Promise((resolve) => setTimeout(resolve, 650));
+            controller.enqueue(bytes.slice(100, half));
+            await new Promise((resolve) => { window.finishModel = resolve; });
+            controller.enqueue(bytes.slice(half));
+            controller.close();
+          },
+        }));
+      };
+    });
     await page.route("**/ws/**", (r) => r.abort());
     const acceptedParts = new Map();
     let simulatedFailure = false;
@@ -226,10 +246,12 @@ try {
             assert.equal(Object.hasOwn(body, "cut"), false);
             assert.equal(body.instruction, "修补孔洞");
             assert.deepEqual(body.refs, ["preview", "mono"]);
+            assert.equal(body.input, details.refined ? "refined" : "model");
             assert.equal(body.continuing, false);
             assert.equal(body.inspection, "refine");
             details.tasks.unshift({
-              id: 91,
+              id: details.refined ? 93 : 91,
+              source: body.input === "refined" ? details.refined : details.model,
               state: "queued",
               step,
               revision: details.revision,
@@ -280,7 +302,8 @@ try {
             details.stage = "review";
           } else if (step === "refine") {
             details.refined = key;
-            details.tasks.unshift({
+            details.refinedByNode = body.ext === "stl";
+            if (details.refinedByNode) details.tasks.unshift({
               ...details.tasks[0],
               id: 92,
               state: "done",
@@ -513,6 +536,7 @@ try {
           json: {
             method: "GET",
             url: "https://objects.example/fixture.stl",
+            size: Buffer.byteLength(stl),
             headers: {},
           },
         });
@@ -631,7 +655,13 @@ try {
         0,
       );
       await dlg.locator("#mat-model").getByText("查看 STL").click();
+      const progress = dlg.getByRole("progressbar", { name: "模型下载进度" });
+      await dlg.getByText(/预计剩余 .*秒/).waitFor();
+      assert.equal(await progress.getAttribute("value"), "50");
+      await page.screenshot({ path: dir + "/progress-" + width + ".png" });
+      await page.evaluate(() => window.finishModel());
       await dlg.getByText(/拖动旋转/).waitFor();
+      assert.equal(await progress.count(), 0);
       await page.screenshot({ path: dir + "/model-" + width + ".png" });
       await jump("preview");
       await dlg.locator("#mat-preview .mat-thumb").first().click();
@@ -723,7 +753,8 @@ try {
         .waitFor({ state: "attached" });
       assert.equal(await dlg.locator("#mat-refine .warning").count(), 0);
       await dlg.locator("#mat-refine .pc-success").first().waitFor();
-      await dlg.getByLabel("继续精修当前成果，保留底座").check();
+      await dlg.getByLabel(/当前精修成果（PC 回传/).check();
+      assert.ok(await dlg.getByLabel("保留当前底座").isChecked());
       await dlg
         .locator("#mat-refine")
         .getByText("0.18%", { exact: true })
@@ -749,7 +780,24 @@ try {
       await perform("重新打印");
       await dlg.getByText("登记开打", { exact: true }).waitFor();
       await jump("refine");
-      await upload("refine", "second.stl");
+      await upload("refine", "second.glb");
+      const manual = dlg.getByLabel("当前精修成果（手动上传 · GLB）");
+      await manual.waitFor();
+      assert.ok(await manual.isChecked());
+      assert.equal(await dlg.getByLabel("保留当前底座").count(), 0);
+      await dlg.getByRole("radio", { name: "建模结果" }).check();
+      assert.ok(!await manual.isChecked());
+      await manual.check();
+      await dlg.getByLabel("精修调整要求").fill("修补孔洞");
+      await page.screenshot({ path: dir + "/manual-input-" + width + ".png" });
+      page.once("dialog", async (d) => {
+        assert.match(d.message(), /手动上传 · GLB.*重做底座/);
+        await d.accept();
+      });
+      await dlg.getByRole("button", { name: "PC 智能精修" }).click();
+      await dlg.getByText(/PC #93.*待领取/).waitFor();
+      await perform("取消任务");
+      await dlg.getByText(/PC #93.*已取消/).waitFor();
       await perform("精修审核通过");
       await dlg.getByText("上传切片", { exact: true }).waitFor();
       assert.equal(await dlg.getByText("登记开打", { exact: true }).count(), 0);

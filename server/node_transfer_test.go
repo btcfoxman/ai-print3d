@@ -24,6 +24,9 @@ func TestNodeDirectUpload(t *testing.T) {
 	if _, e := db.Exec(ctx, `INSERT INTO orders(id,stage,region,currency,price,owner_hash,snapshot,model,work_rev) VALUES($1,'refining','cn','cny',8900,'test','{}',$2,2)`, id, model); e != nil {
 		t.Fatal(e)
 	}
+	if _, e := db.Exec(ctx, `INSERT INTO media(oid,key,kind,backend) VALUES($1,$2,'model','s3')`, id, model); e != nil {
+		t.Fatal(e)
+	}
 	if _, e := db.Exec(ctx, `INSERT INTO workshop(singleton,digest) VALUES(true,$1)`, hash(secret)); e != nil {
 		t.Fatal(e)
 	}
