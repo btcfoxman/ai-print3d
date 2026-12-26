@@ -28,9 +28,10 @@ import portrait
 import print_check
 from node_log import record
 from pedestal import measure, accepted_cut, UncertainBase
-from prepare import load_model, prepare, PRODUCTS
+from prepare import PRODUCTS, QR_DEPTH_MM, QR_SIDE_MM, has_qr_recess, load_model, prepare, qr_cutter
 
 ROOT = Path(__file__).resolve().parent
+QR_DESCRIPTION = f"底面二维码方槽 {QR_SIDE_MM:g}×{QR_SIDE_MM:g} mm，深 {QR_DEPTH_MM:g} mm"
 LIMIT = 256 << 20
 MIN_PART = 128 << 10
 MAX_PART = 1 << 20
@@ -489,7 +490,7 @@ def refine(mesh, up, task, plan, target, edit_face=None):
     result.export(target)
     size = ("底座已加大，请审核" if dimensions["enlarged"] else "标准底座")
     size += f' {dimensions["width"]}×{dimensions["actual_depth"]:g}×12 mm（不含凸字）'
-    return " · ".join(["已替换原底座" if cut else "已添加底座", size,
+    return " · ".join(["已替换原底座" if cut else "已添加底座", size, QR_DESCRIPTION,
                        "成品 " + "×".join(map(str, result.extents.round(2))) + " mm", str(len(result.faces)) + " 面", "单体闭合"]) + (" · "+changes if changes else "")
 
 
@@ -784,8 +785,8 @@ def run_task(cfg, task, notify=None, preview=None, slice_ready=None):
             visual = step=="refine" and bool(task.get("refs"))
             continuing = task.get("continuing",False)
             reviewers=[]
-            def edit_face(model):
-                return visual_edit(cfg,task,route,report,model,reviewers,preview)
+            def edit_face(model, *, upgrade_qr=False):
+                return visual_edit(cfg, dict(task, upgrade_qr=upgrade_qr), route, report, model, reviewers, preview)
             def inspect(path):
                 return print_review(path,cfg,task,route,report,reviewers)
             if task.get("inspection")=="check":
@@ -840,7 +841,16 @@ def run_task(cfg, task, notify=None, preview=None, slice_ready=None):
                             or abs(mesh.bounds[0,2])>.02):
                         raise portrait.Review("上次精修成果不满足继续修复条件，请从建模结果开始")
                     summary = cfg["model"][:80]+" · 沿用上次精修的刻字底座"
-                    status = edit_face(mesh)
+                    upgrade_qr = not has_qr_recess(mesh)
+                    status = edit_face(mesh, upgrade_qr=upgrade_qr)
+                    if upgrade_qr:
+                        # Older PC bases have a circular pocket inscribed in the new square.
+                        # Keep the engraving and exterior, and never re-cut a current STL.
+                        report("正在补切底面二维码方槽")
+                        mesh = tm.boolean.difference([mesh, qr_cutter()], engine="manifold")
+                        if not mesh.is_volume or mesh.body_count != 1 or not has_qr_recess(mesh):
+                            raise portrait.Review("二维码方槽未成形，请从建模结果重新精修")
+                    summary += " · " + QR_DESCRIPTION
                     mesh.export(target)
                 else:
                     status = refine(mesh, up, task, plan, target, edit_face if visual else None)
@@ -856,6 +866,10 @@ def run_task(cfg, task, notify=None, preview=None, slice_ready=None):
                         result, _ = load_model(target)
                         views = [(f"{v}°", portrait.Camera.overview(result, v).render(result)[0])
                                  for v in portrait.DIRECTIONS]
+                        # Only rotate the reloaded preview, never the production mesh.
+                        result.apply_transform(tm.transformations.rotation_matrix(-1.5707963267948966, [1, 0, 0]))
+                        bottom = portrait.Camera.overview(result, 0).render(result)[0]
+                        views.insert(1, (QR_DESCRIPTION, bottom))
                         del result
                         preview("final", "成品 STL · 待回传", views)
                     except Exception:

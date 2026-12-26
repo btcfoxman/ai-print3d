@@ -27,6 +27,30 @@ PRODUCTS = {
     for p in json.loads((ASSETS / "products.json").read_text("utf-8"))
 }
 
+# 28 mm label plus 0.15 mm clearance along each edge.
+QR_SIDE_MM = 28.3
+QR_DEPTH_MM = 1.2
+
+
+def qr_cutter():
+    # Extend below the bed so the opening cannot leave a coplanar skin.
+    return tm.creation.box([QR_SIDE_MM, QR_SIDE_MM, QR_DEPTH_MM + 1]).apply_translation(
+        [0, 0, (QR_DEPTH_MM - 1) / 2]
+    )
+
+
+def has_qr_recess(mesh):
+    """Check the full downward-facing square, including the four corners."""
+    x, y, z = mesh.vertices.T
+    half = QR_SIDE_MM / 2 + 1e-4
+    floor = (np.abs(z - QR_DEPTH_MM) < 1e-4) & (np.abs(x) <= half) & (np.abs(y) <= half)
+    faces = mesh.faces[floor[mesh.faces].all(axis=1)]
+    if not len(faces):
+        return False
+    a, b, c = mesh.vertices[faces].transpose(1, 0, 2)
+    area = -np.cross(b - a, c - a)[:, 2].sum() / 2
+    return bool(np.isclose(area, QR_SIDE_MM**2, atol=0.001, rtol=0))
+
 
 class Outline(BasePen):
     def __init__(self, glyphs):
@@ -169,15 +193,13 @@ def prepare(person, text="", font=None, up="z", people=1, base_cut_percent=0, sm
     base.apply_scale([width/2, depth/2, 1])
     base.apply_translation([0, 0, 6])
     flat = tm.creation.box([width + 8, depth, 20]).apply_translation([0, -front - depth/2, 6])
-    recess = tm.creation.cylinder(
-        radius=14.15, height=2.2, sections=120
-    ).apply_translation([0, 0, 0.1])
-    base = tm.boolean.difference([base, flat, recess], engine="manifold")
+    base = tm.boolean.difference([base, flat, qr_cutter()], engine="manifold")
     parts = letters(text, font, width, front) if text.strip() else []
     merged = tm.boolean.union([person, base, *parts], engine="manifold")
     if (
         not merged.is_volume
         or merged.body_count != 1
+        or not has_qr_recess(merged)
         or max(merged.extents[:2]) > 230
         or abs(merged.extents[2] - height) > 0.01
     ):

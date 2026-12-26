@@ -734,7 +734,7 @@ function Timeline({
     const visual = refine && refs.length > 0;
     const sourceNotice = refine
       ? "精修输入为" + (useRefined ? refinedLabel : "建模结果") +
-        (continuing ? "，保留当前底座。" : "，将自动识别并重做底座。") + "\n"
+        (continuing ? "，保留底座外形和刻字，旧圆槽将补切为方槽。" : "，将自动识别并重做底座。") + "\n"
       : "";
     const instruction = step === "cancel" || checkOnly ? "" : note(step).trim();
     if (step === "cancel") {
@@ -1160,7 +1160,7 @@ function Timeline({
                           </label>
                         )}
                         <small>
-                          {continuing ? "仅调整人物，保留底座。" : "自动识别并重做底座、刻字及二维码槽。"}
+                          {continuing ? "保留底座外形和刻字，旧圆槽将补切为方槽。" : "自动识别并重做底座、刻字及底面二维码方槽。"}
                           新成果回传后，原文件保留在历史版本中。
                         </small>
                       </fieldset>

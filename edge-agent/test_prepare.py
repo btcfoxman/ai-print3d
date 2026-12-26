@@ -2,12 +2,28 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
 import trimesh as tm
 
 from prepare import PRODUCTS, lettering_shape, load_model, prepare
 
 
 class PrintTests(unittest.TestCase):
+    def assert_square_recess(self, mesh):
+        # Measure the actual downward-facing surface, not the cutter dimensions.
+        floor = np.isclose(mesh.triangles[:, :, 2], 1.2).all(axis=1)
+        self.assertAlmostEqual(mesh.area_faces[floor].sum(), 28.3**2, places=3)
+        self.assertTrue((mesh.face_normals[floor, 2] < -0.99999).all())
+        points = mesh.triangles[floor, :, :2].reshape(-1, 2)
+        np.testing.assert_allclose(points.min(axis=0), [-14.15, -14.15], atol=1e-5)
+        np.testing.assert_allclose(points.max(axis=0), [14.15, 14.15], atol=1e-5)
+        # Each wall runs vertically to the open mouth at bed level.
+        walls = (mesh.triangles[:, :, 2].min(axis=1) < 0.001) & (
+            np.isclose(mesh.triangles[:, :, 2].max(axis=1), 1.2)
+        )
+        self.assertAlmostEqual(mesh.area_faces[walls].sum(), 4 * 28.3 * 1.2, places=3)
+        self.assertTrue((np.abs(mesh.face_normals[walls, 2]) < 1e-5).all())
+
     def test_glb_transforms_and_stl(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "couple.glb"
@@ -25,6 +41,7 @@ class PrintTests(unittest.TestCase):
             target = source.with_suffix(".stl")
             result.export(target)
             printed, up = load_model(target)
+            self.assert_square_recess(printed)
             self.assertEqual(up, "z")
             self.assertAlmostEqual(printed.extents[2], PRODUCTS[2]["height"], places=2)
 
@@ -33,6 +50,7 @@ class PrintTests(unittest.TestCase):
         platform = tm.creation.box([90, 70, 10]).apply_translation([0, 0, 5])
         source = tm.boolean.union([body, platform], engine="manifold")
         printed = prepare(source, base_cut_percent=10)
+        self.assert_square_recess(printed)
         self.assertEqual(printed.body_count, 1)
         self.assertAlmostEqual(printed.extents[0], PRODUCTS[1]["width"], places=2)
         self.assertAlmostEqual(printed.extents[2], PRODUCTS[1]["height"], places=2)
@@ -45,6 +63,7 @@ class PrintTests(unittest.TestCase):
                     x, y = ((i % 3) * 40 + (i // 3) * 15, (i // 3) * 34) if n == 6 else (i * 30, 0)
                     figures.append(tm.creation.box([10, 12, 110]).apply_translation([x, y, 55]))
                 mesh = prepare(tm.util.concatenate(figures), people=n)
+                self.assert_square_recess(mesh)
                 self.assertTrue(mesh.is_volume)
                 self.assertEqual(mesh.body_count, 1)
                 self.assertAlmostEqual(mesh.extents[2], spec["height"], places=2)
@@ -55,6 +74,7 @@ class PrintTests(unittest.TestCase):
             with self.subTest(text=text):
                 person = tm.creation.box([12, 12, 100])
                 mesh = prepare(person, text=text, people=n)
+                self.assert_square_recess(mesh)
                 self.assertTrue(mesh.is_volume)
                 self.assertEqual(mesh.body_count, 1)
                 self.assertAlmostEqual(mesh.bounds[0, 1], -round(PRODUCTS[n]["depth"] * 0.395) - 0.8, places=2)

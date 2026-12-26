@@ -183,7 +183,7 @@ def repair(mesh, task, refs, ask, report, preview=None):
     except Uncertain:
         raise Review("AI 无法可靠定位目标五官，未修改模型。建议重新建模") from None
     if found["decision"] == "keep":
-        if task.get("continuing"):
+        if task.get("continuing") and not task.get("upgrade_qr"):
             raise Review("未发现可执行的局部修改 · " + reason)
         return "视觉检查 · 保留五官 · " + reason
     faces = found.get("faces")

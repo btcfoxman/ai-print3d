@@ -5,7 +5,9 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+import numpy as np
 import trimesh as tm
+from PIL import Image
 import workshop as pc
 from pedestal import measure, accepted_cut, UncertainBase
 
@@ -63,11 +65,56 @@ class WorkshopTest(unittest.TestCase):
                              dict(weld_digits=7,smooth_passes=0,pedestal="remove"),target)
             final,_=pc.load_model(target)
             self.assertIn("底座已加大", status)
+            self.assertTrue(pc.has_qr_recess(final))
             self.assertTrue(final.is_volume)
             self.assertEqual(final.body_count,1)
             self.assertAlmostEqual(final.extents[2],135,places=2)
             self.assertGreaterEqual(final.extents[0],116)
             self.assertLessEqual(max(final.extents),230)
+
+    def test_continue_refinement_upgrades_round_pocket_once_even_when_face_is_kept(self):
+        base = tm.creation.box([76, 68, 12]).apply_translation([0, 0, 6])
+        body = tm.creation.box([10, 10, 110]).apply_translation([0, 0, 65])
+        text = tm.creation.box([6, 1, 4]).apply_translation([0, -34.3, 6])
+        old = tm.creation.cylinder(radius=14.15, height=2.2, sections=120)
+        old.apply_translation([0, 0, 0.1])
+        original = tm.boolean.union([base, body, text], engine="manifold")
+        source = tm.boolean.difference([original, old], engine="manifold")
+        self.assertFalse(pc.has_qr_recess(source))
+        task = dict(id=7, step="refine", source="old.stl", revision=1, people=1,
+                    instruction="", refs=["mono"], continuing=True)
+        cfg = dict(site="https://example.org", token="fixture", ai="https://example.net",
+                   model="fixture", cache_gb="0")
+        results = []
+
+        def download(url, secret, path, *args, **kwargs):
+            source.export(path)
+
+        def upload(route, token, target, *args):
+            results.append(pc.load_model(target)[0])
+            return "b" * 40 + ".stl"
+
+        def api(url, secret, body, **kwargs):
+            if url.endswith("/report"):
+                return {}
+            return {"choices": [{"message": {"content": '{"decision":"keep","reason":"保留五官"}'}}]}
+
+        with (
+            patch.object(pc, "download_model", download),
+            patch.object(pc, "read_reference", return_value=Image.new("RGB", (8, 8))),
+            patch.object(pc, "call", api),
+            patch.object(pc, "upload_result", upload),
+        ):
+            self.assertTrue(pc.execute(cfg, task))
+            upgraded = results[0]
+            self.assertTrue(pc.has_qr_recess(upgraded))
+            self.assertTrue(upgraded.is_volume)
+            self.assertEqual(upgraded.body_count, 1)
+            np.testing.assert_allclose(upgraded.bounds, original.bounds, atol=1e-5)
+            self.assertAlmostEqual(original.volume - upgraded.volume, 28.3**2 * 1.2, places=3)
+            source = upgraded
+            self.assertFalse(pc.execute(cfg, task))
+            self.assertEqual(len(results), 1)
 
     def test_only_bounded_parameters(self):
         for payload in [{"shell": "x"}, {"weld_digits": True, "smooth_passes": 2},
@@ -124,7 +171,10 @@ class WorkshopTest(unittest.TestCase):
                     patch.object(pc.model_cache, "directory", return_value=Path(d) / "cache"), \
                     patch.object(pc, "build_opener") as opener, patch.object(pc.subprocess, "Popen", studio):
                 opener.return_value.open.side_effect = [response]
-                self.assertTrue(pc.execute(cfg, task))
+                previews = {}
+                self.assertTrue(pc.execute(cfg, task, preview=lambda k, _, views: previews.update({k: views})))
+                self.assertIn("底面二维码方槽", previews["final"][1][0])
+                self.assertTrue(pc.has_qr_recess(tm.load_mesh(BytesIO(files[0]), file_type="stl")))
                 task.update(id=2, source=result_key, revision=3, inspection="check")
                 messages = []
                 self.assertTrue(pc.execute(cfg, task, messages.append))
