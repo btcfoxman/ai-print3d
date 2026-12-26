@@ -12,11 +12,11 @@ func montageFilter(count int, intro bool) string {
 	var graph strings.Builder
 	last := "shot0"
 	for i := 0; i < count; i++ {
-		// Compose one still at double resolution before animating. The foreground
+		// Compose one still at 1.5x resolution before animating. The foreground
 		// fits even at maximum zoom, so group members at the edges stay visible.
 		fmt.Fprintf(&graph, "[%d:v]split[back][photo];", i)
-		graph.WriteString("[back]scale=180:320:force_original_aspect_ratio=increase,crop=180:320,gblur=sigma=12,eq=brightness=-0.14:saturation=0.72,scale=2160:3840,setsar=1[matte];")
-		graph.WriteString("[photo]scale=2028:3604:force_original_aspect_ratio=decrease,setsar=1[front];")
+		graph.WriteString("[back]scale=180:320:force_original_aspect_ratio=increase,crop=180:320,gblur=sigma=24,eq=brightness=-0.14:saturation=0.72,scale=1620:2880,setsar=1[matte];")
+		graph.WriteString("[photo]scale=1520:2704:force_original_aspect_ratio=decrease,setsar=1[front];")
 		graph.WriteString("[matte][front]overlay=(W-w)/2:(H-h)/2:format=yuv444:shortest=1,")
 
 		// Alternate an eased push and pull. Extra frames cover the dissolve,
