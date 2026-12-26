@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"github.com/jackc/pgx/v5"
 	"io"
 	"log"
@@ -13,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -300,24 +298,18 @@ func (j *job) montage(keys []string) (string, error) {
 	if len(keys) < 5 || len(keys) > 15 {
 		return "", errors.New("need 5-15 images")
 	}
-	dir, e := os.MkdirTemp("", "reel")
-	if e != nil {
-		return "", e
-	}
-	defer os.RemoveAll(dir)
-	for i, k := range keys {
+	args := []string{"-nostdin", "-loglevel", "error", "-filter_complex_threads", "1"}
+	for _, k := range keys {
 		source, release, err := workingFile(k)
 		if err != nil {
 			return "", errors.New("invalid key")
 		}
 		defer release()
-		if e = os.Symlink(source, filepath.Join(dir, fmt.Sprintf("%02d.jpg", i))); e != nil {
-			return "", e
-		}
+		// Independent inputs keep each photo's aspect ratio and avoid resetting
+		// the filter graph when a landscape photo follows a portrait.
+		args = append(args, "-threads", "1", "-f", "image2", "-pattern_type", "none", "-c:v", "mjpeg", "-i", source)
 	}
 	key := token(20) + ".mp4"
-	filter := "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=0x171a19,setsar=1,fps=24,format=yuv420p,setpts=PTS-STARTPTS"
-	args := []string{"-nostdin", "-loglevel", "error", "-framerate", "1/3", "-i", filepath.Join(dir, "%02d.jpg")}
 	if j.Input.AIIntro {
 		intro, err := j.opening()
 		if err != nil {
@@ -329,11 +321,10 @@ func (j *job) montage(keys []string) (string, error) {
 			return "", errors.New("无法读取片头")
 		}
 		defer release()
-		args = append(args, "-protocol_whitelist", "file", "-f", "mov", "-t", "5", "-i", input, "-filter_complex", "[1:v]"+filter+"[a];[0:v]"+filter+"[b];[a][b]concat=n=2:v=1:a=0[out]", "-map", "[out]")
-	} else {
-		args = append(args, "-vf", filter)
+		args = append(args, "-protocol_whitelist", "file", "-f", "mov", "-t", "5", "-i", input)
 	}
-	args = append(args, "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-movflags", "+faststart", path(key))
+	args = append(args, "-filter_complex", montageFilter(len(keys), j.Input.AIIntro), "-map", "[out]",
+		"-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-movflags", "+faststart", path(key))
 	c, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	if err := exec.CommandContext(c, "ffmpeg", args...).Run(); err != nil {
