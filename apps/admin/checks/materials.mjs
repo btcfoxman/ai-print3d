@@ -109,6 +109,8 @@ const history = {
     ),
   events: [{ action: "confirm", created }],
   space: "draft",
+  spaceDownloads: 3,
+  spaceLocked: true,
   jobs: ["preview", "mono", "model_grid", "model"].map((kind, i) => ({
     kind,
     id: i + 1,
@@ -480,7 +482,9 @@ try {
       if (url.endsWith("/orders"))
         return r.fulfill({
           json: {
-            orders: [{ ...history, id, currency: "cny", price: 15900 }],
+            orders: [{ ...history, id, currency: "cny", price: 15900,
+              downloads: details.space === "missing" ? null : details.spaceDownloads,
+              space_deleted: details.space === "deleted" }],
             jobs: [],
           },
         });
@@ -547,6 +551,7 @@ try {
             requirements,
           },
         });
+      if (url.endsWith("/downloads/video.mp4")) details.spaceDownloads++;
       if (url.endsWith("/materials")) return r.fulfill({ json: details });
       if (
         url.endsWith("/admin/orders/" + id + "/jobs/30/retry") &&
@@ -607,8 +612,39 @@ try {
       await top.getByText("AI任务与日志").waitFor();
       await page.locator(".order-steps").waitFor();
       assert.equal(await top.getByText(/开售管理|AI 调用日志/).count(), 0);
-      assert.equal(await page.locator(".order-table tbody button").count(), 1);
+      assert.equal(await page.locator(".order-table tbody button").count(), 2);
       await page.screenshot({ path: dir + "/orders-" + width + ".png" });
+      const manage = page.getByRole("button", {name:"空间管理", exact:true});
+      details.files.push({key:"memory.jpg",kind:"memory",storage:"s3",created});
+      details.jobs.push({kind:"video",id:53,state:"failed",photos:["memory.jpg"],updated:created,
+        retries:3,retryMode:"restart",failure:"合成失败，请重新提交"});
+      await manage.click();
+      const space = page.getByRole("dialog",{name:"空间管理"});
+      await space.getByText("有草稿").waitFor();
+      await space.getByText("已设查看密码").waitFor();
+      await space.getByText("累计下载 3 次").waitFor();
+      assert.equal(await space.locator("#mat-model,nav").count(),0);
+      await space.getByText("播放音频").click();
+      await space.getByText("播放视频").click();
+      await page.waitForFunction(() =>
+        ["audio", "video"].every(
+          (tag) => document.querySelector(".space-scroll " + tag)?.readyState >= 2,
+        ),
+      );
+      await space.getByText("查看文本").click();
+      await space.locator("pre").getByText(/<script>/).waitFor();
+      await space.getByRole("button",{name:"放大回忆素材"}).waitFor();
+      assert.ok(await space.locator(".mat-scroll").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+      await page.screenshot({path:dir+"/space-"+width+".png"});
+      await space.getByRole("button",{name:/下载历史短片/}).click();
+      await space.getByText("累计下载 4 次").waitFor();
+      await space.getByRole("button",{name:/合成任务/}).click();
+      await space.getByRole("button",{name:/短片合成 #53/}).click();
+      await space.getByText("手动重试",{exact:true}).waitFor();
+      await space.getByRole("link",{name:"AI 任务 #53"}).waitFor();
+      await space.getByLabel("关闭空间管理").click();
+      await space.waitFor({state:"hidden"});
+      details=structuredClone(history);
       await top.getByText("二维码管理").click();
       await page.getByLabel("选择 A000001").check();
       await page.screenshot({path: dir + "/qr-stock-" + width + ".png"});
@@ -752,24 +788,9 @@ try {
             ),
         );
       await page.screenshot({ path: dir + "/grid-" + width + ".png" });
-      await jump("video");
-      await dlg.getByText("播放音频").click();
-      await dlg.getByText("播放视频").click();
-      await page.waitForFunction(() =>
-        ["audio", "video"].every(
-          (tag) => document.querySelector("#mat-video " + tag)?.readyState >= 2,
-        ),
-      );
-      await dlg.getByText("查看文本").click();
-      await dlg
-        .locator("pre")
-        .getByText(/<script>/)
-        .waitFor();
-      assert.ok(
-        await dlg
-          .locator(".mat-scroll")
-          .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
-      );
+      assert.equal(await dlg.locator("#mat-video").count(), 0);
+      assert.equal(await dlg.getByText("回忆空间").count(), 0);
+      assert.equal(await dlg.locator("nav button").count(), 11);
       await dlg.getByText("定位当前").click();
       await page.waitForFunction(
         () =>

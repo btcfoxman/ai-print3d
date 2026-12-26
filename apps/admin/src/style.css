@@ -349,7 +349,19 @@ tr.active {
   max-width: 280px;
 }
 .order-table td:last-child:not([colspan]) {
-  width: 124px;
+  width: 234px;
+}
+.order-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.order-space {
+  color: #30465c;
+  gap: 7px;
+}
+.order-space:disabled {
+  color: var(--muted);
 }
 td button,
 .job button,
@@ -408,7 +420,6 @@ footer span,
 time {
   margin-left: auto;
 }
-.library button,
 .models button,
 .user-table button {
   margin: 3px 4px 3px 0;
@@ -542,12 +553,6 @@ dialog::backdrop {
 .pay-actions {
   justify-content: flex-end;
   margin-top: 16px;
-}
-.library {
-  width: min(700px, 94vw);
-}
-.library > button {
-  float: right;
 }
 .login {
   display: grid;
@@ -687,7 +692,11 @@ dialog::backdrop {
     text-align: right;
   }
   .order-table td:last-child {
-    justify-self: end;
+    grid-column: 1/-1;
+  }
+  .order-actions button {
+    flex: 1;
+    min-height: 34px;
   }
   .order-table tr:last-child {
     border-bottom: 1px solid var(--line);

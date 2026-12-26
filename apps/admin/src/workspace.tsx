@@ -14,6 +14,7 @@ import {
   LogOut,
   Search,
   Workflow,
+  Images,
   PackageCheck,
   Printer,
   Truck,
@@ -247,9 +248,11 @@ const provider: Record<string, string> = {
 export function OrderList({
   orders,
   inspect,
+  manageSpace,
 }: {
   orders: any[];
   inspect: (id: string) => void;
+  manageSpace: (id: string) => void;
 }) {
   const [group, select] = useState(0),
     [stage, setStage] = useState(""),
@@ -356,7 +359,7 @@ export function OrderList({
                   "商品 / 刻字",
                   "金额 / 渠道",
                   "订单状态",
-                  "履约",
+                  "操作",
                 ].map((h) => (
                   <th key={h}>{h}</th>
                 ))}
@@ -404,13 +407,21 @@ export function OrderList({
                       {o.nodeActive && <small>PC 任务处理中</small>}
                     </td>
                     <td>
-                      <button
-                        className="order-steps"
-                        onClick={() => inspect(o.id)}
-                      >
-                        <Workflow size={15} />
-                        订单步骤
-                      </button>
+                      <div className="order-actions">
+                        <button className="order-steps" onClick={() => inspect(o.id)}>
+                          <Workflow size={15} />
+                          订单步骤
+                        </button>
+                        <button
+                          className="order-space"
+                          disabled={o.downloads == null || o.space_deleted}
+                          title={o.space_deleted ? "空间已注销" : o.downloads == null ? "付款后开通空间" : "空间管理"}
+                          onClick={() => manageSpace(o.id)}
+                        >
+                          <Images size={15} />
+                          {o.space_deleted ? "空间已注销" : "空间管理"}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );

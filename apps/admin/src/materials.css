@@ -58,6 +58,68 @@ dialog.mat-modal {
   margin-left: auto;
   flex: none;
 }
+.space-summary,
+.space-summary > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.space-summary {
+  border-bottom: 1px solid #d5ebe9;
+  background: #f2faf9;
+  padding: 10px 18px;
+  gap: 10px 16px;
+  color: #365661;
+}
+.space-summary strong {
+  color: var(--teal);
+}
+.space-summary > div {
+  margin-left: auto;
+}
+.space-summary button[aria-pressed="true"] {
+  color: white;
+  border-color: var(--teal);
+  background: var(--teal);
+}
+.space-scroll .mat-heading {
+  margin-bottom: 12px;
+}
+.space-scroll.mat-scroll section:last-child {
+  min-height: auto;
+}
+.space-scroll section > .mat-gallery {
+  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));
+}
+.space-scroll section > .mat-gallery .wide {
+  grid-column: span 2;
+}
+.space-scroll .mat-frame pre {
+  max-height: 35dvh;
+}
+.space-scroll .mat-caption {
+  overflow-wrap: anywhere;
+}
+.space-scroll .mat-frame {
+  overflow: auto;
+}
+@media (max-width: 640px) {
+  .space-summary {
+    padding: 10px;
+    gap: 8px 12px;
+  }
+  .space-summary > div {
+    width: 100%;
+  }
+  .space-summary button {
+    flex: 1;
+    font-size: 12px;
+  }
+  .space-scroll section > .mat-gallery {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .mat-placeholder {
   padding: 40px;
   text-align: center;
@@ -107,7 +169,7 @@ dialog.mat-modal {
   background: white;
   border-radius: 50%;
 }
-.mat-body nav button:not(:first-child, .parallel)::before {
+.mat-body nav button:not(:first-child)::before {
   content: "";
   width: 1px;
   height: 24px;
@@ -160,10 +222,6 @@ dialog.mat-modal {
 }
 .mat-body nav button.current.hold i {
   background: #b84519;
-}
-.mat-body nav button.parallel {
-  margin-top: 10px;
-  border-top: 1px dashed var(--line);
 }
 .mat-body nav button > svg {
   visibility: hidden;
@@ -420,9 +478,6 @@ dialog.mat-modal {
     flex: none;
     padding: 5px 10px;
     grid-template-columns: 24px auto;
-  }
-  .mat-body nav button.parallel {
-    margin: 0;
   }
   .mat-body nav button::before,
   .mat-body nav button > svg {

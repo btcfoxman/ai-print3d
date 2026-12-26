@@ -9,7 +9,7 @@ import { S3Config } from "./s3c";
 import { RefinePolicy, PriceBook } from "./ai-usage";
 import { NodeVersions } from "./node-versions";
 import { NodeLogs } from "./node-logs";
-import { OrderMaterials } from "./order-materials";
+import { OrderMaterials, SpaceManagement } from "./order-materials";
 import {
   Header,
   OrderList,
@@ -513,7 +513,7 @@ function CustomerList({
                       <th>订单数</th>
                       <th>有效空间数</th>
                       <th>累计下载数</th>
-                      <th>空间文件</th>
+                      <th>空间管理</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -594,6 +594,7 @@ function Admin() {
     [problem, setProblem] = useState(""),
     [notice, setNotice] = useState("");
   const [materials, inspect] = useState("");
+  const [spaceID, openSpace] = useState("");
   const [nodeKey, showNodeKey] = useState("");
   async function pairNode(revoke: boolean) {
     if (
@@ -615,23 +616,9 @@ function Admin() {
 
   useEffect(() => {
     if (page !== "orders") inspect("");
+    openSpace("");
     if (page !== "system" || sales || s3c) showNodeKey("");
   }, [page, sales, s3c]);
-  const [space, setSpace] = useState<{
-    id: string;
-    downloads: number;
-    files: { kind: string; key: string; created: string; storage: string }[];
-  }>();
-  const library = useRef<HTMLDialogElement>(null);
-  async function openSpace(id: string) {
-    try {
-      const data = await (await api("spaces/" + id)).json();
-      setSpace(data);
-      library.current?.showModal();
-    } catch {
-      say("无法加载空间，请刷新后重试。");
-    }
-  }
   const modal = useRef<HTMLDialogElement>(null);
   function startPayment(o: { id: string; price: number; stage: string }) {
     selectOrder(o);
@@ -775,7 +762,6 @@ function Admin() {
     try {
       await saveMaterial(await api(external(p)), name);
       if (p.startsWith("downloads/")) {
-        setSpace((s) => (s ? { ...s, downloads: s.downloads + 1 } : s));
         await refresh();
       }
       return true;
@@ -1097,15 +1083,6 @@ function Admin() {
                           />
                         </>
                       );
-                    case "video":
-                      return (
-                        o.downloads != null &&
-                        !o.space_deleted && (
-                          <button onClick={() => openSpace(o.id)}>
-                            空间文件 · 已下载 {o.downloads} 次
-                          </button>
-                        )
-                      );
                   }
                 }}
                 close={() => inspect("")}
@@ -1113,6 +1090,7 @@ function Admin() {
             )}
             <OrderList
               orders={data.orders}
+              manageSpace={openSpace}
               inspect={(id) => {
                 setNotice("");
                 inspect(id);
@@ -1120,42 +1098,17 @@ function Admin() {
             />
           </>
         )}
-        <dialog
-          ref={library}
-          className="library"
-          aria-label="空间文件"
-          onClose={() => setSpace(undefined)}
-        >
-          <button onClick={() => library.current?.close()}>关闭</button>
-          <h2>空间文件</h2>
-          <p>HTML 与对应 MP4 下载到同一文件夹即可离线播放。</p>
-          <p>
-            订单 {space?.id} · 累计下载 {space?.downloads} 次
-          </p>
-          {space?.files.length === 0 && <p>尚无可下载文件</p>}
-          {space?.files.map((f) => (
-            <div key={f.key}>
-              <button
-                onClick={() =>
-                  asset("downloads/" + f.key, f.kind + "-" + f.key)
-                }
-              >
-                {f.kind === "video"
-                  ? "下载成片"
-                  : f.kind === "html"
-                    ? "下载 HTML"
-                    : "下载照片"}
-              </button>{" "}
-              {new Date(f.created).toLocaleString("zh-CN")} ·{" "}
-              {f.storage === "s3"
-                ? "S3 Center"
-                : f.storage === "pending_s3"
-                  ? "等待同步"
-                  : "私有卷"}
-            </div>
-          ))}
-          <p role="alert">{msg}</p>
-        </dialog>
+        {spaceID && (
+          <SpaceManagement
+            key={spaceID}
+            id={spaceID}
+            revision={data}
+            refresh={refresh}
+            api={api}
+            asset={asset}
+            close={() => openSpace("")}
+          />
+        )}
         <dialog
           ref={modal}
           aria-labelledby="payment-title"

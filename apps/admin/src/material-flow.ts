@@ -102,7 +102,9 @@ export interface History {
   needsAddress: boolean;
   tracking: string;
   qr: boolean;
-  space: string;
+  space: "missing" | "deleted" | "open" | "draft" | "published";
+  spaceDownloads: number;
+  spaceLocked: boolean;
   confirmed: boolean;
   preview: string | null;
   model: string | null;
@@ -157,7 +159,6 @@ const steps = [
   ["quality", "质检与核码"],
   ["ship", "打包与发货"],
   ["receive", "收货与完成"],
-  ["video", "回忆空间"],
 ] as const;
 type Step = (typeof steps)[number][0];
 const events: Record<string, string> = {
@@ -205,8 +206,6 @@ export function materialFlow(d: History) {
         (versions.indexOf(f) + 1) +
         (f.key === d.preview ? (d.confirmed ? " · 已确认" : " · 当前") : "")
       );
-    if (f.kind === "video")
-      return f.published ? "已发布短片" : f.draft ? "当前草稿" : "历史短片";
     const active: Record<string, string | null> = {
       model: d.model,
       model_grid: d.grid,
@@ -296,7 +295,6 @@ export function materialFlow(d: History) {
     quality: [],
     ship: [],
     receive: [],
-    video: [],
   };
   const spec =
     d.people +
@@ -334,8 +332,8 @@ export function materialFlow(d: History) {
       Object.keys(sides).indexOf(a.side || "") -
       Object.keys(sides).indexOf(b.side || ""),
   );
-  const intro = byKind("intro");
   for (const j of d.jobs) {
+    if (j.kind === "video") continue;
     const row: Row = {
       job: j,
       input: [],
@@ -372,17 +370,6 @@ export function materialFlow(d: History) {
               ),
             ),
           );
-        break;
-      case "video":
-        row.input = [
-          ...j.photos.flatMap((k, i) => pick(k, "照片 " + (i + 1))),
-          ...(j.intro ? gallery(intro) : []),
-        ];
-        if (j.result) {
-          const html = j.result.replace(/\.mp4$/, ".html");
-          row.output.push(...pick(html));
-          linked.add(html);
-        }
         break;
     }
     j.photos.forEach((k) => linked.add(k));
@@ -421,16 +408,6 @@ export function materialFlow(d: History) {
     if (f.key === d.model) rows.model.unshift(row);
     else rows.model.push(row);
   }
-  remaining(
-    "video",
-    [
-      "memory",
-      "audio",
-      "text",
-      ...(jobs("video").some((j) => j.intro) ? [] : ["intro"]),
-    ],
-    ["video", "html"],
-  );
   if (d.confirmed)
     rows.preview.push({
       input: [text("定稿", style(d.style) + " · " + (d.engraving || "无刻字"))],
@@ -482,18 +459,10 @@ export function materialFlow(d: History) {
     input: d.tracking ? [text("物流单号", d.tracking)] : [],
     output: log("receive", "complete"),
   });
-  const space: Record<string, string> = {
-    deleted: "已注销",
-    missing: "未开通",
-    open: "未发布",
-    draft: "有草稿",
-    published: "已发布",
-  };
   return steps.map(([key, title], i) => {
-    const parallel = key === "video";
     const skip = key === "model_grid" && !multi && d.confirmed;
     const active = key === current;
-    const complete = !parallel && !skip && !stopped && (i < at || done);
+    const complete = !skip && !stopped && (i < at || done);
     const whiteStatus =
       key === "mono" && !stopped && !active && !complete && mono
         ? (
@@ -513,9 +482,7 @@ export function materialFlow(d: History) {
       ? "待重试"
       : actionable
         ? "可重试"
-        : parallel
-          ? space[d.space]
-          : skip
+        : skip
             ? "单图跳过"
             : complete
               ? "已完成"
@@ -535,7 +502,38 @@ export function materialFlow(d: History) {
       rows: rows[key],
       hold: actionable || (active && hold),
       skip,
-      parallel,
     };
   });
+}
+
+export function spaceMaterials(data: History) {
+  const files = data.files.filter((f) =>
+    ["memory", "intro", "audio", "text", "video", "html"].includes(f.kind),
+  );
+  const clips = files.filter((file) => file.kind === "video");
+  const clipLabels = new Map(clips.map((file, index) => [
+    file.key,
+    (file.published ? "已发布短片" : file.draft ? "当前草稿" : "历史短片") + " V" + (index + 1),
+  ]));
+  const items = new Map<string, Item>();
+  for (const file of files) {
+    const clip = file.kind === "html" && clipLabels.get(file.key.replace(/\.html$/, ".mp4"));
+    const label = clip ? clip + " · HTML" : clipLabels.get(file.key) || labels[file.kind];
+    items.set(file.key, {file, label});
+  }
+  const group = (...kinds: string[]) =>
+    files.filter((file) => kinds.includes(file.kind)).map((file) => items.get(file.key)!);
+  const outputs = group("video", "html").reverse();
+  const sources = group("memory", "audio", "text", "intro");
+  const jobs: Row[] = data.jobs.filter((job) => job.kind === "video").reverse().map((job) => {
+    const input: Item[] = job.photos.flatMap((key, i) => {
+      const item = items.get(key);
+      return item ? [{ ...item, label: "照片 " + (i + 1) }] : [];
+    });
+    if (job.intro) input.push(...group("intro"));
+    const output = job.result ? [job.result, job.result.replace(/\.mp4$/, ".html")]
+      .flatMap((key) => items.get(key) || []) : [];
+    return { job, input, output };
+  });
+  return { outputs, sources, jobs };
 }

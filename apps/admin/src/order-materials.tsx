@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import {
   materialFlow,
+  spaceMaterials,
   time,
   type History,
   type Job,
@@ -386,7 +387,7 @@ function JobRetry({
       report("已创建手动重试 #" + next.id);
       await refresh();
     } catch (err) {
-      report(err instanceof Error ? err.message : "提交失败，请刷新订单步骤");
+      report(err instanceof Error ? err.message : "提交失败，请刷新后重试");
       submit(false);
     }
   }
@@ -464,8 +465,7 @@ export function TaskMaterials({
     api(base(id), undefined, c.signal)
       .then((r) => r.json())
       .then((history) => {
-        const found = materialFlow(history)
-          .flatMap((s) => s.rows)
+        const found = [...materialFlow(history).flatMap((s) => s.rows), ...spaceMaterials(history).jobs]
           .find((row) => row.job?.id === jobID);
         if (!c.signal.aborted) set(found ?? null);
       })
@@ -974,7 +974,7 @@ function Timeline({
             {problem} ×
           </button>
         )}
-        <OrderUsage rows={data.usage || []} steps={flow} />
+        <OrderUsage rows={data.usage || []} steps={[...flow, {key: "video", title: "短片合成"}]} />
         <button className="link" onClick={() => jump(current.key)}>
           <LocateFixed size={15} />
           定位当前
@@ -988,8 +988,7 @@ function Timeline({
               className={
                 (s.active ? "current " : "") +
                 (s.complete ? "done " : "") +
-                (s.hold ? "hold " : "") +
-                (s.parallel ? "parallel" : "")
+                (s.hold ? "hold" : "")
               }
               aria-current={visible === s.key ? "location" : undefined}
               aria-controls={"mat-" + s.key}
@@ -998,8 +997,6 @@ function Timeline({
               <i>
                 {s.complete ? (
                   <Check size={15} />
-                ) : s.parallel ? (
-                  <Images size={15} />
                 ) : (
                   String(i + 1).padStart(2, "0")
                 )}
@@ -1019,7 +1016,7 @@ function Timeline({
             >
               <div className="mat-heading">
                 <span>
-                  {s.parallel ? "＋" : String(i + 1).padStart(2, "0")}
+                  {String(i + 1).padStart(2, "0")}
                 </span>
                 <h3>{s.title}</h3>
                 {s.active ? (
@@ -1372,13 +1369,7 @@ function Timeline({
                 ))}
               {!s.rows.length ? (
                 <p>
-                  {s.skip
-                    ? "该订单使用单图建模"
-                    : s.parallel && data.space === "deleted"
-                      ? "空间已注销，物料已清除"
-                      : s.parallel
-                        ? "暂无空间物料"
-                        : "暂无输入或输出物料"}
+                  {s.skip ? "该订单使用单图建模" : "暂无输入或输出物料"}
                 </p>
               ) : (
                 s.rows.map((row, index) => {
@@ -1424,7 +1415,77 @@ function Timeline({
     </>
   );
 }
+type DialogProps = Tools & Pick<Props, "revision" | "close" | "refresh">;
+
+function SpaceContent({ data, tools, refresh }: {
+  data: History; tools: Tools; refresh: Props["refresh"];
+}) {
+  const [tab, select] = useState<"files" | "jobs">("files");
+  const { sources, outputs, jobs } = useMemo(() => spaceMaterials(data), [data]);
+  if (data.space === "deleted" || data.space === "missing") {
+    return <p className="mat-placeholder">{data.space === "deleted"
+      ? "空间已注销，内容已永久删除。" : "订单付款后将自动开通回忆空间。"}</p>;
+  }
+  const usage = data.usage?.filter((row) => row.step === "video") || [];
+  const status = {open: "未发布", draft: "有草稿", published: "已发布"}[data.space];
+  const retry = jobs.some((row) => row.job?.retryMode);
+  return (
+    <>
+      <div className="space-summary">
+        <strong>{status}</strong>
+        <span>{data.spaceLocked ? "已设查看密码" : "未设查看密码"}</span>
+        <span>累计下载 {data.spaceDownloads} 次</span>
+        <div role="group" aria-label="空间内容">
+          <button aria-pressed={tab === "files"} onClick={() => select("files")}>空间文件 · {sources.length + outputs.length}</button>
+          <button aria-pressed={tab === "jobs"} onClick={() => select("jobs")}>
+            合成任务 · {jobs.length}{retry && " · 可重试"}
+          </button>
+        </div>
+      </div>
+      <div key={tab} className="mat-scroll space-scroll" tabIndex={0}>
+        {tab === "files" ? (
+          <>
+            <section>
+              <div className="mat-heading"><h3>成片与网页</h3>
+                <small>将同一版本的 HTML 与 MP4 放入同一文件夹，即可离线播放。</small>
+              </div>
+              <Items items={outputs} tools={tools} empty="尚未生成成片或网页" />
+            </section>
+            <section>
+              <div className="mat-heading"><h3>回忆素材</h3><small>{sources.length} 份</small></div>
+              <Items items={sources} tools={tools} empty="尚未上传回忆素材" />
+            </section>
+          </>
+        ) : (
+          <section>
+            <div className="mat-heading"><h3>短片合成记录</h3></div>
+            <StepUsage rows={usage} />
+            {!jobs.length && <p>暂无短片合成任务</p>}
+            {jobs.map((row) => <StepRow key={row.job!.id} row={row} tools={tools} refresh={refresh} />)}
+          </section>
+        )}
+      </div>
+    </>
+  );
+}
+
+export function SpaceManagement(props: DialogProps) {
+  return <MaterialsDialog {...props} title="空间管理" icon={<Images size={20} />}>
+    {(data, refresh) => <SpaceContent data={data} tools={props} refresh={refresh} />}
+  </MaterialsDialog>;
+}
+
 export function OrderMaterials(props: Props) {
+  return <MaterialsDialog {...props} title="订单步骤" icon={<FolderOpen size={20} />}>
+    {(data, refresh) => <Timeline data={data} tools={props} refresh={refresh} />}
+  </MaterialsDialog>;
+}
+
+function MaterialsDialog(props: DialogProps & {
+  title: string;
+  icon: ReactNode;
+  children: (data: History, refresh: Props["refresh"]) => ReactNode;
+}) {
   const modal = useRef<HTMLDialogElement>(null);
   const [data, set] = useState<History>();
   const [attempt, reload] = useState(0);
@@ -1466,32 +1527,28 @@ export function OrderMaterials(props: Props) {
       aria-labelledby="mat-title"
     >
       <div className="mat-bar">
-        <FolderOpen size={20} />
-        <h2 id="mat-title">订单步骤</h2>
+        {props.icon}
+        <h2 id="mat-title">{props.title}</h2>
         <code>{props.id}</code>
         <button
           disabled={loading}
           onClick={() => reload((n) => n + 1)}
-          aria-label="刷新订单步骤"
+          aria-label={"刷新" + props.title}
         >
           <RefreshCw size={16} />
         </button>
         <button
-          aria-label="关闭订单步骤"
+          aria-label={"关闭" + props.title}
           onClick={() => modal.current?.close()}
         >
           <X size={19} />
         </button>
       </div>
       {data ? (
-        <Timeline
-          data={data}
-          tools={props}
-          refresh={async () => {
-            reload((n) => n + 1);
-            await props.refresh();
-          }}
-        />
+        props.children(data, async () => {
+          reload((n) => n + 1);
+          await props.refresh();
+        })
       ) : (
         <div className="mat-placeholder" role="status">
           {error ? (
@@ -1499,7 +1556,7 @@ export function OrderMaterials(props: Props) {
               读取失败，点击重试
             </button>
           ) : (
-            "正在加载订单步骤…"
+            "正在加载" + props.title + "…"
           )}
         </div>
       )}

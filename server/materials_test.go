@@ -97,7 +97,17 @@ func TestAdminOrderMaterials(t *testing.T) {
 	if err := db.QueryRow(ctx, "SELECT downloads FROM spaces WHERE id=$1", id).Scan(&downloads); err != nil || downloads != 0 {
 		t.Fatal("preview counted as download")
 	}
-	exec("UPDATE spaces SET deleted_at=now() WHERE id=$1", id)
+	exec("UPDATE spaces SET downloads=7,view_hash='never-show-hash' WHERE id=$1", id)
+	data = call(id, "", true, 200).Body.String()
+	var space struct {
+		Space          string
+		SpaceLocked    bool
+		SpaceDownloads int
+	}
+	if json.Unmarshal([]byte(data), &space) != nil || space.Space != "published" || !space.SpaceLocked || space.SpaceDownloads != 7 || strings.Contains(data, "never-show-hash") {
+		t.Fatal("incorrect space metadata")
+	}
+	exec("UPDATE spaces SET deleted_at=now(),view_hash='' WHERE id=$1", id)
 	data = call(id, "", true, 200).Body.String()
 	for _, key := range []string{video, html, audio} {
 		if strings.Contains(data, key) {
